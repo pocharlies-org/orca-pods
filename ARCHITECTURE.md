@@ -28,8 +28,10 @@ un pod por workspace»).
 1. Orca (daemon) ejecuta `k8s-create.sh` desde el proyecto: crea PVC + Service + Pod (manifiestos
    generados desde `env.sh`/state file) con `kubectl` (descargado por un initContainer en un
    emptyDir; la SA del daemon con su Role del namespace).
-2. Dentro del pod, `in-pod-setup.sh` clona el repo (token efímero por `GIT_ASKPASS`, nunca en el
-   state file) y arranca `orca-ide serve --recipe-json`; el JSON queda en `~/.orca/recipe.json`.
+2. Dentro del pod, `in-pod-setup.sh` clona el repo (token efímero por un credential helper que lo
+   lee del entorno, nunca en el state file ni en disco), ejecuta el alta del harness
+   (`harness.setup`: instala el plugin en el `~/.claude` del PVC si falta, si no solo lo actualiza;
+   corre en create y en resume) y arranca `orca-ide serve --recipe-json`; el JSON queda en `~/.orca/recipe.json`.
 3. El script lo lee por `kubectl exec`, añade `userData` (`resourceId`, `namespace`, `pvcName`) y lo
    devuelve a Orca. El emparejamiento va por el Service interno del pod
    (`ws://<pod>.<ns>.svc.cluster.local:<puerto>`).
