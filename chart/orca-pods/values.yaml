@@ -19,6 +19,11 @@ image:
     # sha256 del binario; vacío = sin verificación (se recomienda ponerlo)
     sha256: ""
 
+namespace:
+  # Etiqueta Pod Security `enforce`/`warn` sobre el namespace de la release (el daemon crea pods:
+  # sin PSA, un values envenenado podría crear uno privileged). Vacío = no se renderiza.
+  psaEnforce: ""
+
 storage:
   # StorageClass de volúmenes REPLICADOS (un pod de workspace o el daemon deben poder moverse de
   # nodo). Vacío = la default del clúster. Nunca una clase local: ataría el volumen al nodo.

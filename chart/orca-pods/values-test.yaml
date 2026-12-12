@@ -12,6 +12,10 @@ image:
   kubectl:
     downloadUrl: https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
 
+namespace:
+  # Veredicto security INFRA-1748: el daemon crea pods → namespace `restricted`.
+  psaEnforce: restricted
+
 storage:
   # Longhorn replicado (3 réplicas): el pod puede caer y resucitar en otro nodo.
   className: longhorn-prod-nvme

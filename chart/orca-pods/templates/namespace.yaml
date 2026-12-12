@@ -1,0 +1,14 @@
+{{/*
+  El daemon puede crear pods en este namespace: sin Pod Security enforce, un values envenenado
+  podría crear un pod privileged con hostPath. Los pods de este chart ya cumplen `restricted`,
+  así que la etiqueta no rompe nada. Vacío = no se renderiza (el namespace lo gestiona otro).
+*/}}
+{{- if .Values.namespace.psaEnforce }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  labels:
+    pod-security.kubernetes.io/enforce: {{ .Values.namespace.psaEnforce }}
+    pod-security.kubernetes.io/warn: {{ .Values.namespace.psaEnforce }}
+{{- end }}

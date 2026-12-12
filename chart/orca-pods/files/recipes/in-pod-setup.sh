@@ -9,19 +9,24 @@ mkdir -p "$HOME/.orca"
 # El recipe.json de una ejecución anterior (PVC persistente) no debe leerse como el de esta.
 rm -f "$HOME/.orca/recipe.json"
 
-if [ ! -d "$HOME/repo/.git" ]; then
-  [ -n "${GIT_TOKEN:-}" ] || { echo "sin GIT_TOKEN: el clone de un repo privado fallará" >&2; }
+# El askpass vale para clone Y fetch: el PVC conserva el repo y el fetch de un privado también
+# necesita credencial. El token nunca va en la URL ni en .git/config.
+if [ -n "${GIT_TOKEN:-}" ]; then
   askpass="$(mktemp)"
   chmod 700 "$askpass"
-  # x-access-token + el token por GIT_ASKPASS: el token nunca va en la URL del clone.
+  # x-access-token + el token por GIT_ASKPASS.
   printf '#!/bin/sh\ncase "$1" in\n  *sername*) printf %s x-access-token ;;\n  *) printf %%s "$GIT_TOKEN" ;;\nesac\n' > "$askpass"
-  GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 git clone --branch "$REPO_REF" --single-branch "$REPO_URL" "$HOME/repo"
-  rm -f "$askpass"
+  export GIT_ASKPASS="$askpass"
+fi
+if [ ! -d "$HOME/repo/.git" ]; then
+  [ -n "${GIT_TOKEN:-}" ] || { echo "sin GIT_TOKEN: el clone de un repo privado fallará" >&2; }
+  GIT_TERMINAL_PROMPT=0 git clone --branch "$REPO_REF" --single-branch "$REPO_URL" "$HOME/repo"
 else
   GIT_TERMINAL_PROMPT=0 git -C "$HOME/repo" fetch --force origin "$REPO_REF" \
     && git -C "$HOME/repo" checkout -q -B "$REPO_REF" "origin/$REPO_REF"
 fi
-unset GIT_TOKEN
+[ -n "${GIT_ASKPASS:-}" ] && rm -f "$GIT_ASKPASS"
+unset GIT_TOKEN GIT_ASKPASS
 
 exec orca-ide serve \
   --port "$ORCA_PODS_PORT" \

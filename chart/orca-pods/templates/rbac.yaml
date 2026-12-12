@@ -12,6 +12,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "pods/exec", "pods/log", "persistentvolumeclaims", "services"]
     verbs: ["create", "get", "list", "watch", "patch", "delete"]
+  # El admission de ServiceAccount exige `use` para crear un pod que la referencia. Con
+  # resourceNames el daemon solo puede crear pods con la SA de workspace: sin ella sería escalada.
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    resourceNames: ["{{ .Release.Name }}-workspace"]
+    verbs: ["use"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
