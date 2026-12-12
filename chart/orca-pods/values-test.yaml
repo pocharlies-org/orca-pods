@@ -26,6 +26,15 @@ daemon:
   pairingAddress: ""
   nodeSelector:
     workload: cpu
+  # Token de git de la receta (k8s-lib.sh git_token lee GH_TOKEN): clone del repo del workspace y
+  # del harness, ambos privados. Llega efímero a cada pod de workspace como GIT_TOKEN.
+  extraEnv:
+    - name: GH_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: orca-pods-test-github
+          key: GH_TOKEN
+          optional: true
 
 litellm:
   baseUrl: https://litellm.lan.e-dani.com
@@ -80,3 +89,10 @@ externalSecrets:
         remoteRef:
           key: orca-pods-test-agentgateway
           property: KC_CLIENT_SECRET
+  - name: orca-pods-test-github
+    storeName: onepassword-connect
+    data:
+      - secretKey: GH_TOKEN
+        remoteRef:
+          key: orca-pods-test-github
+          property: GH_TOKEN
