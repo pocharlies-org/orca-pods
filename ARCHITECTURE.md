@@ -1,0 +1,77 @@
+# ARCHITECTURE.md — orca-pods
+
+Chart de Helm (única carga desplegable del repo) que ejecuta Orca en Kubernetes separado en tres
+partes: daemon con su estado en un PVC replicado, un pod por workspace vía receta de entorno de
+Orca, y el harness como plugin que Claude Code instala desde su marketplace (managed settings).
+Portable: todo lo del clúster entra por values; las plantillas no fijan nada propio de esta casa
+(lo guarda la CI). Nace en INFRA-1748 (decisión de Dani, 12-12: «daemon, harness y repos separados;
+un pod por workspace»).
+
+## Componentes
+
+- `chart/orca-pods/` — el chart. Plantillas: StatefulSet + Service del daemon, SA/Role/RoleBinding
+  (el Role mínimo de la receta, solo en el namespace), ConfigMaps (scripts de la receta, `env.sh`
+  con lo del clúster, `managed-settings.json`, proxy de AgentGateway) y ExternalSecrets por values.
+- `chart/orca-pods/files/recipes/` — los scripts de la receta (contrato de Orca: `create`,
+  `suspend`, `resume`, `destroy` + `in-pod-setup.sh` + `k8s-lib.sh`). stdout reservado al JSON de
+  la receta. Sin valores de clúster: leen `env.sh` (ConfigMap del chart) y el state file del proyecto.
+- `chart/orca-pods/files/agentgateway-auth-proxy.js` — copia vendida del proxy de AgentGateway
+  (patrón de la casa: cada consumidor guarda la suya; origen
+  `k8s-agentgateway-pocharlies@20734a4647052ed5413be2a7d88286ae39d30270, clients/agentgateway-auth-proxy.js`).
+- `image/Dockerfile` — imagen de workspace: FROM la imagen del daemon (ARG por digest) + Claude Code
+  con versión fijada (ARG), `DISABLE_AUTOUPDATER=1` y `FORCE_AUTOUPDATE_PLUGINS=1`. Sin harness.
+- `examples/piloto/orca.yaml` — receta de ejemplo para un proyecto (los scripts se referencian por
+  la ruta del ConfigMap montado en el daemon).
+
+## Cómo fluye un workspace
+
+1. Orca (daemon) ejecuta `k8s-create.sh` desde el proyecto: crea PVC + Service + Pod (manifiestos
+   generados desde `env.sh`/state file) con `kubectl` (descargado por un initContainer en un
+   emptyDir; la SA del daemon con su Role del namespace).
+2. Dentro del pod, `in-pod-setup.sh` clona el repo (token efímero por `GIT_ASKPASS`, nunca en el
+   state file) y arranca `orca-ide serve --recipe-json`; el JSON queda en `~/.orca/recipe.json`.
+3. El script lo lee por `kubectl exec`, añade `userData` (`resourceId`, `namespace`, `pvcName`) y lo
+   devuelve a Orca. El emparejamiento va por el Service interno del pod
+   (`ws://<pod>.<ns>.svc.cluster.local:<puerto>`).
+4. `suspend` borra el pod (el PVC es el estado); `resume` lo recrea (en otro nodo si lo hay) y
+   re-emite el JSON; `destroy` borra pod, PVC y Service.
+
+## Dependencias
+
+- **Hacia fuera**: una imagen del servidor Orca (en esta casa, la de `k8s-orca-pocharlies`, por
+  digest en values); un registro de imágenes (Harbor, la CI); una StorageClass de volúmenes
+  REPLICADOS (nunca local: ataría los pods al nodo y rompería la reanudación en otro nodo);
+  LiteLLM o cualquier puerta compatible con Anthropic (`litellm.baseUrl`); AgentGateway + Keycloak
+  opcionales (`agentgateway.*`); ExternalSecrets con un store (opcional, por values).
+- **Hacia dentro**: la Application `orca-pods-test` de `k8s-gitops-pocharlies` (tronco
+  `deploy/prod`) instala la instancia de prueba en el namespace `orca-pods-test` con
+  `chart/orca-pods/values-test.yaml`. Los proyectos que declaren la receta (piloto en
+  `examples/`). Ningún otro consumidor hoy.
+- **No es**: un operador/controlador propio (la receta es la extensión oficial de Orca), ni una
+  copia de la fachada ni de los contratos de Paseo, ni el harness (otro repo: Charlies harness).
+  `orca-atlantic` y `paseo-home` no dependen de este repo ni este de ellos.
+
+## Secretos
+
+Ninguna credencial en imágenes, chart, scripts ni commits (C6). Los pods leen Secrets por nombre
+desde values (`litellm.secretName`, `agentgateway.secretName`), referenciados con `optional: true`
+para que un secreto pendiente no impida arrancar. Los `ExternalSecret` los renderiza el chart desde
+`values.externalSecrets` (store por nombre, `deletionPolicy: Retain`). El token de git entra efímero
+en el pod de cada instancia.
+
+## CI y tests
+
+- `.github/workflows/ci.yml` (runner `arc-k8s`): `helm lint` + `helm template` con values mínimos
+  sin cadenas de esta casa; template con `values-test.yaml`; guardia C1 (grep de cadenas de la casa
+  sobre plantillas y `values.yaml`); `bash -n` de los scripts de la receta.
+- `.github/workflows/build.yml`: imagen de workspace al registro (buildkitd del clúster, patrón de
+  la casa) + tag `keep-<digest12>`. El pin del digest en `values-test.yaml` es por PR, no automático.
+- `.github/workflows/pr-review.yml`: juez de la casa (advisory).
+- Prueba de verdad (criterios C2–C5 del ticket): la instancia `orca-pods-test` en el clúster, medida
+  en el ticket.
+
+## Despliegue
+
+GitOps: la Application de ArgoCD apunta a `chart/orca-pods` con `valueFiles: [values-test.yaml]`;
+`automated {selfHeal, prune: false}`, `CreateNamespace=true`, `ServerSideApply=true`. Fusionar la PR
+sincroniza. La imagen del daemon se fija por digest en values (subirla = PR a este repo).

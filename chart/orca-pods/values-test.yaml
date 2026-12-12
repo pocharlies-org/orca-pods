@@ -1,0 +1,76 @@
+# Instancia de prueba en esta casa (namespace orca-pods-test, Application `orca-pods-test` de
+# k8s-gitops-pocharlies). Es un fichero de values: TODO lo de la casa vive aquí, nunca en plantillas.
+# Segunda instancia de prueba: orca-atlantic, paseo-home y k8s-orca-pocharlies no se tocan.
+
+image:
+  daemon:
+    # Imagen del servidor Orca que construye k8s-orca-pocharlies (su build.yml).
+    repository: harbor.lan.e-dani.com/homelab/orca@sha256:35adc2d7e5bb289aecf55c6d6ab1444a80ff243c859d88b5c65305ee99bec64b
+  workspace:
+    # Imagen de este repo (su build.yml). El digest se fija tras el primer build por PR a este fichero.
+    repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  kubectl:
+    downloadUrl: https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+
+namespace:
+  # Veredicto security INFRA-1748: el daemon crea pods → namespace `restricted`.
+  psaEnforce: restricted
+
+storage:
+  # Longhorn replicado (3 réplicas): el pod puede caer y resucitar en otro nodo.
+  className: longhorn-prod-nvme
+
+daemon:
+  homeSize: 40Gi
+  # Sin URL pública: la prueba se empareja por port-forward dentro del clúster (decisión 3).
+  pairingAddress: ""
+  nodeSelector:
+    workload: cpu
+
+litellm:
+  baseUrl: https://litellm.lan.e-dani.com
+  secretName: orca-pods-test-litellm
+
+workspace:
+  pvcSize: 20Gi
+  nodeSelector:
+    workload: cpu
+
+agentgateway:
+  enabled: true
+  url: https://agentgateway-mcp.e-dani.com
+  tokenUrl: https://auth-next.e-dani.com/realms/edani/protocol/openid-connect/token
+  secretName: orca-pods-test-agentgateway
+
+harness:
+  # El plugin Charlies harness (repo pocharlies-org/charlies-harness, otra historia): Claude lo
+  # registra e instala al arrancar desde el marketplace. El nombre del plugin se ajusta cuando
+  # exista el marketplace (aún no existe: es la otra historia de SC).
+  managedSettings:
+    extraKnownMarketplaces:
+      charlies-harness:
+        source:
+          source: github
+          repo: pocharlies-org/charlies-harness
+        autoUpdate: true
+    enabledPlugins:
+      charlies-harness@charlies-harness: true
+    env:
+      DISABLE_AUTOUPDATER: "1"
+      FORCE_AUTOUPDATE_PLUGINS: "1"
+
+externalSecrets:
+  - name: orca-pods-test-litellm
+    storeName: onepassword-connect
+    data:
+      - secretKey: LITELLM_API_KEY
+        remoteRef:
+          key: orca-pods-test-litellm
+          property: LITELLM_API_KEY
+  - name: orca-pods-test-agentgateway
+    storeName: onepassword-connect
+    data:
+      - secretKey: KC_CLIENT_SECRET
+        remoteRef:
+          key: orca-pods-test-agentgateway
+          property: KC_CLIENT_SECRET

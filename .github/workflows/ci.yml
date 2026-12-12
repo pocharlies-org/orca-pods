@@ -1,0 +1,94 @@
+name: ci
+
+# El chart debe poder instalarse en cualquier clúster solo con un fichero de values (C1):
+# - `helm lint`/`template` con values mínimos pasados por --set (sin ninguna cadena de esta casa)
+#   demuestran que las plantillas no fijan nada propio del clúster;
+# - el grep de cadenas de la casa sobre plantillas y values.yaml es la guardia de ese criterio;
+# - `template` con values-test.yaml comprueba que la instancia de prueba renderiza.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HELM_VERSION: 3.19.0
+
+jobs:
+  chart:
+    runs-on: arc-k8s
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: helm
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz" \
+            | tar xz -C "$RUNNER_TEMP" linux-amd64/helm
+          install -m 0755 "$RUNNER_TEMP/linux-amd64/helm" "$RUNNER_TEMP/bin/helm"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          # GITHUB_PATH no aplica al paso actual: la comprobación va por ruta absoluta
+          "$RUNNER_TEMP/bin/helm" version
+
+      - name: lint y template con values mínimos (sin cadenas de esta casa)
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/minimo.yaml" <<'EOF'
+          image:
+            daemon: {repository: "registry.example.com/orca@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+            workspace: {repository: "registry.example.com/orca-workspace@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+            kubectl: {downloadUrl: "https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl"}
+          storage: {className: mi-storage-class-replicada}
+          litellm: {baseUrl: "https://litellm.example.com", secretName: mi-litellm}
+          agentgateway:
+            enabled: true
+            url: "https://gateway.example.com"
+            tokenUrl: "https://idp.example.com/token"
+            secretName: mi-agentgateway
+          daemon: {nodeSelector: {workload: cpu}}
+          workspace: {nodeSelector: {workload: cpu}}
+          harness:
+            managedSettings:
+              extraKnownMarketplaces:
+                mi-mp: {source: {source: github, repo: mi-org/mi-mp}, autoUpdate: true}
+              enabledPlugins: {"mi-plugin@mi-mp": true}
+          externalSecrets:
+            - name: mi-litellm
+              storeName: mi-store
+              data:
+                - secretKey: LITELLM_API_KEY
+                  remoteRef: {key: item, property: LITELLM_API_KEY}
+          EOF
+          helm lint chart/orca-pods -f "$RUNNER_TEMP/minimo.yaml"
+          helm template prueba chart/orca-pods -f "$RUNNER_TEMP/minimo.yaml" >/dev/null
+
+      - name: template con los values de la instancia de prueba
+        run: helm template orca-pods-test chart/orca-pods -f chart/orca-pods/values-test.yaml >/dev/null
+
+      - name: las plantillas no fijan nada de esta casa (C1)
+        run: |
+          set -euo pipefail
+          if grep -rInE 'harbor\.lan|e-dani\.com|longhorn|ovh|onepassword|atlantic' \
+              chart/orca-pods/templates chart/orca-pods/values.yaml chart/orca-pods/Chart.yaml; then
+            echo "hay cadenas de esta casa en plantillas/values.yaml: deben ir en un fichero de values" >&2
+            exit 1
+          fi
+
+      - name: los scripts de la receta se parsean
+        run: |
+          set -euo pipefail
+          for f in chart/orca-pods/files/recipes/*.sh; do bash -n "$f"; done
+          node --check chart/orca-pods/files/agentgateway-auth-proxy.js 2>/dev/null \
+            || echo "aviso: node no disponible en el runner; el JS se revisa en el build de la imagen"

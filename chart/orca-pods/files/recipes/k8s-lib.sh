@@ -1,0 +1,297 @@
+# shellcheck shell=bash
+# Compartido por los scripts de la receta k8s de orca-pods (INFRA-1748).
+# La receta es de Orca: stdout reservado al JSON del resultado; todo lo demás va a stderr.
+# Ningún valor del clúster está escrito aquí: vienen de env.sh (ConfigMap del chart) y del state file.
+
+ORCA_PODS_ENV="${ORCA_PODS_ENV:-/opt/orca-pods/env.sh}"
+[ -f "$ORCA_PODS_ENV" ] || { echo "orca-pods: falta $ORCA_PODS_ENV (¿el daemon corre con el chart de orca-pods?)" >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$ORCA_PODS_ENV"
+NS="${ORCA_PODS_NAMESPACE:?ORCA_PODS_NAMESPACE (lo aporta el ConfigMap env del chart)}"
+STATE_FILE="${ORCA_PODS_STATE_FILE:-scripts/orca-vm/k8s-state.json}"
+
+die() { echo "orca-pods: $*" >&2; exit 1; }
+
+# Nombre DNS-1123 estable a partir del id de instancia de Orca.
+sanitize() {
+  echo "$1" | tr '[:upper:]_' '[:lower:]-' | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//' | cut -c1-58
+}
+
+# cfg <clave> [default]: variable de entorno ORCA_PODS_<CLAVE>, luego el state file, luego el default.
+cfg() {
+  local key="$1" default="${2:-}" ev
+  ev="ORCA_PODS_$(echo "$key" | tr '[:lower:]' '[:upper:]')"
+  if [ -n "${!ev:-}" ]; then printf '%s' "${!ev}"; return; fi
+  if [ -f "$STATE_FILE" ]; then
+    local v
+    v="$(jq -r --arg k "$key" '.[$k] // empty' "$STATE_FILE" 2>/dev/null || true)"
+    [ -n "$v" ] && { printf '%s' "$v"; return; }
+  fi
+  printf '%s' "$default"
+}
+
+git_token() { echo "${GH_TOKEN:-${GITHUB_TOKEN:-$(gh auth token 2>/dev/null || true)}}"; }
+
+instance_name() {
+  local id="${ORCA_VM_INSTANCE_ID:?ORCA_VM_INSTANCE_ID (lo pone Orca)}"
+  sanitize "orca-${ORCA_RECIPE_ID:-ws}-${id}"
+}
+
+node_selector_yaml() {
+  [ -n "${ORCA_PODS_NODE_SELECTOR:-}" ] || return 0
+  echo "  nodeSelector:"
+  echo "$ORCA_PODS_NODE_SELECTOR" | sed 's/,$//' | tr ',' '\n' | while IFS='=' read -r k v; do
+    if [ -n "$k" ]; then echo "    ${k}: \"${v}\""; fi
+  done
+}
+
+pvc_manifest() {
+  local name="$1" sc=""
+  [ -n "${ORCA_PODS_STORAGE_CLASS:-}" ] && sc="  storageClassName: ${ORCA_PODS_STORAGE_CLASS}"
+  cat <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ${name}
+  labels:
+    app.kubernetes.io/name: orca-pods-workspace
+    orca-pods/instance: "${name}"
+spec:
+  accessModes: ["ReadWriteOnce"]
+${sc}
+  resources:
+    requests:
+      storage: ${ORCA_PODS_PVC_SIZE:-20Gi}
+EOF
+}
+
+svc_manifest() {
+  local name="$1" port="$2"
+  cat <<EOF
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${name}
+  labels:
+    app.kubernetes.io/name: orca-pods-workspace
+    orca-pods/instance: "${name}"
+spec:
+  type: ClusterIP
+  selector:
+    orca-pods/instance: "${name}"
+  ports:
+    - name: ws
+      port: ${port}
+      targetPort: ws
+EOF
+}
+
+# Pod del workspace: su PVC en /home/orca (clon, worktree y ~/.claude), managed settings de Claude
+# en /etc/claude-code, y el sidecar del proxy de AgentGateway si está activado.
+# Uso: pod_manifest <nombre> <repo_url> <repo_ref> <puerto> <pairing_address> [token]
+pod_manifest() {
+  local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5" token="${6:-}"
+  local sc_yaml env_extra="" sidecar="" sidecar_vol=""
+
+  sc_yaml="$(node_selector_yaml)"
+
+  if [ -n "$token" ]; then
+    # El token del git entra solo en el pod de esta instancia (efímero): nunca al state file ni a un commit.
+    env_extra="${env_extra}
+        - name: GIT_TOKEN
+          value: \"${token}\""
+  fi
+  if [ -n "${ORCA_PODS_LITELLM_URL:-}" ]; then
+    env_extra="${env_extra}
+        - name: ANTHROPIC_BASE_URL
+          value: \"${ORCA_PODS_LITELLM_URL}\""
+  fi
+  if [ -n "${ORCA_PODS_LITELLM_SECRET:-}" ]; then
+    env_extra="${env_extra}
+        - name: ANTHROPIC_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: ${ORCA_PODS_LITELLM_SECRET}
+              key: ${ORCA_PODS_LITELLM_SECRET_KEY:-LITELLM_API_KEY}
+              optional: true
+        - name: LITELLM_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: ${ORCA_PODS_LITELLM_SECRET}
+              key: ${ORCA_PODS_LITELLM_SECRET_KEY:-LITELLM_API_KEY}
+              optional: true"
+  fi
+
+  if [ "${ORCA_PODS_AGENTGATEWAY_ENABLED:-false}" = "true" ]; then
+    sidecar="
+    - name: auth-proxy
+      image: ${ORCA_PODS_WORKSPACE_IMAGE}
+      command: [\"node\", \"/opt/orca-pods/proxy/agentgateway-auth-proxy.js\"]
+      env:
+        - name: PROXY_PORT
+          value: \"${ORCA_PODS_AGENTGATEWAY_PORT:-8790}\"
+        - name: GATEWAY_URL
+          value: \"${ORCA_PODS_AGENTGATEWAY_URL}\"
+        - name: KEYCLOAK_TOKEN_URL
+          value: \"${ORCA_PODS_AGENTGATEWAY_TOKEN_URL}\"
+        - name: KC_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: ${ORCA_PODS_AGENTGATEWAY_SECRET}
+              key: ${ORCA_PODS_AGENTGATEWAY_SECRET_KEY:-KC_CLIENT_SECRET}
+      livenessProbe:
+        exec:
+          command: [\"curl\", \"-fsS\", \"-m\", \"2\", \"-o\", \"/dev/null\", \"http://127.0.0.1:${ORCA_PODS_AGENTGATEWAY_PORT:-8790}/healthz\"]
+        initialDelaySeconds: 10
+        periodSeconds: 20
+        failureThreshold: 3
+      resources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
+        limits:
+          memory: 256Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - name: auth-proxy
+          mountPath: /opt/orca-pods/proxy
+          readOnly: true"
+    sidecar_vol="
+    - name: auth-proxy
+      configMap:
+        name: ${ORCA_PODS_AUTH_PROXY_CM}"
+  fi
+
+  cat <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${name}
+  labels:
+    app.kubernetes.io/name: orca-pods-workspace
+    app.kubernetes.io/instance: ${name}
+    orca-pods/instance: "${name}"
+spec:
+  serviceAccountName: ${ORCA_PODS_WORKSPACE_SA}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+${sc_yaml}
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  terminationGracePeriodSeconds: 30
+  containers:
+    - name: orca
+      image: ${ORCA_PODS_WORKSPACE_IMAGE}
+      command: ["/bin/bash", "/opt/orca-pods/recipes/in-pod-setup.sh"]
+      env:
+        - name: HOME
+          value: /home/orca
+        - name: REPO_URL
+          value: "${repo_url}"
+        - name: REPO_REF
+          value: "${repo_ref}"
+        - name: ORCA_PODS_PORT
+          value: "${port}"
+        - name: PAIRING_ADDRESS
+          value: "${pairing}"${env_extra}
+      ports:
+        - name: ws
+          containerPort: ${port}
+      readinessProbe:
+        tcpSocket:
+          port: ws
+        initialDelaySeconds: 5
+        periodSeconds: 5
+      livenessProbe:
+        tcpSocket:
+          port: ws
+        initialDelaySeconds: 120
+        periodSeconds: 30
+        failureThreshold: 6
+      resources:
+        requests:
+          cpu: ${ORCA_PODS_WS_CPU:-250m}
+          memory: ${ORCA_PODS_WS_MEMORY:-512Mi}
+        limits:
+          memory: ${ORCA_PODS_WS_MEMORY_LIMIT:-4Gi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - name: home
+          mountPath: /home/orca
+        - name: recipes
+          mountPath: /opt/orca-pods/recipes
+          readOnly: true
+        - name: managed-settings
+          mountPath: /etc/claude-code
+          readOnly: true${sidecar}
+  volumes:
+    - name: home
+      persistentVolumeClaim:
+        claimName: ${name}
+    - name: recipes
+      configMap:
+        name: ${ORCA_PODS_RECIPES_CM}
+        defaultMode: 0755
+    - name: managed-settings
+      configMap:
+        name: ${ORCA_PODS_MANAGED_SETTINGS_CM}${sidecar_vol}
+EOF
+}
+
+# El pod ya existe: si está Ready se deja (create es idempotente); si no, se borra para recrearlo.
+reuse_or_recreate() {
+  local name="$1"
+  if kubectl -n "$NS" get pod "$name" >/dev/null 2>&1; then
+    if [ "$(kubectl -n "$NS" get pod "$name" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = "True" ]; then
+      echo "el pod $name ya está Ready; se reutiliza" >&2
+      return 0
+    fi
+    kubectl -n "$NS" delete pod "$name" --wait=true
+  fi
+  return 1
+}
+
+wait_ready() {
+  local name="$1"
+  kubectl -n "$NS" wait --for=condition=Ready "pod/$name" --timeout="${ORCA_PODS_READY_TIMEOUT:-300}s" || {
+    kubectl -n "$NS" describe "pod/$name" >&2
+    die "el pod $name no quedó Ready"
+  }
+}
+
+# Espera el JSON que `orca serve --recipe-json` escribe en ~/.orca/recipe.json dentro del pod.
+wait_recipe() {
+  local name="$1" deadline=$(( $(date +%s) + ${ORCA_PODS_RECIPE_TIMEOUT:-600} )) json
+  while :; do
+    if json="$(kubectl -n "$NS" exec "$name" -c orca -- cat /home/orca/.orca/recipe.json 2>/dev/null)" \
+      && printf '%s' "$json" | jq -e '.pairingCode and .projectRoot' >/dev/null 2>&1; then
+      printf '%s' "$json"
+      return 0
+    fi
+    [ "$(date +%s)" -lt "$deadline" ] || {
+      echo "--- logs del pod ---" >&2
+      kubectl -n "$NS" logs "$name" -c orca --tail=50 >&2 || true
+      kubectl -n "$NS" exec "$name" -c orca -- cat /home/orca/.orca/serve.log 2>/dev/null >&2 || true
+      die "orca serve no escribió el JSON de la receta en $name"
+    }
+    sleep 5
+  done
+}
+
+# userData de la receta: identifica el recurso para suspend/resume/destroy.
+emit_result() {
+  local json="$1" name="$2"
+  printf '%s' "$json" | jq --arg name "$name" --arg ns "$NS" \
+    '. + {userData: ((.userData // {}) + {provider: "kubernetes", resourceId: $name, namespace: $ns, pvcName: $name})}'
+}

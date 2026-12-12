@@ -1,3 +1,54 @@
 # orca-pods
 
-Sistema de pods de workers de Orca: ejecuta un worker de Orca en su propio pod del clúster (namespace dedicado, receta `environmentRecipes` de Orca que crea, suspende, reanuda y destruye el pod por GitOps), con el emparejamiento con el daemon `orca-atlantic`, los secretos del rol por ExternalSecret y el estado del daemon en Longhorn. Nace de la prueba de concepto de INFRA-1748; es instalable como chart de Helm para poder portarlo fuera de esta casa.
+Orca en Kubernetes por pods, instalable y portable (nace en INFRA-1748). Tres partes:
+
+1. **Daemon** — el servidor Orca y los chats de las mesas en un StatefulSet de una réplica. Su
+   estado (`~/.config/orca`, los homes de los bots y sus `~/.claude`) va solo, en un PVC replicado.
+   Ni repos ni worktrees.
+2. **Workspaces** — la receta de entorno por workspace de Orca (`environmentRecipes`) crea **un pod
+   por workspace**: cada uno con su propio PVC (clon, worktree y `~/.claude`) que `destroy` borra.
+   Los scripts de la receta viajan con el chart y se montan en el daemon.
+3. **Harness** — la imagen lleva Claude Code limpio y el CLI de Orca, **sin harness**. Un
+   `managed-settings.json` (ConfigMap) registra el marketplace del harness
+   (`extraKnownMarketplaces`, `autoUpdate: true`) y activa el plugin (`enabledPlugins`); Claude
+   Code lo instala al arrancar la sesión. El plugin es otro repo (p. ej. Charlies harness).
+
+Nada del clúster queda fijo en las plantillas: clase de almacenamiento, nodeSelector, imágenes,
+marketplace, URL de LiteLLM y nombres de secretos entran por values. La CI lo comprueba.
+
+## Instalar
+
+```bash
+helm install orca ./chart/orca-pods -n orca --create-namespace -f mis-values.yaml
+```
+
+Values mínimos (todo lo demás tiene default razonable): `image.daemon.repository`,
+`image.workspace.repository`, `image.kubectl.downloadUrl`, y —si se usan— `litellm.*`,
+`agentgateway.*`, `harness.managedSettings` y `externalSecrets`. `chart/orca-pods/values-test.yaml`
+es un ejemplo completo (la instancia de prueba de esta casa).
+
+Los pods de workspace los crea Orca, no Helm: añade a tu proyecto una receta como
+`examples/piloto/orca.yaml` (los scripts viven en el daemon en `/opt/orca-pods/recipes/`) y deja
+`scripts/orca-vm/k8s-state.json` con `repoUrl` y `repoRef`.
+
+## Imágenes
+
+- **Daemon**: la imagen del servidor Orca que mantengas (en esta casa, la que construye
+  `k8s-orca-pocharlies`), fijada por digest en values.
+- **Workspace**: `image/Dockerfile` de este repo — FROM la del daemon + Claude Code con versión
+  fijada y autoactualización apagada (la del plugin sigue activa). La construye `.github/workflows/build.yml`.
+
+## Credenciales
+
+Ninguna credencial en imágenes, chart, scripts ni commits. Los pods consumen Secrets por nombre
+(`litellm.secretName`, `agentgateway.secretName`), y estos se gestionan fuera del chart — el chart
+puede renderizar los `ExternalSecret` que le pase values (`externalSecrets`). El token de git para
+el clone entra efímero en el pod de la instancia, nunca en el state file.
+
+## Prueba en esta casa
+
+Application `orca-pods-test` (repo `k8s-gitops-pocharlies`, tronco `deploy/prod`) instala el chart
+en el namespace `orca-pods-test` con `values-test.yaml` como segunda instancia. `orca-atlantic` y
+`paseo-home` no se tocan.
+
+Véase `ARCHITECTURE.md`.
