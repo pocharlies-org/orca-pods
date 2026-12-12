@@ -16,7 +16,11 @@ ARG CLAUDE_CODE_VERSION
 # (`node install.cjs`) de claude-code es el que instala el binario `claude` (medido en run 49010222167:
 # sin él, "claude: not found"). Es el paquete que fija la versión, no un script arbitrario.
 USER root
-RUN npm install -g --omit=dev --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+# --prefix /usr/local: en esta base, `node` es un symlink a /opt/orca/runtimes/node-*/bin/node y npm
+# deriva el prefijo global del execPath resuelto → sin --prefix, `claude` caería en
+# /opt/orca/runtimes/node-*/bin (fuera del PATH) y el build fallaría con «claude: not found»
+# (medido en run 49024430886; reproducido localmente: npm config get prefix sigue al execPath real).
+RUN npm install -g --prefix /usr/local --omit=dev --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && claude --version | grep -F "${CLAUDE_CODE_VERSION}"
 
 ENV DISABLE_AUTOUPDATER=1 \
