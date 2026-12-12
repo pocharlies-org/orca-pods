@@ -1,0 +1,99 @@
+# orca-pods: todo lo propio de un clúster entra por aquí. Las plantillas no fijan
+# clases de almacenamiento, nodeSelector, imágenes, marketplace, URLs ni nombres de secretos.
+# Las tres claves marcadas `obligatorio` no tienen default a propósito: sin values no hay instalación.
+
+image:
+  # Imagen del servidor Orca (la que construya el repo de la casa que la mantenga). OBLIGATORIO.
+  daemon:
+    repository: ""
+    pullPolicy: IfNotPresent
+  # Imagen de workspace: FROM la del daemon + Claude Code (image/Dockerfile de este repo). OBLIGATORIO.
+  workspace:
+    repository: ""
+    pullPolicy: IfNotPresent
+  # kubectl para el daemon (lo necesitan los scripts de la receta). Se descarga en un initContainer
+  # que usa la imagen del daemon (trae curl y bash); no hace falta una imagen extra.
+  kubectl:
+    # p. ej. https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+    downloadUrl: ""
+    # sha256 del binario; vacío = sin verificación (se recomienda ponerlo)
+    sha256: ""
+
+storage:
+  # StorageClass de volúmenes REPLICADOS (un pod de workspace o el daemon deben poder moverse de
+  # nodo). Vacío = la default del clúster. Nunca una clase local: ataría el volumen al nodo.
+  className: ""
+
+daemon:
+  port: 6767
+  # PVC del estado del daemon: ~/.config/orca, homes de los bots y sus ~/.claude. Solo estado:
+  # ni repos ni worktrees (esos viven en el PVC de cada workspace).
+  homeSize: 40Gi
+  # Dirección que el daemon anuncia a sus clientes para emparejarse (wss://...). Vacío = --no-pairing.
+  pairingAddress: ""
+  mobilePairing: false
+  nodeSelector: {}
+  tolerations: []
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      memory: 4Gi
+  # Env extra del contenedor daemon (lista kubernetes: [{name, value}]).
+  extraEnv: []
+
+# LiteLLM (o cualquier puerta compatible con Anthropic) para Claude Code, daemon y workspaces.
+litellm:
+  baseUrl: ""
+  # Nombre del Secret (gestionado fuera del chart, p. ej. por ExternalSecret) con la clave de acceso.
+  secretName: ""
+  secretKey: LITELLM_API_KEY
+
+workspace:
+  port: 6767
+  # Cada pod de workspace recibe su PVC (clon + worktree + ~/.claude); `destroy` lo borra.
+  pvcSize: 20Gi
+  nodeSelector: {}
+  tolerations: []
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 4Gi
+
+# Proxy local de AgentGateway para los MCP del harness (los MCP de Claude apuntan a 127.0.0.1:8790).
+# Deshabilitado por defecto: actívalo solo si el harness usa AgentGateway.
+agentgateway:
+  enabled: false
+  url: ""
+  tokenUrl: ""
+  # Secret con el client_secret de Keycloak (gestionado fuera del chart).
+  secretName: ""
+  secretKey: KC_CLIENT_SECRET
+  port: 8790
+
+# managed-settings.json de Claude Code, montado en los pods (daemon y workspaces) en
+# /etc/claude-code/managed-settings.json. Aquí va el marketplace del harness y sus plugins:
+# Claude Code registra el marketplace e instala los plugins al arrancar la sesión.
+# Ejemplo:
+#   extraKnownMarketplaces:
+#     mi-harness:
+#       source: {source: github, repo: mi-org/mi-marketplace}
+#       autoUpdate: true
+#   enabledPlugins:
+#     mi-plugin@mi-harness: true
+#   env: {DISABLE_AUTOUPDATER: "1", FORCE_AUTOUPDATE_PLUGINS: "1"}
+harness:
+  managedSettings: {}
+
+# ExternalSecrets a renderizar en el namespace (requiere ExternalSecrets instalado). Las
+# credenciales de los pods llegan SIEMPRE por referencia a Secret: el chart no guarda valores.
+externalSecrets: []
+#  - name: mis-litellm
+#    storeName: mi-cluster-secret-store
+#    storeKind: ClusterSecretStore
+#    data:
+#      - secretKey: LITELLM_API_KEY
+#        remoteRef: {key: item-del-llavero, property: LITELLM_API_KEY}

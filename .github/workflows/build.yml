@@ -1,0 +1,110 @@
+name: build-workspace
+
+# Imagen de workspace (image/Dockerfile): la del daemon + Claude Code fijado. Patrón de la casa
+# (buildkitd amd64 del clúster hacia Harbor, runners ARC). A diferencia de k8s-orca-pocharlies,
+# el PIN no es automático: se fija a mano por PR a chart/orca-pods/values-test.yaml (la imagen
+# del daemon la publica otro repo; aquí no hay StatefulSet propio que pinear).
+
+on:
+  push:
+    branches: [main]
+    paths: ['image/**']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Etiqueta de la imagen (por defecto, ci-<sha>)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-workspace
+  cancel-in-progress: false
+
+env:
+  REGISTRY: harbor.lan.e-dani.com
+  PROJECT: homelab
+  REPOSITORY: orca-workspace
+  PLATFORM: linux/amd64
+  BUILDKIT_ADDR: tcp://buildkitd-amd64.buildkit.svc.cluster.local:1234
+  # Imagen del servidor Orca (la que construye k8s-orca-pocharlies). Mover el pin = cambiar aquí.
+  ORCA_BASE_IMAGE: harbor.lan.e-dani.com/homelab/orca@sha256:35adc2d7e5bb289aecf55c6d6ab1444a80ff243c859d88b5c65305ee99bec64b
+  CLAUDE_CODE_VERSION: "2.1.346"
+
+jobs:
+  build:
+    runs-on: arc-k8s
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Etiqueta
+        id: t
+        run: echo "tag=${{ inputs.tag || format('ci-{0}', github.sha) }}" >> "$GITHUB_OUTPUT"
+
+      - name: Builder remoto (buildkitd amd64 del clúster)
+        run: |
+          docker buildx create --name remote-amd64 --driver remote "$BUILDKIT_ADDR" --use 2>/dev/null || docker buildx use remote-amd64
+          docker buildx inspect --bootstrap
+
+      - name: Login en Harbor
+        # Credenciales por env: el robot se llama robot$..., y bash expandiría el $ si fuera inline.
+        env:
+          HARBOR_USER: ${{ secrets.HARBOR_USER }}
+          HARBOR_PASSWORD: ${{ secrets.HARBOR_PASSWORD }}
+        run: echo "$HARBOR_PASSWORD" | docker login "$REGISTRY" -u "$HARBOR_USER" --password-stdin
+
+      - name: Build y push
+        id: build
+        run: |
+          docker buildx build --builder remote-amd64 --platform "$PLATFORM" \
+            --file image/Dockerfile \
+            --build-arg ORCA_BASE_IMAGE="$ORCA_BASE_IMAGE" \
+            --build-arg CLAUDE_CODE_VERSION="$CLAUDE_CODE_VERSION" \
+            --tag "$REGISTRY/$PROJECT/$REPOSITORY:${{ steps.t.outputs.tag }}" \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --push --metadata-file "$RUNNER_TEMP/meta.json" .
+          echo "digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/meta.json")" >> "$GITHUB_OUTPUT"
+
+      - name: Fijar tag keep-<digest12>
+        env:
+          HARBOR_USER: ${{ secrets.HARBOR_USER }}
+          HARBOR_PASSWORD: ${{ secrets.HARBOR_PASSWORD }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # Misma primitiva que el build de k8s-orca: 201 creado; 409 ya existe y debe resolver a este digest.
+          echo "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'
+          keep_tag() { local d="$1"; local k="keep-${d#sha256:}"; printf '%s' "${k:0:17}"; }
+          [ "$(keep_tag sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)" = keep-0123456789ab ]
+          keep="$(keep_tag "$DIGEST")"
+          netrc="$RUNNER_TEMP/harbor.netrc"
+          printf 'machine %s login %s password %s\n' "$REGISTRY" "$HARBOR_USER" "$HARBOR_PASSWORD" > "$netrc"
+          chmod 0600 "$netrc"
+          url="https://${REGISTRY}/api/v2.0/projects/${PROJECT}/repositories/${REPOSITORY}/artifacts/${DIGEST/:/%3A}/tags"
+          for attempt in 1 2 3; do
+            status="$(curl -sS --netrc-file "$netrc" -o "$RUNNER_TEMP/keep.json" -w '%{http_code}' \
+              -H 'content-type: application/json' -X POST -d "{\"name\":\"${keep}\"}" "$url")" || status=000
+            case "$status" in
+              201) echo "keep fijado: ${keep}"; exit 0 ;;
+              409)
+                if curl -sS --netrc-file "$netrc" "${url}?page_size=100" | jq -e --arg t "$keep" 'any(.[]?; .name == $t)' >/dev/null; then
+                  echo "keep ya existía en este digest: ${keep}"; exit 0
+                fi ;;
+            esac
+            echo "Harbor CreateTag ${keep}: HTTP ${status} (intento ${attempt}/3)" >&2
+            sleep $((attempt * 5))
+          done
+          exit 1
+
+      - name: Resumen
+        run: |
+          {
+            echo "imagen: \`$REGISTRY/$PROJECT/$REPOSITORY:${{ steps.t.outputs.tag }}\`"
+            echo "digest: \`${{ steps.build.outputs.digest }}\`"
+            echo "pin: fijar el digest en \`chart/orca-pods/values-test.yaml\` por PR (no es automático)."
+          } >> "$GITHUB_STEP_SUMMARY"

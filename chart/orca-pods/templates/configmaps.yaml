@@ -1,0 +1,73 @@
+{{/*
+  Los scripts de la receta viajan con el chart (carpeta files/recipes) y se montan en el daemon
+  en /opt/orca-pods/recipes. Cada proyecto los referencia desde su orca.yaml por esa ruta.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-recipes
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+data:
+{{ (.Files.Glob "files/recipes/*.sh").AsConfig | indent 2 }}
+---
+{{/*
+  env.sh: lo que los scripts de la receta necesitan saber de este clúster (imagen de workspace,
+  clase de almacenamiento, nodeSelector, nombres de ConfigMaps y Secrets). Los scripts lo leen;
+  ningún valor de clúster está escrito en ellos.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-env
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+data:
+  env.sh: |
+    ORCA_PODS_NAMESPACE={{ .Release.Namespace }}
+    ORCA_PODS_WORKSPACE_IMAGE={{ required "image.workspace.repository es obligatorio" .Values.image.workspace.repository | quote }}
+    ORCA_PODS_PORT={{ .Values.workspace.port }}
+    ORCA_PODS_PVC_SIZE={{ .Values.workspace.pvcSize | quote }}
+    ORCA_PODS_STORAGE_CLASS={{ .Values.storage.className | quote }}
+    ORCA_PODS_NODE_SELECTOR={{ range $k, $v := .Values.workspace.nodeSelector }}{{ $k }}={{ $v }},{{ end }}
+    ORCA_PODS_WORKSPACE_SA={{ .Release.Name }}-workspace
+    ORCA_PODS_MANAGED_SETTINGS_CM={{ .Release.Name }}-managed-settings
+    ORCA_PODS_RECIPES_CM={{ .Release.Name }}-recipes
+    ORCA_PODS_WS_CPU={{ .Values.workspace.resources.requests.cpu | quote }}
+    ORCA_PODS_WS_MEMORY={{ .Values.workspace.resources.requests.memory | quote }}
+    ORCA_PODS_WS_MEMORY_LIMIT={{ .Values.workspace.resources.limits.memory | quote }}
+    ORCA_PODS_LITELLM_URL={{ .Values.litellm.baseUrl | quote }}
+    ORCA_PODS_LITELLM_SECRET={{ .Values.litellm.secretName | quote }}
+    ORCA_PODS_LITELLM_SECRET_KEY={{ .Values.litellm.secretKey | quote }}
+    ORCA_PODS_AGENTGATEWAY_ENABLED={{ .Values.agentgateway.enabled }}
+    ORCA_PODS_AGENTGATEWAY_URL={{ .Values.agentgateway.url | quote }}
+    ORCA_PODS_AGENTGATEWAY_TOKEN_URL={{ .Values.agentgateway.tokenUrl | quote }}
+    ORCA_PODS_AGENTGATEWAY_SECRET={{ .Values.agentgateway.secretName | quote }}
+    ORCA_PODS_AGENTGATEWAY_SECRET_KEY={{ .Values.agentgateway.secretKey | quote }}
+    ORCA_PODS_AGENTGATEWAY_PORT={{ .Values.agentgateway.port }}
+    ORCA_PODS_AUTH_PROXY_CM={{ .Release.Name }}-auth-proxy
+---
+{{/*
+  managed-settings.json de Claude Code: registra el marketplace del harness (extraKnownMarketplaces,
+  autoUpdate) y activa los plugins (enabledPlugins). Claude los instala al arrancar la sesión.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-managed-settings
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+data:
+  managed-settings.json: {{ .Values.harness.managedSettings | default dict | toJson | quote }}
+{{- if .Values.agentgateway.enabled }}
+---
+{{/* Proxy de AgentGateway para los MCP del harness: copia vendida en el repo (patrón de la casa). */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-auth-proxy
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+data:
+{{ (.Files.Glob "files/agentgateway-auth-proxy.js").AsConfig | indent 2 }}
+{{- end }}

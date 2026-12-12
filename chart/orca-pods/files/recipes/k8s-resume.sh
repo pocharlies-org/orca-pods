@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Receta de entorno de Orca (resume): recrea el pod sobre su PVC (el scheduler lo pone en cualquier
+# nodo con el volumen disponible) y re-emite el JSON de la receta con la dirección de emparejamiento actual.
+# Lee el payload de ciclo de vida de Orca por stdin.
+set -euo pipefail
+# shellcheck source=k8s-lib.sh
+. "$(dirname "$0")/k8s-lib.sh"
+
+payload="$(cat)"
+name="$(printf '%s' "$payload" | jq -r '.recipeResult?.userData?.resourceId // empty' 2>/dev/null || true)"
+[ -n "$name" ] || name="$(instance_name)"
+
+repo_url="$(cfg repoUrl)"
+[ -n "$repo_url" ] || die "repoUrl vacío: ponlo en $STATE_FILE (o en ORCA_PODS_REPOURL)"
+repo_ref="$(cfg repoRef main)"
+port="$(cfg port "${ORCA_PODS_PORT:-6767}")"
+pairing="ws://${name}.${NS}.svc.cluster.local:${port}"
+token="$(git_token)"
+
+echo "resume: pod $name en $NS" >&2
+kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
+pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" "$token" | kubectl -n "$NS" apply -f -
+wait_ready "$name"
+emit_result "$(wait_recipe "$name")" "$name"

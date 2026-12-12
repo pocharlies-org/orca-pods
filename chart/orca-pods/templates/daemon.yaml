@@ -1,0 +1,176 @@
+{{/*
+  El daemon: el servidor Orca y los chats de las mesas. Una réplica (su estado SQLite es de un
+  solo proceso). Su estado va SOLO aquí, en un PVC replicado: ni repos ni worktrees.
+*/}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-daemon
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+    app.kubernetes.io/component: daemon
+spec:
+  serviceName: {{ .Release.Name }}-daemon
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: daemon
+  template:
+    metadata:
+      labels:
+        {{- include "orca-pods.labels" . | nindent 8 }}
+        app.kubernetes.io/component: daemon
+    spec:
+      serviceAccountName: {{ .Release.Name }}-daemon
+      enableServiceLinks: false
+      {{- with .Values.daemon.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.daemon.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        # kubectl para los scripts de la receta: se descarga en un emptyDir (la imagen del daemon
+        # trae curl y bash; no hace falta una imagen extra).
+        - name: kubectl
+          image: {{ .Values.image.daemon.repository | quote }}
+          imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              if [ -x /mnt/kubectl/kubectl ]; then exit 0; fi
+              url={{ .Values.image.kubectl.downloadUrl | quote }}
+              [ -n "$url" ] || { echo "image.kubectl.downloadUrl vacío: sin kubectl no hay receta" >&2; exit 1; }
+              curl -fsSL --retry 3 -o /mnt/kubectl/kubectl.tmp "$url"
+              {{- if .Values.image.kubectl.sha256 }}
+              echo "{{ .Values.image.kubectl.sha256 }}  /mnt/kubectl/kubectl.tmp" | sha256sum -c -
+              {{- end }}
+              chmod 755 /mnt/kubectl/kubectl.tmp
+              mv /mnt/kubectl/kubectl.tmp /mnt/kubectl/kubectl
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: kubectl-bin
+              mountPath: /mnt/kubectl
+      containers:
+        - name: orca
+          image: {{ required "image.daemon.repository es obligatorio" .Values.image.daemon.repository | quote }}
+          imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
+          args:
+            - orca-ide
+            - serve
+            - --bind
+            - 0.0.0.0
+            - --port
+            - {{ .Values.daemon.port | quote }}
+            {{- if .Values.daemon.pairingAddress }}
+            - --pairing-address
+            - {{ .Values.daemon.pairingAddress | quote }}
+            {{- else }}
+            - --no-pairing
+            {{- end }}
+            {{- if .Values.daemon.mobilePairing }}
+            - --mobile-pairing
+            {{- end }}
+            - --refuse-public
+          env:
+            - name: PATH
+              value: /opt/orca-pods/bin:/usr/local/bin:/usr/bin:/bin
+            - name: LANG
+              value: C.UTF-8
+            {{- include "orca-pods.litellmEnv" . | nindent 12 }}
+            {{- with .Values.daemon.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: ws
+              containerPort: {{ .Values.daemon.port }}
+          readinessProbe:
+            tcpSocket:
+              port: ws
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: ws
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.daemon.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: home
+              mountPath: /home/orca
+            - name: recipes
+              mountPath: /opt/orca-pods/recipes
+              readOnly: true
+            - name: pod-env
+              mountPath: /opt/orca-pods/env.sh
+              subPath: env.sh
+              readOnly: true
+            - name: kubectl-bin
+              mountPath: /opt/orca-pods/bin
+            - name: managed-settings
+              mountPath: /etc/claude-code
+              readOnly: true
+      volumes:
+        - name: recipes
+          configMap:
+            name: {{ .Release.Name }}-recipes
+            defaultMode: 0755
+        - name: pod-env
+          configMap:
+            name: {{ .Release.Name }}-env
+        - name: kubectl-bin
+          emptyDir: {}
+        - name: managed-settings
+          configMap:
+            name: {{ .Release.Name }}-managed-settings
+  volumeClaimTemplates:
+    - metadata:
+        name: home
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.storage.className }}
+        storageClassName: {{ .Values.storage.className }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.daemon.homeSize }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-daemon
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+    app.kubernetes.io/component: daemon
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: daemon
+  ports:
+    - name: ws
+      port: {{ .Values.daemon.port }}
+      targetPort: ws

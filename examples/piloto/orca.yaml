@@ -1,0 +1,23 @@
+# Proyecto piloto de la receta k8s de orca-pods (INFRA-1748).
+#
+# Los scripts los aporta el chart (ConfigMap montado en el daemon en /opt/orca-pods/recipes):
+# el proyecto solo los referencia. Cada workspace de este proyecto que se cree con la receta
+# `k8s-pod` corre en su propio pod (imagen de workspace, PVC propio, emparejamiento interno).
+#
+# En el proyecto hay que dejar además scripts/orca-vm/k8s-state.json con el repo:
+#   {"repoUrl": "https://github.com/<org>/<repo>.git", "repoRef": "main"}
+#
+# Nota passEnv: sin passEnv los scripts heredan el entorno del daemon (necesitan las variables
+# in-cluster de kubectl: KUBERNETES_SERVICE_HOST/PORT y el token de la SA del pod).
+
+environmentRecipes:
+  - id: k8s-pod
+    name: Kubernetes pod (orca-pods)
+    create: /opt/orca-pods/recipes/k8s-create.sh
+    suspend: /opt/orca-pods/recipes/k8s-suspend.sh
+    resume: /opt/orca-pods/recipes/k8s-resume.sh
+    destroy: /opt/orca-pods/recipes/k8s-destroy.sh
+    timeoutSeconds:
+      create: 900
+      resume: 600
+      destroy: 120

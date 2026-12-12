@@ -1,0 +1,28 @@
+{{/*
+  Role mínimo del script de la receta: solo lo que necesita para crear, leer, esperar y borrar
+  el pod, su PVC y su Service del workspace, en ESTE namespace. Nada a nivel de clúster.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-workspace-creator
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/exec", "pods/log", "persistentvolumeclaims", "services"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-workspace-creator
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-workspace-creator
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-daemon
