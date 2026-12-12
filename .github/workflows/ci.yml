@@ -39,7 +39,8 @@ jobs:
             | tar xz -C "$RUNNER_TEMP" linux-amd64/helm
           install -m 0755 "$RUNNER_TEMP/linux-amd64/helm" "$RUNNER_TEMP/bin/helm"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          helm version
+          # GITHUB_PATH no aplica al paso actual: la comprobación va por ruta absoluta
+          "$RUNNER_TEMP/bin/helm" version
 
       - name: lint y template con values mínimos (sin cadenas de esta casa)
         run: |
