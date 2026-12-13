@@ -46,10 +46,14 @@ data:
     ORCA_PODS_AGENTGATEWAY_SECRET_KEY={{ .Values.agentgateway.secretKey | quote }}
     ORCA_PODS_AGENTGATEWAY_PORT={{ .Values.agentgateway.port }}
     ORCA_PODS_AUTH_PROXY_CM={{ .Release.Name }}-auth-proxy
+    ORCA_PODS_HARNESS_SETUP_REPO={{ .Values.harness.setup.repoUrl | quote }}
+    ORCA_PODS_HARNESS_SETUP_REF={{ .Values.harness.setup.ref | quote }}
+    ORCA_PODS_HARNESS_SETUP_SCRIPT={{ .Values.harness.setup.script | quote }}
 ---
 {{/*
   managed-settings.json de Claude Code: registra el marketplace del harness (extraKnownMarketplaces,
-  autoUpdate) y activa los plugins (enabledPlugins). Claude los instala al arrancar la sesión.
+  autoUpdate) y activa los plugins (enabledPlugins). Los instala el alta del harness al arrancar el
+  pod del workspace (harness.setup), no cada sesión.
 */}}
 apiVersion: v1
 kind: ConfigMap

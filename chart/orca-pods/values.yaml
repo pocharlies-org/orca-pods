@@ -80,8 +80,8 @@ agentgateway:
   port: 8790
 
 # managed-settings.json de Claude Code, montado en los pods (daemon y workspaces) en
-# /etc/claude-code/managed-settings.json. Aquí va el marketplace del harness y sus plugins:
-# Claude Code registra el marketplace e instala los plugins al arrancar la sesión.
+# /etc/claude-code/managed-settings.json. Aquí va el marketplace del harness y sus plugins.
+# La instalación no la hace la sesión: la hace `harness.setup` al arrancar el pod del workspace.
 # Ejemplo:
 #   extraKnownMarketplaces:
 #     mi-harness:
@@ -92,6 +92,13 @@ agentgateway:
 #   env: {DISABLE_AUTOUPDATER: "1", FORCE_AUTOUPDATE_PLUGINS: "1"}
 harness:
   managedSettings: {}
+  # Alta del harness: en cada arranque del pod de workspace (create y resume) se clona este repo
+  # (con el token de git de la instancia) y se ejecuta su script, que instala los plugins en el
+  # ~/.claude del PVC si faltan y, si ya están, solo los actualiza. Vacío = sin alta.
+  setup:
+    repoUrl: ""
+    ref: main
+    script: alta.sh
 
 # ExternalSecrets a renderizar en el namespace (requiere ExternalSecrets instalado). Las
 # credenciales de los pods llegan SIEMPRE por referencia a Secret: el chart no guarda valores.

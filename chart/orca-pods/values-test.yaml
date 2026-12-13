@@ -7,8 +7,8 @@ image:
     # Imagen del servidor Orca que construye k8s-orca-pocharlies (su build.yml).
     repository: harbor.lan.e-dani.com/homelab/orca@sha256:35adc2d7e5bb289aecf55c6d6ab1444a80ff243c859d88b5c65305ee99bec64b
   workspace:
-    # Imagen de este repo (su build.yml). El digest se fija tras el primer build por PR a este fichero.
-    repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    # Imagen de este repo (su build.yml): run 49038284283 sobre 30b142a9 (tag keep-da3557310561).
+    repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:da3557310561b0ebe755fb92bbeeb4c8aa5ca1f07d4c4d3130fdf831c949fe12
   kubectl:
     downloadUrl: https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
 
@@ -26,6 +26,15 @@ daemon:
   pairingAddress: ""
   nodeSelector:
     workload: cpu
+  # Token de git de la receta (k8s-lib.sh git_token lee GH_TOKEN): clone del repo del workspace y
+  # del harness, ambos privados. Llega efímero a cada pod de workspace como GIT_TOKEN.
+  extraEnv:
+    - name: GH_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: orca-pods-test-github
+          key: GH_TOKEN
+          optional: true
 
 litellm:
   baseUrl: https://litellm.lan.e-dani.com
@@ -43,9 +52,8 @@ agentgateway:
   secretName: orca-pods-test-agentgateway
 
 harness:
-  # El plugin Charlies harness (repo pocharlies-org/charlies-harness, otra historia): Claude lo
-  # registra e instala al arrancar desde el marketplace. El nombre del plugin se ajusta cuando
-  # exista el marketplace (aún no existe: es la otra historia de SC).
+  # Charlies harness (pocharlies-org/charlies-harness, SC-7822): marketplace `charlies-harness`,
+  # plugin `harness`. Lo instala su alta.sh al crear el workspace y lo actualiza al retomarlo.
   managedSettings:
     extraKnownMarketplaces:
       charlies-harness:
@@ -54,10 +62,17 @@ harness:
           repo: pocharlies-org/charlies-harness
         autoUpdate: true
     enabledPlugins:
-      charlies-harness@charlies-harness: true
+      harness@charlies-harness: true
     env:
       DISABLE_AUTOUPDATER: "1"
       FORCE_AUTOUPDATE_PLUGINS: "1"
+      # Las sesiones no tienen credencial de git: si su comprobación en segundo plano falla,
+      # se queda la copia del PVC en vez de intentar re-clonar el marketplace privado.
+      CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE: "1"
+  setup:
+    repoUrl: https://github.com/pocharlies-org/charlies-harness.git
+    ref: main
+    script: alta.sh
 
 externalSecrets:
   - name: orca-pods-test-litellm
@@ -74,3 +89,10 @@ externalSecrets:
         remoteRef:
           key: orca-pods-test-agentgateway
           property: KC_CLIENT_SECRET
+  - name: orca-pods-test-github
+    storeName: onepassword-connect
+    data:
+      - secretKey: GH_TOKEN
+        remoteRef:
+          key: orca-pods-test-github
+          property: GH_TOKEN

@@ -122,6 +122,16 @@ pod_manifest() {
               optional: true"
   fi
 
+  if [ -n "${ORCA_PODS_HARNESS_SETUP_REPO:-}" ]; then
+    env_extra="${env_extra}
+        - name: HARNESS_SETUP_REPO
+          value: \"${ORCA_PODS_HARNESS_SETUP_REPO}\"
+        - name: HARNESS_SETUP_REF
+          value: \"${ORCA_PODS_HARNESS_SETUP_REF:-main}\"
+        - name: HARNESS_SETUP_SCRIPT
+          value: \"${ORCA_PODS_HARNESS_SETUP_SCRIPT:-alta.sh}\""
+  fi
+
   if [ "${ORCA_PODS_AGENTGATEWAY_ENABLED:-false}" = "true" ]; then
     sidecar="
     - name: auth-proxy

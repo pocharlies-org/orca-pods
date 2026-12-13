@@ -9,24 +9,33 @@ mkdir -p "$HOME/.orca"
 # El recipe.json de una ejecución anterior (PVC persistente) no debe leerse como el de esta.
 rm -f "$HOME/.orca/recipe.json"
 
-# El askpass vale para clone Y fetch: el PVC conserva el repo y el fetch de un privado también
-# necesita credencial. El token nunca va en la URL ni en .git/config.
+# Credencial de git por credential helper, no por GIT_ASKPASS: Claude Code apaga askpass al clonar
+# un marketplace privado. El helper lee $GIT_TOKEN del entorno en cada uso; el token nunca va en la
+# URL, en .git/config ni en el PVC. Vale para clone, fetch y el alta del harness.
+export GIT_TERMINAL_PROMPT=0
 if [ -n "${GIT_TOKEN:-}" ]; then
-  askpass="$(mktemp)"
-  chmod 700 "$askpass"
-  # x-access-token + el token por GIT_ASKPASS.
-  printf '#!/bin/sh\ncase "$1" in\n  *sername*) printf %s x-access-token ;;\n  *) printf %%s "$GIT_TOKEN" ;;\nesac\n' > "$askpass"
-  export GIT_ASKPASS="$askpass"
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper
+  # shellcheck disable=SC2016  # $GIT_TOKEN se expande cuando git llama al helper, no aquí
+  export GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$GIT_TOKEN"; }; f'
 fi
 if [ ! -d "$HOME/repo/.git" ]; then
   [ -n "${GIT_TOKEN:-}" ] || { echo "sin GIT_TOKEN: el clone de un repo privado fallará" >&2; }
-  GIT_TERMINAL_PROMPT=0 git clone --branch "$REPO_REF" --single-branch "$REPO_URL" "$HOME/repo"
+  git clone --branch "$REPO_REF" --single-branch "$REPO_URL" "$HOME/repo"
 else
-  GIT_TERMINAL_PROMPT=0 git -C "$HOME/repo" fetch --force origin "$REPO_REF" \
+  git -C "$HOME/repo" fetch --force origin "$REPO_REF" \
     && git -C "$HOME/repo" checkout -q -B "$REPO_REF" "origin/$REPO_REF"
 fi
-[ -n "${GIT_ASKPASS:-}" ] && rm -f "$GIT_ASKPASS"
-unset GIT_TOKEN GIT_ASKPASS
+
+# Harness: corre en cada arranque del pod (create y resume) el script de alta del repo del harness.
+# El alta es idempotente: instala el plugin en el ~/.claude del PVC si falta y, si ya está, solo lo
+# actualiza cuando el marketplace publica versión nueva. Ninguna sesión lo instala ni lo reinstala.
+if [ -n "${HARNESS_SETUP_REPO:-}" ]; then
+  harness_src="$(mktemp -d)"
+  git clone --quiet --depth 1 --branch "${HARNESS_SETUP_REF:-main}" "$HARNESS_SETUP_REPO" "$harness_src"
+  CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1 sh "$harness_src/${HARNESS_SETUP_SCRIPT:-alta.sh}"
+  rm -rf "$harness_src"
+fi
+unset GIT_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 
 exec orca-ide serve \
   --port "$ORCA_PODS_PORT" \
