@@ -36,8 +36,27 @@ if [ -n "${HARNESS_SETUP_REPO:-}" ]; then
   CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1 sh "$harness_src/${HARNESS_SETUP_SCRIPT:-alta.sh}"
   rm -rf "$harness_src"
 fi
-exec orca-ide serve \
+# Con --recipe-json el lanzador deja orcad-server desligado (lo adopta tini, PID 1) y sale con 0
+# (medido en orca-pods-test, 13-12). El contenedor vive lo que viva orcad: tail --pid lo sigue y
+# de paso saca serve.log a los logs del contenedor; un TERM del kubelet se le pasa a orcad.
+orca-ide serve \
   --port "$ORCA_PODS_PORT" \
   --project-root "$HOME/repo" \
   --pairing-address "$PAIRING_ADDRESS" \
   --recipe-json >"$HOME/.orca/recipe.json" 2>"$HOME/.orca/serve.log"
+orcad_pid=""
+for p in /proc/[0-9]*; do
+  # argv[1] es el script (node .../orcad-server.js); el resto, sus flags. Solo así casa orcad y no
+  # cualquier proceso que mencione esas palabras en su línea de comando.
+  { IFS= read -r -d '' _ && IFS= read -r -d '' script; } <"$p/cmdline" 2>/dev/null || continue
+  case "$script" in *orcad-server.js) ;; *) continue ;; esac
+  case "$(tr '\0' ' ' <"$p/cmdline")" in
+    *"--port $ORCA_PODS_PORT "*) orcad_pid="${p#/proc/}"; break ;;
+  esac
+done
+[ -n "$orcad_pid" ] || { echo "orcad no quedó corriendo tras serve" >&2; cat "$HOME/.orca/serve.log" >&2; exit 1; }
+echo "serve: orcad corriendo (pid $orcad_pid)" >&2
+trap 'kill -TERM "$orcad_pid" 2>/dev/null' TERM INT
+tail --pid="$orcad_pid" -n +1 -f "$HOME/.orca/serve.log" &
+tailer=$!
+wait "$tailer" || wait "$tailer"
