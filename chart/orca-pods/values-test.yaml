@@ -24,10 +24,11 @@ daemon:
   homeSize: 40Gi
   # Sin URL pública: la prueba se empareja por port-forward dentro del clúster (decisión 3).
   pairingAddress: ""
-  # Único nodo Longhorn del pool de CPU (decisión 4): `workload: cpu` también casa con ubuntu (el
-  # x86, prohibido) y con sauvage (sin Longhorn); medido 13-12.
+  # Nodos Longhorn del pool de CPU: atlantic (OVH) y ubuntu (casa); sauvage no tiene Longhorn y los
+  # ks5-cp son el plano de control (medido 13-12). C3/C4/C5 de INFRA-1748: fijado a ubuntu para
+  # probar el paso OVH -> casa por GitOps.
   nodeSelector:
-    node-pool: ovh-heavy
+    kubernetes.io/hostname: ubuntu
 
 litellm:
   baseUrl: https://litellm.lan.e-dani.com
@@ -35,10 +36,11 @@ litellm:
 
 workspace:
   pvcSize: 20Gi
-  # Único nodo Longhorn del pool de CPU (decisión 4): `workload: cpu` también casa con ubuntu (el
-  # x86, prohibido) y con sauvage (sin Longhorn); medido 13-12.
+  # Nodos Longhorn del pool de CPU: atlantic (OVH) y ubuntu (casa); sauvage no tiene Longhorn y los
+  # ks5-cp son el plano de control (medido 13-12). C3/C4/C5 de INFRA-1748: fijado a ubuntu para
+  # probar el paso OVH -> casa por GitOps.
   nodeSelector:
-    node-pool: ovh-heavy
+    kubernetes.io/hostname: ubuntu
 
 agentgateway:
   enabled: true
