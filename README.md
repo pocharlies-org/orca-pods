@@ -42,8 +42,9 @@ Los pods de workspace los crea Orca, no Helm: añade a tu proyecto una receta co
 
 Ninguna credencial en imágenes, chart, scripts ni commits. Los pods consumen Secrets por nombre
 (`litellm.secretName`, `agentgateway.secretName`), y estos se gestionan fuera del chart — el chart
-puede renderizar los `ExternalSecret` que le pase values (`externalSecrets`). El token de git para
-el clone entra efímero en el pod de la instancia, nunca en el state file.
+puede renderizar los `ExternalSecret` y generadores que le pase values (`externalSecrets`,
+`secretGenerators`). El token de git es el Secret `git.secretName`, montado como volumen en cada pod
+de workspace (un token que se renueva vale sin reiniciar), nunca en el state file.
 
 ## Prueba en esta casa
 

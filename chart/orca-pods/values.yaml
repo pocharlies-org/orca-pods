@@ -77,7 +77,15 @@ agentgateway:
   # Secret con el client_secret de Keycloak (gestionado fuera del chart).
   secretName: ""
   secretKey: KC_CLIENT_SECRET
+  # client_id de Keycloak del proxy (vacío = el default del proxy, agentgateway-mcp).
+  clientId: ""
   port: 8790
+
+# Token de git de los pods de workspace (clone, fetch, alta del harness). Se monta como volumen y
+# el credential helper lo lee en cada uso: un Secret que se renueva (generador) vale sin reiniciar.
+git:
+  secretName: ""
+  secretKey: token
 
 # managed-settings.json de Claude Code, montado en los pods (daemon y workspaces) en
 # /etc/claude-code/managed-settings.json. Aquí va el marketplace del harness y sus plugins.
@@ -99,6 +107,14 @@ harness:
     repoUrl: ""
     ref: main
     script: alta.sh
+
+# Generadores de External Secrets (generators.external-secrets.io/v1alpha1) a renderizar en el
+# namespace; un ExternalSecret los usa con dataFrom[].sourceRef.generatorRef.
+secretGenerators: []
+#  - kind: GithubAccessToken
+#    name: mi-git
+#    spec: {appID: "1", installID: "2", repositories: [mi-repo], permissions: {contents: read},
+#           auth: {privateKey: {secretRef: {name: mi-app-key, key: github_app_private_key}}}}
 
 # ExternalSecrets a renderizar en el namespace (requiere ExternalSecrets instalado). Las
 # credenciales de los pods llegan SIEMPRE por referencia a Secret: el chart no guarda valores.

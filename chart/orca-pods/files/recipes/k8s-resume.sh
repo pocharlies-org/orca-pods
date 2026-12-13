@@ -15,10 +15,9 @@ repo_url="$(cfg repoUrl)"
 repo_ref="$(cfg repoRef main)"
 port="$(cfg port "${ORCA_PODS_PORT:-6767}")"
 pairing="ws://${name}.${NS}.svc.cluster.local:${port}"
-token="$(git_token)"
 
 echo "resume: pod $name en $NS" >&2
 kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
-pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" "$token" | kubectl -n "$NS" apply -f -
+pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" | kubectl -n "$NS" apply -f -
 wait_ready "$name"
 emit_result "$(wait_recipe "$name")" "$name"

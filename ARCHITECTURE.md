@@ -28,8 +28,8 @@ un pod por workspace»).
 1. Orca (daemon) ejecuta `k8s-create.sh` desde el proyecto: crea PVC + Service + Pod (manifiestos
    generados desde `env.sh`/state file) con `kubectl` (descargado por un initContainer en un
    emptyDir; la SA del daemon con su Role del namespace).
-2. Dentro del pod, `in-pod-setup.sh` clona el repo (token efímero por un credential helper que lo
-   lee del entorno, nunca en el state file ni en disco), ejecuta el alta del harness
+2. Dentro del pod, `in-pod-setup.sh` clona el repo (token de git por un credential helper que lee
+   el Secret `git.secretName` montado como volumen en cada uso; nunca en el state file ni en el PVC), ejecuta el alta del harness
    (`harness.setup`: instala el plugin en el `~/.claude` del PVC si falta, si no solo lo actualiza;
    corre en create y en resume) y arranca `orca-ide serve --recipe-json`; el JSON queda en `~/.orca/recipe.json`.
 3. El script lo lee por `kubectl exec`, añade `userData` (`resourceId`, `namespace`, `pvcName`) y lo
@@ -58,8 +58,11 @@ un pod por workspace»).
 Ninguna credencial en imágenes, chart, scripts ni commits (C6). Los pods leen Secrets por nombre
 desde values (`litellm.secretName`, `agentgateway.secretName`), referenciados con `optional: true`
 para que un secreto pendiente no impida arrancar. Los `ExternalSecret` los renderiza el chart desde
-`values.externalSecrets` (store por nombre, `deletionPolicy: Retain`). El token de git entra efímero
-en el pod de cada instancia.
+`values.externalSecrets` (store por nombre, `deletionPolicy: Retain`; `refreshInterval` para los
+que deben renovarse) y los generadores desde `values.secretGenerators`. El token de git
+(`git.secretName`) se monta como volumen en cada pod de workspace, no como env: en la casa es un
+token de instalación de GitHub App (`GithubAccessToken`, 1 h, renovado cada 30 min) acotado a los
+repos y a `contents: read`, y el kubelet actualiza el fichero sin reiniciar el pod.
 
 ## CI y tests
 
