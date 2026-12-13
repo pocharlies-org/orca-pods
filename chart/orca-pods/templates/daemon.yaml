@@ -148,7 +148,11 @@ spec:
           configMap:
             name: {{ .Release.Name }}-managed-settings
   volumeClaimTemplates:
-    - metadata:
+    # apiVersion/kind explícitos: la API los añade al guardar y, sin ellos aquí, ArgoCD ve el
+    # StatefulSet siempre OutOfSync (medido en orca-pods-test, 13-12).
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
         name: home
       spec:
         accessModes: ["ReadWriteOnce"]
