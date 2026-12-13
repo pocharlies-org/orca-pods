@@ -50,11 +50,17 @@ agentgateway:
   # Cliente propio de esta instancia (dictamen de security, 13-12), declarado en keycloak-next.
   clientId: orca-pods-test-agentgateway
 
-# Token de git de los pods de workspace: instalación de la GitHub App de solo lectura de la casa,
-# acotada a los dos repos y a contents:read, renovada cada 30 min por External Secrets (caduca a 1 h).
+# Tokens de git de los pods de workspace, renovados cada 30 min por External Secrets (caducan a 1 h).
+# Lectura: la GitHub App de solo lectura del cto (3818825), solo para charlies-harness.
+# Escritura: la App sc-pocharlies-developer (4654106), reducida en el generador a orca-pods y
+# contents:write, sin pull_requests (security y coordinador, 13-12). El helper elige por ruta.
 git:
   secretName: orca-pods-test-git
   secretKey: token
+  write:
+    secretName: orca-pods-test-git-write
+    secretKey: token
+    repo: pocharlies-org/orca-pods
 
 secretGenerators:
   - kind: GithubAccessToken
@@ -62,13 +68,26 @@ secretGenerators:
     spec:
       appID: "3818825"
       installID: "134786226"
-      repositories: [charlies-harness, orca-pods]
+      repositories: [charlies-harness]
       permissions:
         contents: read
       auth:
         privateKey:
           secretRef:
             name: orca-pods-test-github-app-key
+            key: github_app_private_key
+  - kind: GithubAccessToken
+    name: orca-pods-test-git-write
+    spec:
+      appID: "4654106"
+      installID: "155050795"
+      repositories: [orca-pods]
+      permissions:
+        contents: write
+      auth:
+        privateKey:
+          secretRef:
+            name: orca-pods-test-github-write-app-key
             key: github_app_private_key
 
 harness:
@@ -125,3 +144,19 @@ externalSecrets:
             apiVersion: generators.external-secrets.io/v1alpha1
             kind: GithubAccessToken
             name: orca-pods-test-git
+  # Clave privada de la App sc-pocharlies-developer (token de escritura, solo orca-pods).
+  - name: orca-pods-test-github-write-app-key
+    storeName: onepassword-connect
+    data:
+      - secretKey: github_app_private_key
+        remoteRef:
+          key: startupcompany-github-apps-sc-pocharlies-developer
+          property: pem
+  - name: orca-pods-test-git-write
+    refreshInterval: 30m
+    dataFrom:
+      - sourceRef:
+          generatorRef:
+            apiVersion: generators.external-secrets.io/v1alpha1
+            kind: GithubAccessToken
+            name: orca-pods-test-git-write

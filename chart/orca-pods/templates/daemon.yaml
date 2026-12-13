@@ -19,6 +19,10 @@ spec:
       app.kubernetes.io/component: daemon
   template:
     metadata:
+      annotations:
+        # env.sh va montado con subPath y el kubelet no lo actualiza: un cambio de ConfigMap reinicia
+        # el daemon (los pods de workspace siguen corriendo, C3).
+        checksum/config: {{ include (print $.Template.BasePath "/configmaps.yaml") . | sha256sum }}
       labels:
         {{- include "orca-pods.labels" . | nindent 8 }}
         app.kubernetes.io/component: daemon
