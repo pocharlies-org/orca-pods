@@ -34,6 +34,8 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       securityContext:
+        # PSA restricted (namespace.psaEnforce) exige runAsNonRoot explícito, no basta runAsUser.
+        runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
         fsGroup: 1000
