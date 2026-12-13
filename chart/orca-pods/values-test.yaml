@@ -26,15 +26,6 @@ daemon:
   pairingAddress: ""
   nodeSelector:
     workload: cpu
-  # Token de git de la receta (k8s-lib.sh git_token lee GH_TOKEN): clone del repo del workspace y
-  # del harness, ambos privados. Llega efímero a cada pod de workspace como GIT_TOKEN.
-  extraEnv:
-    - name: GH_TOKEN
-      valueFrom:
-        secretKeyRef:
-          name: orca-pods-test-github
-          key: GH_TOKEN
-          optional: true
 
 litellm:
   baseUrl: https://litellm.lan.e-dani.com
@@ -50,6 +41,29 @@ agentgateway:
   url: https://agentgateway-mcp.e-dani.com
   tokenUrl: https://auth-next.e-dani.com/realms/edani/protocol/openid-connect/token
   secretName: orca-pods-test-agentgateway
+  # Cliente propio de esta instancia (dictamen de security, 13-12), declarado en keycloak-next.
+  clientId: orca-pods-test-agentgateway
+
+# Token de git de los pods de workspace: instalación de la GitHub App de solo lectura de la casa,
+# acotada a los dos repos y a contents:read, renovada cada 30 min por External Secrets (caduca a 1 h).
+git:
+  secretName: orca-pods-test-git
+  secretKey: token
+
+secretGenerators:
+  - kind: GithubAccessToken
+    name: orca-pods-test-git
+    spec:
+      appID: "3818825"
+      installID: "134786226"
+      repositories: [charlies-harness, orca-pods]
+      permissions:
+        contents: read
+      auth:
+        privateKey:
+          secretRef:
+            name: orca-pods-test-github-app-key
+            key: github_app_private_key
 
 harness:
   # Charlies harness (pocharlies-org/charlies-harness, SC-7822): marketplace `charlies-harness`,
@@ -66,8 +80,8 @@ harness:
     env:
       DISABLE_AUTOUPDATER: "1"
       FORCE_AUTOUPDATE_PLUGINS: "1"
-      # Las sesiones no tienen credencial de git: si su comprobación en segundo plano falla,
-      # se queda la copia del PVC en vez de intentar re-clonar el marketplace privado.
+      # Si la comprobación en segundo plano de una sesión falla (red, GitHub), se queda la copia
+      # del PVC en vez de intentar re-clonar el marketplace privado.
       CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE: "1"
   setup:
     repoUrl: https://github.com/pocharlies-org/charlies-harness.git
@@ -89,10 +103,19 @@ externalSecrets:
         remoteRef:
           key: orca-pods-test-agentgateway
           property: KC_CLIENT_SECRET
-  - name: orca-pods-test-github
+  # Clave privada de la GitHub App de solo lectura (item del patrón de hindsight y skills-catalog).
+  - name: orca-pods-test-github-app-key
     storeName: onepassword-connect
     data:
-      - secretKey: GH_TOKEN
+      - secretKey: github_app_private_key
         remoteRef:
-          key: orca-pods-test-github
-          property: GH_TOKEN
+          key: dashboard-github-app
+          property: private_key
+  - name: orca-pods-test-git
+    refreshInterval: 30m
+    dataFrom:
+      - sourceRef:
+          generatorRef:
+            apiVersion: generators.external-secrets.io/v1alpha1
+            kind: GithubAccessToken
+            name: orca-pods-test-git

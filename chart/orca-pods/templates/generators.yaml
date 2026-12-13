@@ -1,0 +1,18 @@
+{{/*
+  Generadores de External Secrets por values (p. ej. GithubAccessToken: tokens de instalación de
+  una GitHub App, de corta duración, que el ExternalSecret que los referencia renueva solo).
+  El chart no fija App, repos ni permisos: todo viene de values.
+*/}}
+{{- range $g := .Values.secretGenerators }}
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: {{ required "secretGenerators[].kind es obligatorio" $g.kind }}
+metadata:
+  name: {{ required "secretGenerators[].name es obligatorio" $g.name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  labels:
+    {{- include "orca-pods.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml $g.spec | nindent 2 }}
+---
+{{- end }}

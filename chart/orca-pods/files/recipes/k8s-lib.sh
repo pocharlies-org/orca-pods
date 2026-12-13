@@ -30,8 +30,6 @@ cfg() {
   printf '%s' "$default"
 }
 
-git_token() { echo "${GH_TOKEN:-${GITHUB_TOKEN:-$(gh auth token 2>/dev/null || true)}}"; }
-
 instance_name() {
   local id="${ORCA_VM_INSTANCE_ID:?ORCA_VM_INSTANCE_ID (lo pone Orca)}"
   sanitize "orca-${ORCA_RECIPE_ID:-ws}-${id}"
@@ -88,18 +86,28 @@ EOF
 
 # Pod del workspace: su PVC en /home/orca (clon, worktree y ~/.claude), managed settings de Claude
 # en /etc/claude-code, y el sidecar del proxy de AgentGateway si está activado.
-# Uso: pod_manifest <nombre> <repo_url> <repo_ref> <puerto> <pairing_address> [token]
+# Uso: pod_manifest <nombre> <repo_url> <repo_ref> <puerto> <pairing_address>
 pod_manifest() {
-  local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5" token="${6:-}"
-  local sc_yaml env_extra="" sidecar="" sidecar_vol=""
+  local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5"
+  local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol=""
 
   sc_yaml="$(node_selector_yaml)"
 
-  if [ -n "$token" ]; then
-    # El token del git entra solo en el pod de esta instancia (efímero): nunca al state file ni a un commit.
+  if [ -n "${ORCA_PODS_GIT_SECRET:-}" ]; then
+    # Token de git como volumen, no como env: si el Secret se renueva (un generador de
+    # ExternalSecrets lo rota cada hora), el kubelet actualiza el fichero y el pod lee el vigente.
     env_extra="${env_extra}
-        - name: GIT_TOKEN
-          value: \"${token}\""
+        - name: GIT_TOKEN_FILE
+          value: /var/run/orca-pods/git/${ORCA_PODS_GIT_SECRET_KEY:-token}"
+    git_mount="
+        - name: git-token
+          mountPath: /var/run/orca-pods/git
+          readOnly: true"
+    git_vol="
+    - name: git-token
+      secret:
+        secretName: ${ORCA_PODS_GIT_SECRET}
+        optional: true"
   fi
   if [ -n "${ORCA_PODS_LITELLM_URL:-}" ]; then
     env_extra="${env_extra}
@@ -144,6 +152,8 @@ pod_manifest() {
           value: \"${ORCA_PODS_AGENTGATEWAY_URL}\"
         - name: KEYCLOAK_TOKEN_URL
           value: \"${ORCA_PODS_AGENTGATEWAY_TOKEN_URL}\"
+        - name: KC_CLIENT_ID
+          value: \"${ORCA_PODS_AGENTGATEWAY_CLIENT_ID:-agentgateway-mcp}\"
         - name: KC_CLIENT_SECRET
           valueFrom:
             secretKeyRef:
@@ -244,7 +254,7 @@ ${sc_yaml}
           readOnly: true
         - name: managed-settings
           mountPath: /etc/claude-code
-          readOnly: true${sidecar}
+          readOnly: true${git_mount}${sidecar}
   volumes:
     - name: home
       persistentVolumeClaim:
@@ -255,7 +265,7 @@ ${sc_yaml}
         defaultMode: 0755
     - name: managed-settings
       configMap:
-        name: ${ORCA_PODS_MANAGED_SETTINGS_CM}${sidecar_vol}
+        name: ${ORCA_PODS_MANAGED_SETTINGS_CM}${git_vol}${sidecar_vol}
 EOF
 }
 
