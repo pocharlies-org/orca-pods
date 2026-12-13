@@ -44,7 +44,8 @@ Ninguna credencial en imágenes, chart, scripts ni commits. Los pods consumen Se
 (`litellm.secretName`, `agentgateway.secretName`), y estos se gestionan fuera del chart — el chart
 puede renderizar los `ExternalSecret` y generadores que le pase values (`externalSecrets`,
 `secretGenerators`). El token de git es el Secret `git.secretName`, montado como volumen en cada pod
-de workspace (un token que se renueva vale sin reiniciar), nunca en el state file.
+de workspace (un token que se renueva vale sin reiniciar), nunca en el state file. `git.write`
+(`secretName`, `secretKey`, `repo`) añade un token con escritura solo para el repo del workspace.
 
 ## Prueba en esta casa
 

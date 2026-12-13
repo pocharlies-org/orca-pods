@@ -62,7 +62,11 @@ para que un secreto pendiente no impida arrancar. Los `ExternalSecret` los rende
 que deben renovarse) y los generadores desde `values.secretGenerators`. El token de git
 (`git.secretName`) se monta como volumen en cada pod de workspace, no como env: en la casa es un
 token de instalación de GitHub App (`GithubAccessToken`, 1 h, renovado cada 30 min) acotado a los
-repos y a `contents: read`, y el kubelet actualiza el fichero sin reiniciar el pod.
+repos y a `contents: read`, y el kubelet actualiza el fichero sin reiniciar el pod. `git.write`
+añade un segundo token, con escritura y para un único repo (el del workspace), montado aparte. Con
+`credential.useHttpPath` el helper usa ese token solo para `git.write.repo` y el de lectura para el
+resto (`tests/git-credential-helper.sh`). El daemon lleva `checksum/config`: `env.sh` va montado con
+subPath, así que un cambio de ConfigMap lo reinicia, y los pods de workspace siguen corriendo.
 
 ## CI y tests
 
