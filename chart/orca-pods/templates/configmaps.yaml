@@ -48,6 +48,9 @@ data:
     ORCA_PODS_AGENTGATEWAY_CLIENT_ID={{ .Values.agentgateway.clientId | quote }}
     ORCA_PODS_GIT_SECRET={{ .Values.git.secretName | quote }}
     ORCA_PODS_GIT_SECRET_KEY={{ .Values.git.secretKey | quote }}
+    ORCA_PODS_GIT_WRITE_SECRET={{ .Values.git.write.secretName | quote }}
+    ORCA_PODS_GIT_WRITE_SECRET_KEY={{ .Values.git.write.secretKey | quote }}
+    ORCA_PODS_GIT_WRITE_REPO={{ .Values.git.write.repo | quote }}
     ORCA_PODS_AUTH_PROXY_CM={{ .Release.Name }}-auth-proxy
     ORCA_PODS_HARNESS_SETUP_REPO={{ .Values.harness.setup.repoUrl | quote }}
     ORCA_PODS_HARNESS_SETUP_REF={{ .Values.harness.setup.ref | quote }}

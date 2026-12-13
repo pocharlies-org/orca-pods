@@ -1,0 +1,11 @@
+# Línea base de C5 (2026-12-13T05:29:34Z), daemon en atlantic
+files=41 du=1248
+1edf9389-40d6-41cf-a170-c2ae6a005199.json
+e90cd46d-4c6d-41c1-b337-30271248e52b.json
+local-default
+db8cea2e6b019578d89623565c347a2a53522b80f1b1330c77a823f2ff0d81ec  .config/orca/orca-profile-index.json
+0bcc653053769a441d9f03e9c59e9f0ad49911950a8cba4be1d6b5c75b668170  .config/orca/orca-secret-protection.json
+f7672e5798fe99eb0233a5fe92b227e071647facd5b8f5c24848bcc8961762ba  .config/orca/host-installation.json
+longhorn: attached atlantic healthy; réplicas ks5-cp-1/2/3 running
+2048000 bytes (2.0 MB, 2.0 MiB) copied, 10.4622 s, 196 kB/s
+67108864 bytes (67 MB, 64 MiB) copied, 5.79877 s, 11.6 MB/s

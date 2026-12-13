@@ -102,17 +102,23 @@ pod_manifest() {
     # El credential helper va en el env del pod (no en el de in-pod-setup) para que cualquier shell
     # del contenedor lo tenga: sesiones, `kubectl exec` y `orca vm env doctor`. Claude Code apaga
     # GIT_ASKPASS, por eso helper. `$$(` es el escape del kubelet para un `$(` literal.
-    # shellcheck disable=SC2016  # $GIT_TOKEN_FILE se lee cuando git llama al helper, no aquí
-    local git_helper='!f() { echo username=x-access-token; printf "password=%s\n" "$$(cat "$GIT_TOKEN_FILE")"; }; f'
+    # Con useHttpPath git pasa la ruta del repo al helper: el repo de escritura (git.write) usa su
+    # token y el resto, el de lectura.
+    # shellcheck disable=SC2016  # las variables se leen cuando git llama al helper, no aquí
+    local git_helper='!f() { t="$GIT_TOKEN_FILE"; while IFS= read -r l && [ -n "$l" ]; do [ -n "$GIT_WRITE_REPO" ] && [ "${l%.git}" = "path=$GIT_WRITE_REPO" ] && t="$GIT_WRITE_TOKEN_FILE"; done; echo username=x-access-token; printf "password=%s\n" "$$(cat "$t")"; }; f'
     env_extra="${env_extra}
         - name: GIT_TOKEN_FILE
           value: /var/run/orca-pods/git/${ORCA_PODS_GIT_SECRET_KEY:-token}
         - name: GIT_CONFIG_COUNT
-          value: \"1\"
+          value: \"2\"
         - name: GIT_CONFIG_KEY_0
           value: credential.helper
         - name: GIT_CONFIG_VALUE_0
-          value: '${git_helper}'"
+          value: '${git_helper}'
+        - name: GIT_CONFIG_KEY_1
+          value: credential.useHttpPath
+        - name: GIT_CONFIG_VALUE_1
+          value: \"true\""
     git_mount="
         - name: git-token
           mountPath: /var/run/orca-pods/git
@@ -122,6 +128,22 @@ pod_manifest() {
       secret:
         secretName: ${ORCA_PODS_GIT_SECRET}
         optional: true"
+    if [ -n "${ORCA_PODS_GIT_WRITE_SECRET:-}" ]; then
+      env_extra="${env_extra}
+        - name: GIT_WRITE_REPO
+          value: \"${ORCA_PODS_GIT_WRITE_REPO:?ORCA_PODS_GIT_WRITE_REPO (git.write.repo del chart)}\"
+        - name: GIT_WRITE_TOKEN_FILE
+          value: /var/run/orca-pods/git-write/${ORCA_PODS_GIT_WRITE_SECRET_KEY:-token}"
+      git_mount="${git_mount}
+        - name: git-write-token
+          mountPath: /var/run/orca-pods/git-write
+          readOnly: true"
+      git_vol="${git_vol}
+    - name: git-write-token
+      secret:
+        secretName: ${ORCA_PODS_GIT_WRITE_SECRET}
+        optional: true"
+    fi
   fi
   if [ -n "${ORCA_PODS_LITELLM_URL:-}" ]; then
     env_extra="${env_extra}

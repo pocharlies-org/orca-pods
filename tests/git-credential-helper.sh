@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# El credential helper que pod_manifest pone en el env del pod elige bien el token: el repo de
+# git.write con el fichero de escritura y cualquier otra ruta con el de lectura. Lo comprueba git
+# de verdad (`git credential fill`) con el env tal como lo deja el kubelet.
+set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+cat >"$tmp/env.sh" <<'EOF'
+ORCA_PODS_NAMESPACE=t
+ORCA_PODS_WORKSPACE_IMAGE=img
+ORCA_PODS_WORKSPACE_SA=sa
+ORCA_PODS_RECIPES_CM=r
+ORCA_PODS_MANAGED_SETTINGS_CM=ms
+ORCA_PODS_GIT_SECRET=leer
+ORCA_PODS_GIT_WRITE_SECRET=escribir
+ORCA_PODS_GIT_WRITE_REPO=pocharlies-org/orca-pods
+EOF
+
+manifest="$(ORCA_PODS_ENV="$tmp/env.sh" bash -c ". '$here/chart/orca-pods/files/recipes/k8s-lib.sh'; pod_manifest n u r 6767 ws://p" 2>&1)"
+# Env del contenedor orca, con el `$$` del kubelet ya resuelto a `$`.
+# Sin dependencias en el runner: cada env es `- name:` y en la línea siguiente un `value:` de una línea.
+mapfile -t envs < <(printf '%s\n' "$manifest" | awk '
+  /- name: GIT_/ { n = $3; next }
+  n != "" && /value:/ { v = $0; sub(/^ *value: */, "", v); gsub(/^["\x27]|["\x27]$/, "", v); gsub(/\$\$/, "$", v); print n "=" v; n = "" }
+  { n = "" }')
+
+echo lectura >"$tmp/read"
+echo escritura >"$tmp/write"
+fill() {
+  printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$1" \
+    | env -i PATH="$PATH" HOME="$tmp" "${envs[@]}" GIT_TOKEN_FILE="$tmp/read" GIT_WRITE_TOKEN_FILE="$tmp/write" \
+        git credential fill | sed -n 's/^password=//p'
+}
+
+fail=0
+check() {
+  local got; got="$(fill "$1")"
+  if [ "$got" = "$2" ]; then echo "ok   $1 -> $got"; else echo "FAIL $1 -> '$got' (esperado $2)"; fail=1; fi
+}
+check pocharlies-org/orca-pods.git escritura
+check pocharlies-org/orca-pods escritura
+check pocharlies-org/charlies-harness.git lectura
+check pocharlies-org/orca-pods-otro.git lectura
+check otra-org/orca-pods.git lectura
+exit "$fail"
