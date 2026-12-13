@@ -10,7 +10,6 @@ image:
   # Imagen de workspace: FROM la del daemon + Claude Code (image/Dockerfile de este repo). OBLIGATORIO.
   workspace:
     repository: ""
-    pullPolicy: IfNotPresent
   # kubectl para el daemon (lo necesitan los scripts de la receta). Se descarga en un initContainer
   # que usa la imagen del daemon (trae curl y bash); no hace falta una imagen extra.
   kubectl:
@@ -60,7 +59,6 @@ workspace:
   # Cada pod de workspace recibe su PVC (clon + worktree + ~/.claude); `destroy` lo borra.
   pvcSize: 20Gi
   nodeSelector: {}
-  tolerations: []
   resources:
     requests:
       cpu: 250m
