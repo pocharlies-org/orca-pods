@@ -9,16 +9,9 @@ mkdir -p "$HOME/.orca"
 # El recipe.json de una ejecución anterior (PVC persistente) no debe leerse como el de esta.
 rm -f "$HOME/.orca/recipe.json"
 
-# Credencial de git por credential helper, no por GIT_ASKPASS: Claude Code apaga askpass al clonar
-# un marketplace privado. El helper lee el fichero del Secret montado en cada uso, así que un token
-# renovado vale sin reiniciar el pod; nunca va en la URL, en .git/config ni en el PVC. Vale para
-# clone, fetch, el alta del harness y el git de las sesiones.
+# Credencial de git: el credential helper viene en el env del pod (k8s-lib.sh, pod_manifest) y lee
+# el fichero del Secret montado en cada uso; el token nunca va en la URL, en .git/config ni en el PVC.
 export GIT_TERMINAL_PROMPT=0
-if [ -n "${GIT_TOKEN_FILE:-}" ]; then
-  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper
-  # shellcheck disable=SC2016  # $GIT_TOKEN_FILE se lee cuando git llama al helper, no aquí
-  export GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; printf "password=%s\n" "$(cat "$GIT_TOKEN_FILE")"; }; f'
-fi
 if [ ! -d "$HOME/repo/.git" ]; then
   [ -s "${GIT_TOKEN_FILE:-/nonexistent}" ] || echo "sin token de git: el clone de un repo privado fallará" >&2
   git clone --branch "$REPO_REF" --single-branch "$REPO_URL" "$HOME/repo"

@@ -11,6 +11,9 @@ NS="${ORCA_PODS_NAMESPACE:?ORCA_PODS_NAMESPACE (lo aporta el ConfigMap env del c
 STATE_FILE="${ORCA_PODS_STATE_FILE:-scripts/orca-vm/k8s-state.json}"
 
 die() { echo "orca-pods: $*" >&2; exit 1; }
+# El stdout de los scripts va a stderr (kubectl apply/wait/delete escriben en él); emit_result
+# escribe el JSON en el stdout original, guardado en el fd 3.
+exec 3>&1 1>&2
 
 # Nombre DNS-1123 estable a partir del id de instancia de Orca.
 sanitize() {
@@ -96,9 +99,20 @@ pod_manifest() {
   if [ -n "${ORCA_PODS_GIT_SECRET:-}" ]; then
     # Token de git como volumen, no como env: si el Secret se renueva (un generador de
     # ExternalSecrets lo rota cada hora), el kubelet actualiza el fichero y el pod lee el vigente.
+    # El credential helper va en el env del pod (no en el de in-pod-setup) para que cualquier shell
+    # del contenedor lo tenga: sesiones, `kubectl exec` y `orca vm env doctor`. Claude Code apaga
+    # GIT_ASKPASS, por eso helper. `$$(` es el escape del kubelet para un `$(` literal.
+    # shellcheck disable=SC2016  # $GIT_TOKEN_FILE se lee cuando git llama al helper, no aquí
+    local git_helper='!f() { echo username=x-access-token; printf "password=%s\n" "$$(cat "$GIT_TOKEN_FILE")"; }; f'
     env_extra="${env_extra}
         - name: GIT_TOKEN_FILE
-          value: /var/run/orca-pods/git/${ORCA_PODS_GIT_SECRET_KEY:-token}"
+          value: /var/run/orca-pods/git/${ORCA_PODS_GIT_SECRET_KEY:-token}
+        - name: GIT_CONFIG_COUNT
+          value: \"1\"
+        - name: GIT_CONFIG_KEY_0
+          value: credential.helper
+        - name: GIT_CONFIG_VALUE_0
+          value: '${git_helper}'"
     git_mount="
         - name: git-token
           mountPath: /var/run/orca-pods/git
@@ -316,5 +330,5 @@ wait_recipe() {
 emit_result() {
   local json="$1" name="$2"
   printf '%s' "$json" | jq --arg name "$name" --arg ns "$NS" \
-    '. + {userData: ((.userData // {}) + {provider: "kubernetes", resourceId: $name, namespace: $ns, pvcName: $name})}'
+    '. + {userData: ((.userData // {}) + {provider: "kubernetes", resourceId: $name, namespace: $ns, pvcName: $name})}' >&3
 }
