@@ -86,6 +86,9 @@ jobs:
             exit 1
           fi
 
+      - name: el credential helper elige el token por repo
+        run: bash tests/git-credential-helper.sh
+
       - name: los scripts de la receta se parsean
         run: |
           set -euo pipefail

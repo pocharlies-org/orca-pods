@@ -86,6 +86,12 @@ agentgateway:
 git:
   secretName: ""
   secretKey: token
+  # Token con escritura para un único repo (el del workspace: push de ramas). `repo` es la ruta
+  # owner/nombre; el helper usa este token solo para ella y el de arriba para el resto.
+  write:
+    secretName: ""
+    secretKey: token
+    repo: ""
 
 # managed-settings.json de Claude Code, montado en los pods (daemon y workspaces) en
 # /etc/claude-code/managed-settings.json. Aquí va el marketplace del harness y sus plugins.
