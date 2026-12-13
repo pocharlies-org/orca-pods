@@ -24,8 +24,10 @@ daemon:
   homeSize: 40Gi
   # Sin URL pública: la prueba se empareja por port-forward dentro del clúster (decisión 3).
   pairingAddress: ""
+  # Único nodo Longhorn del pool de CPU (decisión 4): `workload: cpu` también casa con ubuntu (el
+  # x86, prohibido) y con sauvage (sin Longhorn); medido 13-12.
   nodeSelector:
-    workload: cpu
+    node-pool: ovh-heavy
 
 litellm:
   baseUrl: https://litellm.lan.e-dani.com
@@ -33,8 +35,10 @@ litellm:
 
 workspace:
   pvcSize: 20Gi
+  # Único nodo Longhorn del pool de CPU (decisión 4): `workload: cpu` también casa con ubuntu (el
+  # x86, prohibido) y con sauvage (sin Longhorn); medido 13-12.
   nodeSelector:
-    workload: cpu
+    node-pool: ovh-heavy
 
 agentgateway:
   enabled: true

@@ -211,7 +211,9 @@ ${sc_yaml}
   containers:
     - name: orca
       image: ${ORCA_PODS_WORKSPACE_IMAGE}
-      command: ["/bin/bash", "/opt/orca-pods/recipes/in-pod-setup.sh"]
+      # args, no command: se conserva la ENTRYPOINT de la imagen (tini), que adopta y reapea el orcad
+      # que el lanzador de serve deja desligado.
+      args: ["/bin/bash", "/opt/orca-pods/recipes/in-pod-setup.sh"]
       env:
         - name: HOME
           value: /home/orca

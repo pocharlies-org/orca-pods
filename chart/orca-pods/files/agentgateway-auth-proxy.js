@@ -1,6 +1,7 @@
+#!/usr/bin/env node
 // Vendido de k8s-agentgateway-pocharlies@20734a4647052ed5413be2a7d88286ae39d30270 (clients/agentgateway-auth-proxy.js).
 // Patrón de la casa: cada consumidor guarda su copia (hermes helm, openclaw helm). INFRA-1748.
-#!/usr/bin/env node
+// El shebang va en la línea 1: en otra línea Node lo rechaza (SyntaxError, medido en orca-pods-test).
 /*
  * AgentGateway local auth-proxy — runs on each MCP client machine (workstation, x86).
  *
