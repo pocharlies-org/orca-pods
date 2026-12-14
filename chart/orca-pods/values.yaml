@@ -10,11 +10,11 @@ image:
   # Imagen de workspace: FROM la del daemon + Claude Code (image/Dockerfile de este repo). OBLIGATORIO.
   workspace:
     repository: ""
-  # kubectl para el daemon (lo necesitan los scripts de la receta). Se descarga en un initContainer
-  # que usa la imagen del daemon (trae curl y bash); no hace falta una imagen extra.
   # Litestream (sidecar del modo s3 del daemon), con digest. Obligatorio solo con daemon.state.mode=s3.
   litestream:
     repository: ""
+  # kubectl para el daemon (lo necesitan los scripts de la receta). Se descarga en un initContainer
+  # que usa la imagen del daemon (trae curl y bash); no hace falta una imagen extra.
   kubectl:
     # p. ej. https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
     downloadUrl: ""
