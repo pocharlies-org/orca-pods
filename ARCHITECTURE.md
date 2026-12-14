@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — orca-pods
 
 Chart de Helm (única carga desplegable del repo) que ejecuta Orca en Kubernetes separado en tres
-partes: daemon con su estado en un PVC replicado, un pod por workspace vía receta de entorno de
+partes: daemon con su estado en un PVC replicado o en disco local copiado a S3, un pod por workspace vía receta de entorno de
 Orca, y el harness como plugin que Claude Code instala desde su marketplace (managed settings).
 Portable: todo lo del clúster entra por values; las plantillas no fijan nada propio de esta casa
 (lo guarda la CI). Nace en INFRA-1748 (decisión de Dani, 12-12: «daemon, harness y repos separados;

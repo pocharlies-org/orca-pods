@@ -1,7 +1,7 @@
 apiVersion: v2
 name: orca-pods
 description: >-
-  Orca en Kubernetes por pods: daemon (StatefulSet con su estado en un PVC replicado),
+  Orca en Kubernetes por pods: daemon (StatefulSet con su estado en un PVC replicado o en S3),
   un pod por workspace via receta de entorno de Orca, y el harness como plugin que
   Claude Code instala al arrancar desde su marketplace (managed settings por ConfigMap).
 type: application

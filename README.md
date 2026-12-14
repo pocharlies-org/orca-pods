@@ -3,7 +3,7 @@
 Orca en Kubernetes por pods, instalable y portable (nace en INFRA-1748). Tres partes:
 
 1. **Daemon** — el servidor Orca y los chats de las mesas en un StatefulSet de una réplica. Su
-   estado (`~/.config/orca`, los homes de los bots y sus `~/.claude`) va solo, en un PVC replicado.
+   estado (`~/.config/orca`, los homes de los bots y sus `~/.claude`) va solo, en un PVC replicado o (modo `s3`) en disco local con copia continua a S3.
    Ni repos ni worktrees.
 2. **Workspaces** — la receta de entorno por workspace de Orca (`environmentRecipes`) crea **un pod
    por workspace**: cada uno con su propio PVC (clon, worktree y `~/.claude`) que `destroy` borra.
