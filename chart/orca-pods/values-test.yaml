@@ -26,10 +26,10 @@ storage:
 daemon:
   homeSize: 40Gi
   # INFRA-1774 (decisión de Dani, 14-12): estado en disco local + S3 de OVH, sin PVC Longhorn.
-  # La primera vez S3 está vacío y el home sale del PVC del modo anterior (seedClaim).
+  # Sembrado desde home-orca-pods-test-daemon-0 el 14-12 (23:32Z); el PVC queda Retain como vuelta
+  # atrás y ya no se monta (cada montaje por la WAN tardaba ~10 min).
   state:
     mode: s3
-    seedClaim: home-orca-pods-test-daemon-0
     # El fichero de 64 MiB de la medida de latencia de C5 (INFRA-1748) no es estado.
     exclude: [logs, .c5-latency-probe]
     s3:
@@ -39,11 +39,10 @@ daemon:
       region: sbg
   # Sin URL pública: la prueba se empareja por port-forward dentro del clúster (decisión 3).
   pairingAddress: ""
-  # Nodos Longhorn del pool de CPU: atlantic (OVH) y ubuntu (casa); sauvage no tiene Longhorn y los
-  # ks5-cp son el plano de control (medido 13-12). C3/C4/C5 de INFRA-1748: fijado a ubuntu para
-  # probar el paso OVH -> casa por GitOps.
+  # INFRA-1774 C2: el daemon ya no depende de Longhorn; pasa de ubuntu (casa) a atlantic (OVH)
+  # restaurando su estado desde S3.
   nodeSelector:
-    kubernetes.io/hostname: ubuntu
+    kubernetes.io/hostname: atlantic
 
 litellm:
   baseUrl: https://litellm.lan.e-dani.com
