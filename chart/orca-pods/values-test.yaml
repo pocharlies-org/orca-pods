@@ -11,6 +11,9 @@ image:
     repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:da3557310561b0ebe755fb92bbeeb4c8aa5ca1f07d4c4d3130fdf831c949fe12
   kubectl:
     downloadUrl: https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+  # Imagen oficial de Litestream 0.5.14 (digest leído con crane el 14-12).
+  litestream:
+    repository: docker.io/litestream/litestream:0.5.14@sha256:ef0ac5958cf81725b7a85fb76f82ef71ace030db9429086eeefc59ee6ca53941
 
 namespace:
   # Veredicto security INFRA-1748: el daemon crea pods → namespace `restricted`.
@@ -22,6 +25,18 @@ storage:
 
 daemon:
   homeSize: 40Gi
+  # INFRA-1774 (decisión de Dani, 14-12): estado en disco local + S3 de OVH, sin PVC Longhorn.
+  # La primera vez S3 está vacío y el home sale del PVC del modo anterior (seedClaim).
+  state:
+    mode: s3
+    seedClaim: home-orca-pods-test-daemon-0
+    # El fichero de 64 MiB de la medida de latencia de C5 (INFRA-1748) no es estado.
+    exclude: [logs, .c5-latency-probe]
+    s3:
+      secretName: orca-pods-test-estado-s3
+      bucket: orca-pods-test-estado
+      endpoint: s3.sbg.io.cloud.ovh.net
+      region: sbg
   # Sin URL pública: la prueba se empareja por port-forward dentro del clúster (decisión 3).
   pairingAddress: ""
   # Nodos Longhorn del pool de CPU: atlantic (OVH) y ubuntu (casa); sauvage no tiene Longhorn y los
@@ -114,6 +129,18 @@ harness:
     script: alta.sh
 
 externalSecrets:
+  # Credencial S3 solo para el bucket orca-pods-test-estado (la creó security, INFRA-1774).
+  - name: orca-pods-test-estado-s3
+    storeName: onepassword-connect
+    data:
+      - secretKey: LITESTREAM_ACCESS_KEY_ID
+        remoteRef:
+          key: orca-pods-test-estado-s3
+          property: LITESTREAM_ACCESS_KEY_ID
+      - secretKey: LITESTREAM_SECRET_ACCESS_KEY
+        remoteRef:
+          key: orca-pods-test-estado-s3
+          property: LITESTREAM_SECRET_ACCESS_KEY
   - name: orca-pods-test-litellm
     storeName: onepassword-connect
     data:

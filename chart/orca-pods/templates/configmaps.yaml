@@ -81,3 +81,31 @@ metadata:
 data:
 {{ (.Files.Glob "files/agentgateway-auth-proxy.js").AsConfig | indent 2 }}
 {{- end }}
+{{- if eq .Values.daemon.state.mode "s3" }}
+---
+{{/*
+  Estado del daemon en S3 (daemon.state.mode=s3): el script del home y la config de Litestream.
+  Litestream vigila el home entero (dir + watch): una base nueva entra en réplica sola.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-estado
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+data:
+  estado.py: |
+{{ .Files.Get "files/estado/estado.py" | indent 4 }}
+  litestream.yml: |
+    dbs:
+      - dir: /home/orca
+        pattern: "*.db"
+        recursive: true
+        watch: true
+        replica:
+          type: s3
+          bucket: {{ .Values.daemon.state.s3.bucket }}
+          path: {{ .Values.daemon.state.s3.prefix | default .Release.Name }}/db
+          endpoint: {{ .Values.daemon.state.s3.endpoint }}
+          region: {{ .Values.daemon.state.s3.region }}
+{{- end }}

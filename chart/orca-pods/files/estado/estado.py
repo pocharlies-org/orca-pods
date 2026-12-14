@@ -1,0 +1,253 @@
+"""Estado del daemon en S3 (INFRA-1774): el home vive en disco local del nodo y se copia a S3.
+
+Las bases SQLite las replica Litestream (sidecar aparte). Este script lleva el resto del home
+(claves, JSON de Orca, perfiles) como un solo tar en `<prefijo>/ficheros.tar.gz`:
+
+  restaurar  initContainer: baja el tar y lo abre en el home; si S3 aún no tiene nada y hay
+             semilla (el PVC del modo anterior montado en ESTADO_SEMILLA), copia la semilla.
+             Deja en ESTADO_LISTA_DB las bases que el initContainer de Litestream restaura.
+  vigilar    sidecar: sube el tar al arrancar, cada vez que inotify ve un cambio en el home
+             (sin reloj: espera eventos) y al recibir SIGTERM.
+
+Solo biblioteca estándar y curl (firma SigV4 de curl; la credencial va por stdin, nunca en argv).
+"""
+
+import ctypes
+import fnmatch
+import io
+import os
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+HOME = os.environ.get("ESTADO_HOME", "/home/orca")
+LISTA_DB = os.environ.get("ESTADO_LISTA_DB", os.path.join(HOME, ".orca-pods-estado", "dbs.txt"))
+SEMILLA = os.environ.get("ESTADO_SEMILLA", "")
+# Patrones fnmatch sobre el NOMBRE (no la ruta): lo que no va en el tar.
+EXCLUIR_BASE = ["*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*-litestream", "*.sock",
+                "*.pid", "*.lock", "*.tmp", "lost+found", ".orca-pods-estado"]
+EXCLUIR = EXCLUIR_BASE + [p for p in os.environ.get("ESTADO_EXCLUIR", "").split(",") if p]
+ESPERA_RAFAGA = 2.0  # segundos sin eventos antes de subir: agrupa una ráfaga de escrituras
+
+
+def excluido(nombre):
+    return any(fnmatch.fnmatch(nombre, p) for p in EXCLUIR)
+
+
+def es_db(nombre):
+    return fnmatch.fnmatch(nombre, "*.db")
+
+
+def recorrer(home):
+    """(ficheros a empaquetar, bases SQLite), ambos con ruta relativa al home."""
+    ficheros, dbs = [], []
+    for raiz, dirs, nombres in os.walk(home):
+        dirs[:] = [d for d in dirs if not excluido(d)]
+        for n in nombres:
+            rel = os.path.relpath(os.path.join(raiz, n), home)
+            if es_db(n):
+                dbs.append(rel)
+            if excluido(n):
+                continue
+            ruta = os.path.join(raiz, n)
+            if os.path.islink(ruta) or os.path.isfile(ruta):  # fuera sockets y fifos
+                ficheros.append(rel)
+        for d in dirs:
+            if os.path.islink(os.path.join(raiz, d)):
+                ficheros.append(os.path.relpath(os.path.join(raiz, d), home))
+    return sorted(ficheros), sorted(dbs)
+
+
+def empaquetar(home, destino):
+    """Escribe el tar.gz del home (con dbs.txt dentro) y devuelve la lista de bases."""
+    ficheros, dbs = recorrer(home)
+    with tarfile.open(destino, "w:gz") as tar:
+        for rel in ficheros:
+            try:
+                tar.add(os.path.join(home, rel), arcname=rel, recursive=False)
+            except FileNotFoundError:
+                pass  # borrado entre el recorrido y el tar: lo recoge la próxima subida
+        datos = ("\n".join(dbs) + "\n").encode()
+        info = tarfile.TarInfo(".orca-pods-estado/dbs.txt")
+        info.size = len(datos)
+        tar.addfile(info, io.BytesIO(datos))
+    return dbs
+
+
+def _dentro(home, ruta):
+    base = os.path.realpath(home)
+    return os.path.commonpath([base, os.path.realpath(ruta)]) == base
+
+
+def abrir(origen, home):
+    # El Python 3.11.2 de la imagen no trae filter="data": se valida a mano que nada salga del home.
+    with tarfile.open(origen, "r:gz") as tar:
+        miembros = []
+        for m in tar.getmembers():
+            destino = os.path.join(home, m.name)
+            fuera = os.path.isabs(m.name) or not _dentro(home, destino) or (
+                m.issym() and not _dentro(home, os.path.join(os.path.dirname(destino), m.linkname)))
+            if fuera or m.islnk() or not (m.isfile() or m.isdir() or m.issym()):
+                print("estado: entrada del tar ignorada (sale del home o tipo no admitido): " + m.name,
+                      file=sys.stderr, flush=True)
+                continue
+            miembros.append(m)
+        tar.extractall(home, members=miembros)
+
+
+# --- S3 con curl --------------------------------------------------------------------------------
+
+def _url():
+    return "https://{}/{}/{}/ficheros.tar.gz".format(
+        os.environ["ESTADO_ENDPOINT"], os.environ["ESTADO_BUCKET"], os.environ["ESTADO_PREFIJO"])
+
+
+def _curl(args):
+    region = os.environ["ESTADO_REGION"]
+    cred = 'user = "{}:{}"\n'.format(os.environ["LITESTREAM_ACCESS_KEY_ID"],
+                                     os.environ["LITESTREAM_SECRET_ACCESS_KEY"])
+    cmd = ["curl", "-sS", "--retry", "3", "--aws-sigv4", "aws:amz:{}:s3".format(region), "-K", "-"]
+    return subprocess.run(cmd + args, input=cred.encode(), capture_output=True)
+
+
+def subir(fichero):
+    r = _curl(["-f", "-T", fichero, _url()])
+    if r.returncode != 0:
+        raise RuntimeError("subida a S3 falló: " + r.stderr.decode(errors="replace").strip())
+
+
+def bajar(destino):
+    """True si había tar en S3; False si no existe (404). Otro error = excepción."""
+    r = _curl(["-o", destino, "-w", "%{http_code}", _url()])
+    codigo = r.stdout.decode().strip()
+    if codigo == "200":
+        return True
+    if codigo == "404":
+        return False
+    raise RuntimeError("lectura de S3 falló (HTTP {}): {}".format(
+        codigo, r.stderr.decode(errors="replace").strip()))
+
+
+# --- órdenes -------------------------------------------------------------------------------------
+
+def restaurar():
+    os.makedirs(os.path.dirname(LISTA_DB), exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        tar = os.path.join(tmp, "f.tar.gz")
+        if bajar(tar):
+            abrir(tar, HOME)
+            print("estado: ficheros restaurados desde S3", flush=True)
+        elif SEMILLA and os.path.isdir(SEMILLA) and os.listdir(SEMILLA):
+            # Primera vez: el home del modo PVC pasa entero (bases incluidas; el PVC ya no lo usa nadie).
+            for n in os.listdir(SEMILLA):
+                if n == "lost+found":
+                    continue
+                o, d = os.path.join(SEMILLA, n), os.path.join(HOME, n)
+                if os.path.isdir(o) and not os.path.islink(o):
+                    shutil.copytree(o, d, symlinks=True, dirs_exist_ok=True,
+                                    ignore=shutil.ignore_patterns("*.sock", "*.pid", "*.lock", "*.db-shm"))
+                else:
+                    shutil.copy2(o, d, follow_symlinks=False)
+            print("estado: S3 vacío, home sembrado desde " + SEMILLA, flush=True)
+        else:
+            print("estado: S3 vacío y sin semilla: arranque en limpio", flush=True)
+    # Lista para el initContainer de Litestream: las bases que el tar conoce y que no están ya aquí.
+    dbs = []
+    if os.path.exists(LISTA_DB):
+        with open(LISTA_DB) as f:
+            dbs = [l.strip() for l in f if l.strip()]
+    with open(LISTA_DB, "w") as f:
+        f.write("\n".join(d for d in dbs if not os.path.exists(os.path.join(HOME, d))) + "\n")
+
+
+def subir_ahora():
+    with tempfile.TemporaryDirectory() as tmp:
+        tar = os.path.join(tmp, "f.tar.gz")
+        dbs = empaquetar(HOME, tar)
+        subir(tar)
+    print("estado: home subido a S3 ({} bases bajo Litestream)".format(len(dbs)), flush=True)
+
+
+IN_MODIFY, IN_ATTRIB, IN_CLOSE_WRITE = 0x2, 0x4, 0x8
+IN_MOVED_FROM, IN_MOVED_TO, IN_CREATE, IN_DELETE = 0x40, 0x80, 0x100, 0x200
+IN_Q_OVERFLOW, IN_ISDIR = 0x4000, 0x40000000
+MASCARA = IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
+EVENTO = struct.Struct("iIII")
+
+
+class Inotify:
+    def __init__(self):
+        self.libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        self.fd = self.libc.inotify_init1(os.O_CLOEXEC)
+        if self.fd < 0:
+            raise OSError(ctypes.get_errno(), "inotify_init1")
+        self.dirs = {}
+
+    def vigilar_arbol(self, raiz):
+        for d, subdirs, _ in os.walk(raiz):
+            subdirs[:] = [s for s in subdirs if not excluido(s)]
+            wd = self.libc.inotify_add_watch(self.fd, d.encode(), MASCARA)
+            if wd >= 0:
+                self.dirs[wd] = d
+
+    def eventos(self):
+        """Lee lo que haya y dice si algo cuenta como cambio del estado de ficheros."""
+        datos, cambio, i = os.read(self.fd, 65536), False, 0
+        while i < len(datos):
+            wd, mask, _, largo = EVENTO.unpack_from(datos, i)
+            nombre = datos[i + EVENTO.size:i + EVENTO.size + largo].rstrip(b"\0").decode(errors="replace")
+            i += EVENTO.size + largo
+            if mask & IN_Q_OVERFLOW:
+                cambio = True
+                continue
+            if mask & IN_ISDIR and mask & (IN_CREATE | IN_MOVED_TO) and not excluido(nombre):
+                self.vigilar_arbol(os.path.join(self.dirs.get(wd, HOME), nombre))
+            if not nombre:
+                continue
+            # Una base nueva o borrada cambia dbs.txt; sus escrituras no (eso es de Litestream).
+            if es_db(nombre) and mask & (IN_CREATE | IN_MOVED_TO | IN_DELETE | IN_MOVED_FROM):
+                cambio = True
+            elif not excluido(nombre):
+                cambio = True
+        return cambio
+
+
+class Parar(Exception):
+    pass
+
+
+def _parar(*_):
+    # Lanzar, no marcar: con PEP 475 el select() bloqueado se reintentaría tras la señal y nunca vería
+    # la marca; la excepción sí lo despierta.
+    raise Parar()
+
+
+def vigilar():
+    signal.signal(signal.SIGTERM, _parar)
+    ino = Inotify()
+    ino.vigilar_arbol(HOME)
+    try:
+        subir_ahora()
+        pendiente = False
+        while True:
+            listo, _, _ = select.select([ino.fd], [], [], ESPERA_RAFAGA if pendiente else None)
+            if listo:
+                pendiente = ino.eventos() or pendiente
+            elif pendiente:
+                pendiente = False
+                try:
+                    subir_ahora()
+                except RuntimeError as e:  # S3 caído: sube con el próximo evento o con el SIGTERM
+                    print("estado: " + str(e), file=sys.stderr, flush=True)
+    except Parar:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        subir_ahora()
+
+
+if __name__ == "__main__":
+    {"restaurar": restaurar, "vigilar": vigilar}[sys.argv[1]]()
