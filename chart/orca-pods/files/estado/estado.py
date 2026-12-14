@@ -111,7 +111,9 @@ def _curl(args):
     region = os.environ["ESTADO_REGION"]
     cred = 'user = "{}:{}"\n'.format(os.environ["LITESTREAM_ACCESS_KEY_ID"],
                                      os.environ["LITESTREAM_SECRET_ACCESS_KEY"])
-    cmd = ["curl", "-sS", "--retry", "3", "--aws-sigv4", "aws:amz:{}:s3".format(region), "-K", "-"]
+    # El curl 7.88 de la imagen no añade x-amz-content-sha256 y OVH responde 400 sin él (medido 14-12).
+    cmd = ["curl", "-sS", "--retry", "3", "--aws-sigv4", "aws:amz:{}:s3".format(region),
+           "-H", "x-amz-content-sha256: UNSIGNED-PAYLOAD", "-K", "-"]
     return subprocess.run(cmd + args, input=cred.encode(), capture_output=True)
 
 
@@ -161,6 +163,8 @@ def restaurar():
     if os.path.exists(LISTA_DB):
         with open(LISTA_DB) as f:
             dbs = [l.strip() for l in f if l.strip()]
+    # dbs.txt viene de S3: solo rutas relativas que queden dentro del home (veredicto de security).
+    dbs = [d for d in dbs if not os.path.isabs(d) and _dentro(HOME, os.path.join(HOME, d))]
     with open(LISTA_DB, "w") as f:
         f.write("\n".join(d for d in dbs if not os.path.exists(os.path.join(HOME, d))) + "\n")
 
