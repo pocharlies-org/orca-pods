@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — orca-pods
 
 Chart de Helm (única carga desplegable del repo) que ejecuta Orca en Kubernetes separado en tres
-partes: daemon con su estado en un PVC replicado, un pod por workspace vía receta de entorno de
+partes: daemon con su estado en un PVC replicado o en disco local copiado a S3, un pod por workspace vía receta de entorno de
 Orca, y el harness como plugin que Claude Code instala desde su marketplace (managed settings).
 Portable: todo lo del clúster entra por values; las plantillas no fijan nada propio de esta casa
 (lo guarda la CI). Nace en INFRA-1748 (decisión de Dani, 12-12: «daemon, harness y repos separados;
@@ -18,6 +18,16 @@ un pod por workspace»).
 - `chart/orca-pods/files/agentgateway-auth-proxy.js` — copia vendida del proxy de AgentGateway
   (patrón de la casa: cada consumidor guarda la suya; origen
   `k8s-agentgateway-pocharlies@20734a4647052ed5413be2a7d88286ae39d30270, clients/agentgateway-auth-proxy.js`).
+- `chart/orca-pods/files/estado/estado.py` — modo `daemon.state.mode=s3` (INFRA-1774): el home del
+  daemon vive en un `emptyDir` del nodo y se copia a S3. Litestream (sidecar nativo, imagen oficial
+  por digest) replica cada SQLite del home (`dir` + `watch`); `estado.py` (imagen del daemon, solo
+  stdlib + curl con SigV4) lleva el resto del home como un tar (`<prefijo>/ficheros.tar.gz`, con la
+  lista de bases dentro) y lo sube al arrancar, en cada cambio que ve inotify (sin reloj) y al
+  SIGTERM. Al arrancar, dos initContainers restauran: primero el tar (o, con S3 vacío, la semilla
+  `seedClaim`), luego Litestream cada base. Sin volumen atado a un nodo: el pod arranca en cualquier
+  nodo. Un solo escritor lo garantiza el StatefulSet de una réplica (el pod nuevo no se crea hasta
+  que el viejo termina); un `--force` sobre un nodo vivo lo rompería. Ventana de pérdida: lo que
+  Litestream y el tar no hayan subido cuando el nodo muere de golpe (medida en INFRA-1774).
 - `image/Dockerfile` — imagen de workspace: FROM la imagen del daemon (ARG por digest) + Claude Code
   con versión fijada (ARG), `DISABLE_AUTOUPDATER=1` y `FORCE_AUTOUPDATE_PLUGINS=1`. Sin harness.
 - `examples/piloto/orca.yaml` — receta de ejemplo para un proyecto (los scripts se referencian por
@@ -72,7 +82,8 @@ subPath, así que un cambio de ConfigMap lo reinicia, y los pods de workspace si
 
 - `.github/workflows/ci.yml` (runner `arc-k8s`): `helm lint` + `helm template` con values mínimos
   sin cadenas de esta casa; template con `values-test.yaml`; guardia C1 (grep de cadenas de la casa
-  sobre plantillas y `values.yaml`); `bash -n` de los scripts de la receta.
+  sobre plantillas y `values.yaml`); `bash -n` de los scripts de la receta; `tests/test_estado.py`
+  (qué entra en el tar del estado, la lista de bases y que un tar hostil no escribe fuera del home).
 - `.github/workflows/build.yml`: imagen de workspace al registro (buildkitd del clúster, patrón de
   la casa) + tag `keep-<digest12>`. El pin del digest en `values-test.yaml` es por PR, no automático.
 - `.github/workflows/pr-review.yml`: juez de la casa (advisory).

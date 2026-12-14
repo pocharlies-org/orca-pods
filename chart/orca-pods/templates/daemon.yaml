@@ -1,7 +1,13 @@
 {{/*
   El daemon: el servidor Orca y los chats de las mesas. Una réplica (su estado SQLite es de un
-  solo proceso). Su estado va SOLO aquí, en un PVC replicado: ni repos ni worktrees.
+  solo proceso: el StatefulSet no crea el pod nuevo hasta que el viejo ha terminado). Su estado va
+  SOLO aquí, ni repos ni worktrees. Dos modos (daemon.state.mode):
+  - pvc: un PVC replicado (volumeClaimTemplates).
+  - s3: disco local del nodo (emptyDir) y copia continua a S3: Litestream para las bases SQLite y
+    estado.py para el resto del home. Al arrancar en cualquier nodo se restaura desde S3; no hay
+    volumen atado a un nodo (INFRA-1774).
 */}}
+{{- $s3 := eq .Values.daemon.state.mode "s3" }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -48,6 +54,80 @@ spec:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 30
       initContainers:
+        {{- if $s3 }}
+        # 1. El home sale de S3 (o de la semilla la primera vez); deja la lista de bases a restaurar.
+        - name: estado-restaurar
+          image: {{ .Values.image.daemon.repository | quote }}
+          imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
+          command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "restaurar"]
+          env:
+            {{- include "orca-pods.estadoEnv" . | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: home, mountPath: /home/orca}
+            - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
+            {{- if .Values.daemon.state.seedClaim }}
+            - {name: semilla, mountPath: /semilla, readOnly: true}
+            {{- end }}
+        # 2. Litestream restaura cada base que el home conoce y que aún no está en disco.
+        - name: estado-restaurar-db
+          image: {{ required "image.litestream.repository es obligatorio con daemon.state.mode=s3" .Values.image.litestream.repository | quote }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              while IFS= read -r rel; do
+                [ -n "$rel" ] || continue
+                mkdir -p "$(dirname "/home/orca/$rel")"
+                litestream restore -if-db-not-exists -if-replica-exists -o "/home/orca/$rel" \
+                  "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/db/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"
+                echo "estado: base restaurada $rel"
+              done < /home/orca/.orca-pods-estado/dbs.txt
+          env:
+            {{- include "orca-pods.estadoEnv" . | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: home, mountPath: /home/orca}
+        # 3. Sidecars (restartPolicy: Always): arrancan antes que Orca y paran después, así la última
+        #    escritura de Orca sale a S3 al terminar el pod.
+        - name: litestream
+          image: {{ .Values.image.litestream.repository | quote }}
+          restartPolicy: Always
+          args: ["replicate", "-config", "/etc/litestream/litestream.yml"]
+          env:
+            {{- include "orca-pods.estadoEnv" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.daemon.state.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: home, mountPath: /home/orca}
+            - {name: estado, mountPath: /etc/litestream, readOnly: true}
+        - name: estado-vigilar
+          image: {{ .Values.image.daemon.repository | quote }}
+          imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
+          restartPolicy: Always
+          command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "vigilar"]
+          env:
+            {{- include "orca-pods.estadoEnv" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.daemon.state.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: home, mountPath: /home/orca}
+            - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
+        {{- end }}
         # kubectl para los scripts de la receta: se descarga en un emptyDir (la imagen del daemon
         # trae curl y bash; no hace falta una imagen extra).
         - name: kubectl
@@ -151,6 +231,21 @@ spec:
         - name: managed-settings
           configMap:
             name: {{ .Release.Name }}-managed-settings
+        {{- if $s3 }}
+        - name: home
+          emptyDir:
+            sizeLimit: {{ .Values.daemon.state.localSize }}
+        - name: estado
+          configMap:
+            name: {{ .Release.Name }}-estado
+        {{- if .Values.daemon.state.seedClaim }}
+        - name: semilla
+          persistentVolumeClaim:
+            claimName: {{ .Values.daemon.state.seedClaim }}
+            readOnly: true
+        {{- end }}
+        {{- end }}
+  {{- if not $s3 }}
   volumeClaimTemplates:
     # apiVersion/kind explícitos: la API los añade al guardar y, sin ellos aquí, ArgoCD ve el
     # StatefulSet siempre OutOfSync (medido en orca-pods-test, 13-12).
@@ -166,6 +261,7 @@ spec:
         resources:
           requests:
             storage: {{ .Values.daemon.homeSize }}
+  {{- end }}
 ---
 apiVersion: v1
 kind: Service

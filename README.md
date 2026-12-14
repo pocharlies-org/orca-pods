@@ -3,7 +3,7 @@
 Orca en Kubernetes por pods, instalable y portable (nace en INFRA-1748). Tres partes:
 
 1. **Daemon** — el servidor Orca y los chats de las mesas en un StatefulSet de una réplica. Su
-   estado (`~/.config/orca`, los homes de los bots y sus `~/.claude`) va solo, en un PVC replicado.
+   estado (`~/.config/orca`, los homes de los bots y sus `~/.claude`) va solo, en un PVC replicado o (modo `s3`) en disco local con copia continua a S3.
    Ni repos ni worktrees.
 2. **Workspaces** — la receta de entorno por workspace de Orca (`environmentRecipes`) crea **un pod
    por workspace**: cada uno con su propio PVC (clon, worktree y `~/.claude`) que `destroy` borra.
@@ -52,5 +52,19 @@ de workspace (un token que se renueva vale sin reiniciar), nunca en el state fil
 Application `orca-pods-test` (repo `k8s-gitops-pocharlies`, tronco `deploy/prod`) instala el chart
 en el namespace `orca-pods-test` con `values-test.yaml` como segunda instancia. `orca-atlantic` y
 `paseo-home` no se tocan.
+
+### Del modo pvc al modo s3
+
+`daemon.state.mode: s3` quita los `volumeClaimTemplates` del StatefulSet, un campo que Kubernetes no
+deja editar: ArgoCD no puede aplicarlo sobre el StatefulSet existente. El paso, una vez:
+
+1. Fusionar la PR con `mode: s3` y `seedClaim` = el PVC del modo pvc (`home-<release>-daemon-0`).
+2. `kubectl -n <ns> delete statefulset <release>-daemon --cascade=orphan` (el pod sigue vivo) y
+   sincronizar: el StatefulSet nuevo adopta el pod y lo sustituye por uno en modo s3, que se siembra
+   del PVC porque S3 está vacío.
+3. Comprobado el estado en S3, otra PR quita `seedClaim` (el PVC queda Retain como vuelta atrás).
+
+Vuelta atrás: `mode: pvc` y el mismo paso 2; el PVC viejo no se ha tocado (la semilla es de solo
+lectura).
 
 Véase `ARCHITECTURE.md`.

@@ -10,6 +10,9 @@ image:
   # Imagen de workspace: FROM la del daemon + Claude Code (image/Dockerfile de este repo). OBLIGATORIO.
   workspace:
     repository: ""
+  # Litestream (sidecar del modo s3 del daemon), con digest. Obligatorio solo con daemon.state.mode=s3.
+  litestream:
+    repository: ""
   # kubectl para el daemon (lo necesitan los scripts de la receta). Se descarga en un initContainer
   # que usa la imagen del daemon (trae curl y bash); no hace falta una imagen extra.
   kubectl:
@@ -46,6 +49,35 @@ daemon:
       memory: 4Gi
   # Env extra del contenedor daemon (lista kubernetes: [{name, value}]).
   extraEnv: []
+  # Dónde guarda el daemon su estado (~/.config/orca y homes de los bots).
+  state:
+    # pvc: PVC replicado (storage.className, homeSize). s3: disco local del nodo y copia continua a
+    # S3 (Litestream para las SQLite, estado.py para el resto); el pod arranca en cualquier nodo
+    # restaurando desde S3. Pasar de pvc a s3 cambia volumeClaimTemplates, que un StatefulSet no
+    # deja editar: ver README («Del modo pvc al modo s3»).
+    mode: pvc
+    # Tamaño máximo del disco local (emptyDir) en modo s3.
+    localSize: 20Gi
+    # PVC del modo pvc a usar como semilla la primera vez (S3 vacío); vacío = sin semilla.
+    seedClaim: ""
+    # Patrones (nombre de fichero o directorio) que no se copian a S3, además de bases, sockets,
+    # locks y temporales, que nunca van en el tar.
+    exclude: [logs]
+    s3:
+      # Secret con LITESTREAM_ACCESS_KEY_ID y LITESTREAM_SECRET_ACCESS_KEY, solo para este bucket.
+      secretName: ""
+      bucket: ""
+      # Host del endpoint S3, sin esquema (https implícito).
+      endpoint: ""
+      region: ""
+      # Prefijo dentro del bucket; vacío = el nombre del release.
+      prefix: ""
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
 
 # LiteLLM (o cualquier puerta compatible con Anthropic) para Claude Code, daemon y workspaces.
 litellm:
