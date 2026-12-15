@@ -82,11 +82,10 @@ node_selector_yaml() {
 }
 
 pvc_manifest() {
-  local name="$1" sc="" clase
+  local name="$1" sc="" clase="${ORCA_PODS_STORAGE_CLASS:-}"
   # En un Mac no hay Longhorn: el volumen es local de ese Mac (local-path) y el workspace no migra.
-  clase="$(cfg storageClass)"
-  [ -z "$clase" ] && [ -n "$(mac_node)" ] && clase="local-path"
-  [ -z "$clase" ] && clase="${ORCA_PODS_STORAGE_CLASS:-}"
+  # Es la única excepción a la clase replicada del chart; un proyecto no puede elegir otra.
+  [ -n "$(mac_node)" ] && clase="local-path"
   [ -n "$clase" ] && sc="  storageClassName: ${clase}"
   cat <<EOF
 apiVersion: v1
