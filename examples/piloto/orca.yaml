@@ -20,4 +20,4 @@ environmentRecipes:
     timeoutSeconds:
       create: 900
       resume: 600
-      destroy: 120
+      destroy: 900  # borra también la copia en S3 con un pod de una vez (PUT_TIMEOUT + 600 como mucho)
