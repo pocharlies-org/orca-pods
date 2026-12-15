@@ -64,7 +64,7 @@ un pod por workspace»).
    (`ws://<pod>.<ns>.svc.cluster.local:<puerto>`).
 4. `suspend` borra el pod (el PVC es el estado; el de un Mac se copia a S3 y se borra); `resume` lo
    recrea (en otro nodo si lo hay; el de un Mac, sobre un PVC nuevo restaurado de S3) y re-emite el
-   JSON; `destroy` borra pod, PVC y Service.
+   JSON; `destroy` borra pod, PVC, Service y la copia en S3.
 
 ## Dependencias
 
