@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Receta de entorno de Orca (resume): recrea el pod sobre su PVC (el scheduler lo pone en cualquier
-# nodo con el volumen disponible) y re-emite el JSON de la receta con la dirección de emparejamiento actual.
+# nodo con el volumen disponible; el de un Mac, sobre uno nuevo restaurado de S3) y re-emite el JSON de
+# la receta con la dirección de emparejamiento actual.
 # Lee el payload de ciclo de vida de Orca por stdin.
 set -euo pipefail
 # shellcheck source=k8s-lib.sh

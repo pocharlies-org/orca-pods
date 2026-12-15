@@ -62,8 +62,9 @@ un pod por workspace»).
 3. El script lo lee por `kubectl exec`, añade `userData` (`resourceId`, `namespace`, `pvcName`) y lo
    devuelve a Orca. El emparejamiento va por el Service interno del pod
    (`ws://<pod>.<ns>.svc.cluster.local:<puerto>`).
-4. `suspend` borra el pod (el PVC es el estado); `resume` lo recrea (en otro nodo si lo hay) y
-   re-emite el JSON; `destroy` borra pod, PVC y Service.
+4. `suspend` borra el pod (el PVC es el estado; el de un Mac se copia a S3 y se borra); `resume` lo
+   recrea (en otro nodo si lo hay; el de un Mac, sobre un PVC nuevo restaurado de S3) y re-emite el
+   JSON; `destroy` borra pod, PVC y Service.
 
 ## Dependencias
 

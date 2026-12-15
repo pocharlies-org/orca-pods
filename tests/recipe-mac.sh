@@ -68,7 +68,7 @@ check "encendido y cabe: sí" "$(permite '{"orca_macs":{"mac-air":{"enabled":tru
 check "encendido y lleno: no" "$(permite '{"orca_macs":{"mac-air":{"enabled":true,"tope":1}}}' "$P1")" no
 check "resume no se cuenta a sí mismo" "$(permite '{"orca_macs":{"mac-air":{"enabled":true,"tope":1}}}' "$PS")" ok
 check "sin copias a S3 (daemon en modo pvc): el Mac no se usa" \
-  "$( ( export FAKE_DESIRED='{"orca_macs":{"mac-air":{"enabled":true,"tope":2}}}' FAKE_PODS="$P0" ORCA_PODS_WS_S3_BUCKET=; . "$R/k8s-lib.sh"; ORCA_PODS_WS_S3_BUCKET=; mac_permite mac-air n1 && echo ok >&3 ) 2>/dev/null || echo no)" no
+  "$( ( export FAKE_DESIRED='{"orca_macs":{"mac-air":{"enabled":true,"tope":2}}}' FAKE_PODS="$P0"; . "$R/k8s-lib.sh"; ORCA_PODS_WS_S3_BUCKET=; mac_permite mac-air n1 && echo ok >&3 ) 2>/dev/null || echo no)" no
 
 # pvc_preparar: 1 = PVC nuevo (restaurar); 0 = el que había; para si el destino no puede usarlo.
 prep() { : > "$T/log"; ( export FAKE_PVC_CLASS="$1" FAKE_PVC_NODE="$2"; . "$R/k8s-lib.sh"; r="$(pvc_preparar n1)" && echo "$r" >&3 ) 2>/dev/null || echo para; }
