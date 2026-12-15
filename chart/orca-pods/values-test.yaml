@@ -19,6 +19,10 @@ namespace:
   # Veredicto security INFRA-1748: el daemon crea pods → namespace `restricted`.
   psaEnforce: restricted
 
+# INFRA-1794: los workspaces en un MacBook leen su permiso del panel (control-nexus/model-routing).
+macs:
+  configNamespace: control-nexus
+
 storage:
   # Longhorn replicado (3 réplicas): el pod puede caer y resucitar en otro nodo.
   className: longhorn-prod-nvme

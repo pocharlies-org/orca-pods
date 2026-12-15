@@ -32,3 +32,39 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-daemon
+
+{{- if .Values.macs.configNamespace }}
+---
+{{/*
+  INFRA-1794: leer SOLO el ConfigMap del panel con el ajuste de los Macs (enabled y tope por nodo),
+  en su namespace. Nada más de ese namespace.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-macs-config-reader
+  namespace: {{ .Values.macs.configNamespace }}
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ .Values.macs.configMap | quote }}]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-macs-config-reader
+  namespace: {{ .Values.macs.configNamespace }}
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-macs-config-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-daemon
+    namespace: {{ .Release.Namespace }}
+{{- end }}

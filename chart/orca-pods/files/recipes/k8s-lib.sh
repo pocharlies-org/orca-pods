@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # Compartido por los scripts de la receta k8s de orca-pods (INFRA-1748).
 # La receta es de Orca: stdout reservado al JSON del resultado; todo lo demás va a stderr.
-# Ningún valor del clúster está escrito aquí: vienen de env.sh (ConfigMap del chart) y del state file.
+# Los valores del clúster vienen de env.sh (ConfigMap del chart) y del state file, salvo los del soporte de
+# Macs (INFRA-1794): StorageClass local-path, taint dedicated=mac y label orca-pods/mac-workspace.
 
 ORCA_PODS_ENV="${ORCA_PODS_ENV:-/opt/orca-pods/env.sh}"
 [ -f "$ORCA_PODS_ENV" ] || { echo "orca-pods: falta $ORCA_PODS_ENV (¿el daemon corre con el chart de orca-pods?)" >&2; exit 1; }
@@ -38,7 +39,41 @@ instance_name() {
   sanitize "orca-${ORCA_RECIPE_ID:-ws}-${id}"
 }
 
+# INFRA-1794: un workspace en un MacBook. `nodeSite` (state file del proyecto de Orca, o
+# ORCA_PODS_NODESITE) nombra el nodo Mac: elegir ese proyecto al lanzar ES elegir el Mac. Vacío = el
+# clúster como siempre. Los Macs son nodos con taint dedicated=mac; la ClusterPolicy mac-dedicated-only
+# (k8s-infra) solo admite allí pods con la label orca-pods/mac-workspace=true creados por este daemon.
+mac_node() { cfg nodeSite; }
+
+# mac_permite <nodo> <instancia>: el Mac encendido en el panel (desired.orca_macs de
+# control-nexus/model-routing) y con menos workspaces vivos que su tope, sin contar la propia instancia
+# (resume la recrea). Lo dice por stderr y sale con error si no.
+mac_permite() {
+  local node="$1" self="$2" desired enabled tope vivos
+  [ -n "${ORCA_PODS_MACS_CONFIG_NS:-}" ] || die "nodeSite=$node pero esta instalación no lee el ajuste de los Macs (values macs.configNamespace)"
+  desired="$(kubectl -n "$ORCA_PODS_MACS_CONFIG_NS" get configmap "${ORCA_PODS_MACS_CONFIG_CM:-model-routing}" -o jsonpath='{.data.desired}' 2>/dev/null)" \
+    || die "no puedo leer el ajuste de los Macs (configmap model-routing): no se lanza en $node"
+  enabled="$(printf '%s' "${desired:-{\}}" | jq -r --arg n "$node" '(.orca_macs[$n].enabled // false) == true')"
+  tope="$(printf '%s' "${desired:-{\}}" | jq -r --arg n "$node" '(.orca_macs[$n].tope // 0) | if type == "number" then . else 0 end')"
+  [ "$enabled" = "true" ] || die "el Mac $node está apagado para Orca en /model-routing: enciéndelo allí para lanzar este workspace"
+  vivos="$(kubectl -n "$NS" get pods -l orca-pods/mac-workspace=true --field-selector "spec.nodeName=$node" -o json \
+    | jq --arg self "$self" '[.items[] | select(.metadata.name != $self and .metadata.deletionTimestamp == null)] | length')"
+  [ "$vivos" -lt "$tope" ] || die "el Mac $node ya tiene $vivos de $tope workspaces de Orca: sube su tope en /model-routing o cierra uno"
+}
+
 node_selector_yaml() {
+  local mac
+  mac="$(mac_node)"
+  if [ -n "$mac" ]; then
+    echo "  nodeSelector:"
+    echo "    kubernetes.io/hostname: \"${mac}\""
+    echo "  tolerations:"
+    echo "    - key: dedicated"
+    echo "      operator: Equal"
+    echo "      value: mac"
+    echo "      effect: NoSchedule"
+    return 0
+  fi
   [ -n "${ORCA_PODS_NODE_SELECTOR:-}" ] || return 0
   echo "  nodeSelector:"
   echo "$ORCA_PODS_NODE_SELECTOR" | sed 's/,$//' | tr ',' '\n' | while IFS='=' read -r k v; do
@@ -47,8 +82,11 @@ node_selector_yaml() {
 }
 
 pvc_manifest() {
-  local name="$1" sc=""
-  [ -n "${ORCA_PODS_STORAGE_CLASS:-}" ] && sc="  storageClassName: ${ORCA_PODS_STORAGE_CLASS}"
+  local name="$1" sc="" clase="${ORCA_PODS_STORAGE_CLASS:-}"
+  # En un Mac no hay Longhorn: el volumen es local de ese Mac (local-path) y el workspace no migra.
+  # Es la única excepción a la clase replicada del chart; un proyecto no puede elegir otra.
+  [ -n "$(mac_node)" ] && clase="local-path"
+  [ -n "$clase" ] && sc="  storageClassName: ${clase}"
   cat <<EOF
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -95,6 +133,8 @@ pod_manifest() {
   local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol=""
 
   sc_yaml="$(node_selector_yaml)"
+  local mac_label=""
+  [ -n "$(mac_node)" ] && mac_label='    orca-pods/mac-workspace: "true"'
 
   if [ -n "${ORCA_PODS_GIT_SECRET:-}" ]; then
     # Token de git como volumen, no como env: si el Secret se renueva (un generador de
@@ -230,6 +270,7 @@ metadata:
     app.kubernetes.io/name: orca-pods-workspace
     app.kubernetes.io/instance: ${name}
     orca-pods/instance: "${name}"
+${mac_label}
 spec:
   serviceAccountName: ${ORCA_PODS_WORKSPACE_SA}
   automountServiceAccountToken: false

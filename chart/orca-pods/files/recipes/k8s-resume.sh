@@ -15,6 +15,8 @@ repo_url="$(cfg repoUrl)"
 repo_ref="$(cfg repoRef main)"
 port="$(cfg port "${ORCA_PODS_PORT:-6767}")"
 pairing="ws://${name}.${NS}.svc.cluster.local:${port}"
+mac="$(mac_node)"
+[ -z "$mac" ] || mac_permite "$mac" "$name"
 
 echo "resume: pod $name en $NS" >&2
 kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true

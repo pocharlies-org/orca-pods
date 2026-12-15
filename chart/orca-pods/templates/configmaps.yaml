@@ -30,6 +30,8 @@ data:
     ORCA_PODS_PVC_SIZE={{ .Values.workspace.pvcSize | quote }}
     ORCA_PODS_STORAGE_CLASS={{ .Values.storage.className | quote }}
     ORCA_PODS_NODE_SELECTOR={{ range $k, $v := .Values.workspace.nodeSelector }}{{ $k }}={{ $v }},{{ end }}
+    ORCA_PODS_MACS_CONFIG_NS={{ .Values.macs.configNamespace | quote }}
+    ORCA_PODS_MACS_CONFIG_CM={{ .Values.macs.configMap | quote }}
     ORCA_PODS_WORKSPACE_SA={{ .Release.Name }}-workspace
     ORCA_PODS_MANAGED_SETTINGS_CM={{ .Release.Name }}-managed-settings
     ORCA_PODS_RECIPES_CM={{ .Release.Name }}-recipes

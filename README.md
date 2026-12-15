@@ -31,6 +31,11 @@ Los pods de workspace los crea Orca, no Helm: añade a tu proyecto una receta co
 `examples/piloto/orca.yaml` (los scripts viven en el daemon en `/opt/orca-pods/recipes/`) y deja
 `scripts/orca-vm/k8s-state.json` con `repoUrl` y `repoRef`.
 
+Para lanzar el workspace en un MacBook del clúster (INFRA-1794), el proyecto añade `"nodeSite": "<nodo Mac>"`
+a ese state file: elegir ese proyecto al crear el workspace es elegir el Mac. Hace falta `macs.configNamespace`
+en values y que el panel tenga ese Mac encendido y con hueco (`desired.orca_macs`); el volumen es local de
+ese Mac y no migra.
+
 ## Imágenes
 
 - **Daemon**: la imagen del servidor Orca que mantengas (en esta casa, la que construye
