@@ -5,7 +5,7 @@
 image:
   daemon:
     # Imagen del servidor Orca que construye k8s-orca-pocharlies (su build.yml).
-    repository: harbor.lan.e-dani.com/homelab/orca@sha256:35adc2d7e5bb289aecf55c6d6ab1444a80ff243c859d88b5c65305ee99bec64b
+    repository: harbor.lan.e-dani.com/homelab/orca@sha256:7ad6610ea68c703379543df910e6d60afc4b891f5b2e19fe7e47ee42e1bc53e2
   workspace:
     # Imagen de este repo (su build.yml): run 49038284283 sobre 30b142a9 (tag keep-da3557310561).
     repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:da3557310561b0ebe755fb92bbeeb4c8aa5ca1f07d4c4d3130fdf831c949fe12
