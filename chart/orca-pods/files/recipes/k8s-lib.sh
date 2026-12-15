@@ -148,15 +148,23 @@ ws_s3_env() {
 EOF
 }
 
-# Pod de una vez que sube a S3 el home de un workspace de Mac ya parado (sus bases cerradas). Corre
-# en el Mac del volumen (lo fija el PV local) y con las labels que la política de los Macs admite.
-copia_pod_manifest() {
-  local name="$1"
+# estado_pod_manifest <nombre> <subir|borrar>: pod de una vez con estado.py sobre la copia del workspace
+# en S3, con las labels que la política de los Macs admite. `subir` monta el home (solo lectura) de un
+# workspace de Mac ya parado (sus bases cerradas) y corre en ese Mac (lo fija el PV local); `borrar` no
+# monta nada y borra la copia.
+estado_pod_manifest() {
+  local name="$1" orden="$2" home_mount="" home_vol=""
+  if [ "$orden" = subir ]; then
+    home_mount="        - {name: home, mountPath: /home/orca, readOnly: true}"
+    home_vol="    - name: home
+      persistentVolumeClaim:
+        claimName: ${name}"
+  fi
   cat <<EOF
 apiVersion: v1
 kind: Pod
 metadata:
-  name: ${name}-copia
+  name: ${name}-${orden}
   labels:
     app.kubernetes.io/name: orca-pods-workspace
     orca-pods/mac-workspace: "true"
@@ -177,9 +185,9 @@ spec:
     seccompProfile:
       type: RuntimeDefault
   containers:
-    - name: copia
+    - name: ${orden}
       image: ${ORCA_PODS_WORKSPACE_IMAGE}
-      command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "subir"]
+      command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "${orden}"]
       env:
 $(ws_s3_env "$name")
       securityContext:
@@ -187,27 +195,23 @@ $(ws_s3_env "$name")
         capabilities:
           drop: [ALL]
       volumeMounts:
-        - {name: home, mountPath: /home/orca, readOnly: true}
+${home_mount}
         - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
   volumes:
-    - name: home
-      persistentVolumeClaim:
-        claimName: ${name}
+${home_vol}
     - name: estado
       configMap:
         name: ${ORCA_PODS_ESTADO_CM}
 EOF
 }
 
-# copiar_y_liberar <nombre>: con el pod parado, si su volumen es de un Mac lo sube a S3 y, solo si
-# la subida sale, borra el PVC. Si falla, el volumen se queda en el Mac y el workspace se reanuda allí.
-copiar_y_liberar() {
-  local name="$1" c="$1-copia" t a b fase
-  [ "$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>/dev/null)" = "local-path" ] || return 0
-  [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] || die "el volumen de $name es de un Mac y esta instalación no copia a S3: se queda allí"
+# correr_estado <nombre> <subir|borrar>: lanza el pod de estado, espera a que acabe y lo borra; imprime
+# su fase (Succeeded si salió).
+correr_estado() {
+  local name="$1" orden="$2" c="$1-$2" t a b fase
   t=$(( ${ORCA_PODS_WS_S3_PUT_TIMEOUT:-300} + 600 ))
-  kubectl -n "$NS" delete pod "$c" --ignore-not-found --wait=true
-  copia_pod_manifest "$name" | kubectl -n "$NS" apply -f -
+  kubectl -n "$NS" delete pod "$c" --ignore-not-found --wait=true >&2
+  estado_pod_manifest "$name" "$orden" | kubectl -n "$NS" apply -f - >&2
   # Acabe bien o mal, el primer `wait` que vuelve decide (watch de la API, sin sondeo).
   kubectl -n "$NS" wait --for=jsonpath='{.status.phase}'=Succeeded "pod/$c" --timeout="${t}s" >/dev/null 2>&1 & a=$!
   kubectl -n "$NS" wait --for=jsonpath='{.status.phase}'=Failed "pod/$c" --timeout="${t}s" >/dev/null 2>&1 & b=$!
@@ -215,10 +219,30 @@ copiar_y_liberar() {
   kill "$a" "$b" 2>/dev/null || true
   fase="$(kubectl -n "$NS" get pod "$c" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
   kubectl -n "$NS" logs "$c" >&2 || true
-  kubectl -n "$NS" delete pod "$c" --ignore-not-found --wait=false
+  kubectl -n "$NS" delete pod "$c" --ignore-not-found --wait=false >&2
+  printf '%s' "$fase"
+}
+
+# copiar_y_liberar <nombre>: con el pod parado, si su volumen es de un Mac lo sube a S3 y, solo si
+# la subida sale, borra el PVC. Si falla, el volumen se queda en el Mac y el workspace se reanuda allí.
+copiar_y_liberar() {
+  local name="$1" fase
+  [ "$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>/dev/null)" = "local-path" ] || return 0
+  [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] || die "el volumen de $name es de un Mac y esta instalación no copia a S3: se queda allí"
+  fase="$(correr_estado "$name" subir)"
   [ "$fase" = "Succeeded" ] || die "la copia de $name a S3 no salió (${fase:-sin fase}): su volumen se queda en el Mac y se reanuda allí"
   kubectl -n "$NS" delete pvc "$name" --wait=false
   echo "suspend: $name copiado a S3 y su volumen del Mac liberado" >&2
+}
+
+# borrar_copia <nombre> (destroy, Dani 15-12): borra su copia en S3, si esta instalación copia; si no, un
+# workspace nuevo con el mismo id restauraría la vieja.
+borrar_copia() {
+  local name="$1" fase
+  [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] || return 0
+  fase="$(correr_estado "$name" borrar)"
+  [ "$fase" = "Succeeded" ] || die "la copia de $name en S3 no se borró (${fase:-sin fase}): queda en ${ORCA_PODS_WS_S3_PREFIX}/$name"
+  echo "destroy: copia de $name en S3 borrada" >&2
 }
 
 svc_manifest() {

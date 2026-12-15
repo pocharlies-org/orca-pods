@@ -87,11 +87,20 @@ copia() { : > "$T/log"; ( export FAKE_PVC_CLASS="$1" FAKE_FASE="$2"; . "$R/k8s-l
 check "copia que sale: ok" "$(copia local-path Succeeded)" ok
 check "copia que sale: borra el PVC" "$(grep -c 'delete pvc n1' "$T/log")" 1
 check "pod de copia admitido en el Mac (labels y toleración)" \
-  "$(awk '/name: n1-copia/{c=1} c&&/orca-pods\/mac-workspace: "true"/{l=1} c&&/key: dedicated/{t=1} c&&/estado.py", "subir"/{s=1} END{print l+t+s}' "$T/log")" 3
+  "$(awk '/name: n1-subir/{c=1} c&&/orca-pods\/mac-workspace: "true"/{l=1} c&&/key: dedicated/{t=1} c&&/estado.py", "subir"/{s=1} END{print l+t+s}' "$T/log")" 3
 check "copia que falla: para" "$(copia local-path Failed)" para
 check "copia que falla: el PVC se queda" "$(grep -c 'delete pvc' "$T/log")" 0
-check "volumen del clúster: ni copia ni borrado" "$(copia replicada Succeeded; grep -c 'n1-copia\|delete pvc' "$T/log")" "ok
+check "volumen del clúster: ni copia ni borrado" "$(copia replicada Succeeded; grep -c 'n1-subir\|delete pvc' "$T/log")" "ok
 0"
+
+# borrar_copia (destroy, Dani 15-12): un pod sin volumen borra la copia en S3; si no sale, para.
+borra() { : > "$T/log"; ( export FAKE_FASE="$1"; . "$R/k8s-lib.sh"; borrar_copia n1 && echo ok >&3 ) 2>/dev/null || echo para; }
+check "destroy: borra la copia" "$(borra Succeeded)" ok
+check "pod de borrado: estado.py borrar, prefijo propio y sin home" \
+  "$(awk '/name: n1-borrar/{c=1} c&&/estado.py", "borrar"/{o=1} c&&/value: "pfx\/workspaces\/n1"/{p=1} c&&/name: home/{h=1} END{print o+p, h+0}' "$T/log")" "2 0"
+check "destroy: borrado que falla, para" "$(borra Failed)" para
+check "sin copias a S3: destroy no lanza pod" \
+  "$( : > "$T/log"; ( . "$R/k8s-lib.sh"; ORCA_PODS_WS_S3_BUCKET=; borrar_copia n1 ) 2>/dev/null; grep -c 'n1-borrar' "$T/log")" 0
 
 # pod_manifest: con PVC nuevo, initContainer que restaura la copia del workspace antes de Orca.
 pod() { ( . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x "$1" ) 2>/dev/null; }

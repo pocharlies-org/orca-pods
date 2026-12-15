@@ -111,6 +111,12 @@ class S3Falso(BaseHTTPRequestHandler):
         self._responder(200)
 
 
+    def do_DELETE(self):
+        with cerrojo:
+            objetos.pop(self.path, None)
+        self._responder(204)
+
+
 servidor = ThreadingHTTPServer(("127.0.0.1", 0), S3Falso)
 threading.Thread(target=servidor.serve_forever, daemon=True).start()
 BIEN = "127.0.0.1:{}".format(servidor.server_address[1])
@@ -298,6 +304,20 @@ assert open(os.path.join(otro_home, "repo/yarn.lock")).read() == "x"
 assert os.path.exists(os.path.join(otro_home, ".orca/orca.db"))
 assert open(ws.LISTA_DB).read().split() == [], "las bases ya vienen en el tar: nada para Litestream"
 assert estado.EXCLUIR_BASE[0] == "*.db", "el modo del daemon no cambia"
+
+# Destroy (Dani 15-12): borrar se lleva el tar y el lease; con otro escritor vivo no borra nada.
+ws.borrar()
+assert not [k for k in objetos if k.startswith("/b/orca-pods-test/workspaces/orca-ws-mac/")], objetos.keys()
+os.environ["ESTADO_PREFIJO"] = "ocupado"
+ws.subir_ahora()  # deja el lease tomado por este proceso
+ajeno = json.dumps({"escritor": "otro", "caduca": time.time() + 60}).encode()
+objetos["/b/ocupado/ficheros.lock"] = (ajeno, '"x"')
+try:
+    ws.borrar()
+    raise AssertionError("borró con el lease de otro")
+except RuntimeError:
+    pass
+assert "/b/ocupado/ficheros.tar.gz" in objetos, "con el lease de otro, el tar se queda"
 
 # INFRA-1794: el lease no manda `Expect:` vacío (el S3 falso no comprueba firmas; OVH sí, y con él da 403).
 visto = []

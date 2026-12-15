@@ -21,6 +21,7 @@ los values del chart (obligatorias en modo s3).
   subir      INFRA-1794, copia de un workspace de Mac al suspenderlo (ESTADO_MODO_WORKSPACE=1): con el
              pod del workspace ya parado, sube el home entero una vez (bases SQLite y `*.lock` de los
              repos incluidos, solo fuera sockets) y suelta el lease. El volumen se borra solo si sale.
+  borrar     INFRA-1794, destroy de un workspace: con su lease, borra su copia (tar y lease).
 Solo biblioteca estándar y curl (firma SigV4 de curl; la credencial va por stdin, nunca en argv).
 """
 
@@ -278,6 +279,18 @@ def subir_una_vez():
     tomar_lease(0)
 
 
+def borrar():
+    """Destroy de un workspace (Dani 15-12): borra su copia (tar y lease). Toma antes el lease: con otro
+    escritor vivo no borra."""
+    tomar_lease()
+    for nombre in ("ficheros.tar.gz", "ficheros.lock"):
+        r = _curl(["-f", "-X", "DELETE", _url(nombre)])
+        if r.returncode != 0:
+            raise RuntimeError("borrado de {} en S3 falló: {}".format(
+                nombre, r.stderr.decode(errors="replace").strip()))
+    print("estado: copia de S3 borrada ({})".format(os.environ["ESTADO_PREFIJO"]), flush=True)
+
+
 IN_ATTRIB, IN_CLOSE_WRITE = 0x4, 0x8
 IN_MOVED_FROM, IN_MOVED_TO, IN_CREATE, IN_DELETE = 0x40, 0x80, 0x100, 0x200
 IN_Q_OVERFLOW, IN_ISDIR = 0x4000, 0x40000000
@@ -407,4 +420,4 @@ def vigilar():
 
 
 if __name__ == "__main__":
-    {"restaurar": restaurar, "vigilar": vigilar, "subir": subir_una_vez}[sys.argv[1]]()
+    {"restaurar": restaurar, "vigilar": vigilar, "subir": subir_una_vez, "borrar": borrar}[sys.argv[1]]()

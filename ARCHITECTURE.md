@@ -64,7 +64,7 @@ un pod por workspace»).
    (`ws://<pod>.<ns>.svc.cluster.local:<puerto>`).
 4. `suspend` borra el pod (el PVC es el estado; el de un Mac se copia a S3 y se borra); `resume` lo
    recrea (en otro nodo si lo hay; el de un Mac, sobre un PVC nuevo restaurado de S3) y re-emite el
-   JSON; `destroy` borra pod, PVC y Service.
+   JSON; `destroy` borra pod, PVC, Service y la copia en S3.
 
 ## Dependencias
 
@@ -73,11 +73,12 @@ un pod por workspace»).
   REPLICADOS (nunca local: ataría los pods al nodo y rompería la reanudación en otro nodo), con una
   excepción declarada: un proyecto con `nodeSite` en su state file lanza su workspace en ese MacBook
   (INFRA-1794: nodos k3s con taint `dedicated=mac`) con volumen `local-path` de ese Mac. Al
-  suspenderlo, un pod de una vez (`<nombre>-copia`, en ese Mac) sube el home entero a S3 con `estado.py
+  suspenderlo, un pod de una vez (`<nombre>-subir`, en ese Mac) sube el home entero a S3 con `estado.py
   subir` (modo workspace: bases y `*.lock` de los repos dentro, mismo bucket y credencial que el estado del
   daemon, `<prefijo>/workspaces/<nombre>`) y el PVC se borra solo si la subida sale; al reanudarlo, el PVC
   nuevo lleva un initContainer `estado.py restaurar` y el workspace vuelve donde caiga (ese Mac, otro o el
-  clúster). Si la copia falla, el volumen se queda en el Mac y `resume` solo vale allí; un workspace del
+  clúster). `destroy` borra la copia con otro pod de una vez (`<nombre>-borrar`, `estado.py borrar`, sin
+  volumen). Si la copia falla, el volumen se queda en el Mac y `resume` solo vale allí; un workspace del
   clúster no se lleva a un Mac. Requiere `daemon.state.mode=s3`. La receta solo lo crea si
   `desired.orca_macs[<nodo>]` del ConfigMap del panel (`macs.configNamespace`/`macs.configMap`, leído
   con un Role de solo `get` sobre ese ConfigMap) está encendido y con menos workspaces vivos que su
