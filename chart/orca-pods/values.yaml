@@ -26,6 +26,13 @@ namespace:
   # sin PSA, un values envenenado podría crear uno privileged). Vacío = no se renderiza.
   psaEnforce: ""
 
+# Workspaces en nodos dedicados a Macs (taint dedicated=mac): un proyecto con `nodeSite` en su state
+# file lanza su workspace en ese nodo, con volumen local (no migra), solo si el ConfigMap del panel lo
+# permite: `desired.orca_macs[<nodo>] = {enabled, tope}`. Vacío = sin Macs (un nodeSite falla).
+macs:
+  configNamespace: ""
+  configMap: model-routing
+
 storage:
   # StorageClass de volúmenes REPLICADOS (un pod de workspace o el daemon deben poder moverse de
   # nodo). Vacío = la default del clúster. Nunca una clase local: ataría el volumen al nodo.

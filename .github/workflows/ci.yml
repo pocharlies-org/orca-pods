@@ -92,6 +92,9 @@ jobs:
       - name: el credential helper elige el token por repo
         run: bash tests/git-credential-helper.sh
 
+      - name: un workspace en un Mac solo con el Mac encendido y bajo su tope (INFRA-1794)
+        run: bash tests/recipe-mac.sh
+
       - name: los scripts de la receta se parsean
         run: |
           set -euo pipefail

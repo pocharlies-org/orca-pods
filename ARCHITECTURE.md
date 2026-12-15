@@ -68,7 +68,14 @@ un pod por workspace»).
 
 - **Hacia fuera**: una imagen del servidor Orca (en esta casa, la de `k8s-orca-pocharlies`, por
   digest en values); un registro de imágenes (Harbor, la CI); una StorageClass de volúmenes
-  REPLICADOS (nunca local: ataría los pods al nodo y rompería la reanudación en otro nodo);
+  REPLICADOS (nunca local: ataría los pods al nodo y rompería la reanudación en otro nodo), con una
+  excepción declarada: un proyecto con `nodeSite` en su state file lanza su workspace en ese MacBook
+  (INFRA-1794: nodos k3s con taint `dedicated=mac`) con volumen `local-path` de ese Mac. No migra: si
+  el Mac está apagado, dormido o deshabilitado en el panel, `resume` falla. La receta solo lo crea si
+  `desired.orca_macs[<nodo>]` del ConfigMap del panel (`macs.configNamespace`/`macs.configMap`, leído
+  con un Role de solo `get` sobre ese ConfigMap) está encendido y con menos workspaces vivos que su
+  tope, y le pone la label `orca-pods/mac-workspace=true` que exige la ClusterPolicy
+  `mac-dedicated-only` de k8s-infra;
   LiteLLM o cualquier puerta compatible con Anthropic (`litellm.baseUrl`); AgentGateway + Keycloak
   opcionales (`agentgateway.*`); ExternalSecrets con un store (opcional, por values).
 - **Hacia dentro**: la Application `orca-pods-test` de `k8s-gitops-pocharlies` (tronco
