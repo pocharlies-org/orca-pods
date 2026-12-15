@@ -51,6 +51,7 @@ mac_node() { cfg nodeSite; }
 mac_permite() {
   local node="$1" self="$2" desired enabled tope vivos
   [ -n "${ORCA_PODS_MACS_CONFIG_NS:-}" ] || die "nodeSite=$node pero esta instalación no lee el ajuste de los Macs (values macs.configNamespace)"
+  [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] || die "nodeSite=$node pero esta instalación no copia workspaces a S3 (daemon.state.mode=s3): un workspace de Mac se copia al suspenderlo"
   desired="$(kubectl -n "$ORCA_PODS_MACS_CONFIG_NS" get configmap "${ORCA_PODS_MACS_CONFIG_CM:-model-routing}" -o jsonpath='{.data.desired}' 2>/dev/null)" \
     || die "no puedo leer el ajuste de los Macs (configmap model-routing): no se lanza en $node"
   enabled="$(printf '%s' "${desired:-{\}}" | jq -r --arg n "$node" '(.orca_macs[$n].enabled // false) == true')"
@@ -83,7 +84,7 @@ node_selector_yaml() {
 
 pvc_manifest() {
   local name="$1" sc="" clase="${ORCA_PODS_STORAGE_CLASS:-}"
-  # En un Mac no hay Longhorn: el volumen es local de ese Mac (local-path) y el workspace no migra.
+  # En un Mac no hay Longhorn: el volumen es local de ese Mac (local-path) y al suspender se copia a S3.
   # Es la única excepción a la clase replicada del chart; un proyecto no puede elegir otra.
   [ -n "$(mac_node)" ] && clase="local-path"
   [ -n "$clase" ] && sc="  storageClassName: ${clase}"
@@ -102,6 +103,122 @@ ${sc}
     requests:
       storage: ${ORCA_PODS_PVC_SIZE:-20Gi}
 EOF
+}
+
+# INFRA-1794, opción 2 de Dani (15-12): el volumen de un workspace de Mac es local de ese Mac; al
+# suspenderlo se copia a S3 y se borra (libera el disco del Mac), y al reanudarlo se restaura en el
+# nodo donde caiga: ese Mac, otro o el clúster. Un PVC `local-path` es siempre de un Mac (el chart
+# nunca usa una clase local, values.yaml) y su anotación selected-node dice cuál.
+
+# pvc_preparar <nombre>: crea el PVC si no existe y escribe 1 (hay que restaurar desde S3); si existe
+# escribe 0, y para si el destino no puede usarlo (un volumen de Mac solo sirve en ese Mac).
+pvc_preparar() {
+  local name="$1" mac clase nodo
+  mac="$(mac_node)"
+  if clase="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>/dev/null)"; then
+    if [ "$clase" = "local-path" ]; then
+      nodo="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.volume\.kubernetes\.io/selected-node}')"
+      [ -z "$nodo" ] || [ "$nodo" = "$mac" ] \
+        || die "el volumen de $name sigue en $nodo (su copia a S3 no salió al suspender): reanúdalo en $nodo"
+    elif [ -n "$mac" ]; then
+      die "el volumen de $name está en el clúster: llevar al Mac un workspace del clúster no está soportado"
+    fi
+    echo 0
+  else
+    pvc_manifest "$name" | kubectl -n "$NS" apply -f - >&2
+    echo 1
+  fi
+}
+
+# Entorno de estado.py (modo workspace) para el workspace <nombre>: su copia en <prefijo>/<nombre>.
+ws_s3_env() {
+  cat <<EOF
+        - {name: ESTADO_MODO_WORKSPACE, value: "1"}
+        - {name: ESTADO_HOME, value: /home/orca}
+        - {name: ESTADO_BUCKET, value: "${ORCA_PODS_WS_S3_BUCKET}"}
+        - {name: ESTADO_ENDPOINT, value: "${ORCA_PODS_WS_S3_ENDPOINT}"}
+        - {name: ESTADO_REGION, value: "${ORCA_PODS_WS_S3_REGION}"}
+        - {name: ESTADO_PREFIJO, value: "${ORCA_PODS_WS_S3_PREFIX}/$1"}
+        - {name: ESTADO_MAX_BYTES, value: "${ORCA_PODS_WS_S3_MAX_BYTES}"}
+        - {name: ESTADO_PUT_TIMEOUT, value: "${ORCA_PODS_WS_S3_PUT_TIMEOUT}"}
+        - name: LITESTREAM_ACCESS_KEY_ID
+          valueFrom: {secretKeyRef: {name: "${ORCA_PODS_WS_S3_SECRET}", key: LITESTREAM_ACCESS_KEY_ID}}
+        - name: LITESTREAM_SECRET_ACCESS_KEY
+          valueFrom: {secretKeyRef: {name: "${ORCA_PODS_WS_S3_SECRET}", key: LITESTREAM_SECRET_ACCESS_KEY}}
+EOF
+}
+
+# Pod de una vez que sube a S3 el home de un workspace de Mac ya parado (sus bases cerradas). Corre
+# en el Mac del volumen (lo fija el PV local) y con las labels que la política de los Macs admite.
+copia_pod_manifest() {
+  local name="$1"
+  cat <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${name}-copia
+  labels:
+    app.kubernetes.io/name: orca-pods-workspace
+    orca-pods/mac-workspace: "true"
+    orca-pods/copia-de: "${name}"
+spec:
+  serviceAccountName: ${ORCA_PODS_WORKSPACE_SA}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  tolerations:
+    - {key: dedicated, operator: Equal, value: mac, effect: NoSchedule}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: copia
+      image: ${ORCA_PODS_WORKSPACE_IMAGE}
+      command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "subir"]
+      env:
+$(ws_s3_env "$name")
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - {name: home, mountPath: /home/orca, readOnly: true}
+        - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
+  volumes:
+    - name: home
+      persistentVolumeClaim:
+        claimName: ${name}
+    - name: estado
+      configMap:
+        name: ${ORCA_PODS_ESTADO_CM}
+EOF
+}
+
+# copiar_y_liberar <nombre>: con el pod parado, si su volumen es de un Mac lo sube a S3 y, solo si
+# la subida sale, borra el PVC. Si falla, el volumen se queda en el Mac y el workspace se reanuda allí.
+copiar_y_liberar() {
+  local name="$1" c="$1-copia" t a b fase
+  [ "$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>/dev/null)" = "local-path" ] || return 0
+  [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] || die "el volumen de $name es de un Mac y esta instalación no copia a S3: se queda allí"
+  t=$(( ${ORCA_PODS_WS_S3_PUT_TIMEOUT:-300} + 600 ))
+  kubectl -n "$NS" delete pod "$c" --ignore-not-found --wait=true
+  copia_pod_manifest "$name" | kubectl -n "$NS" apply -f -
+  # Acabe bien o mal, el primer `wait` que vuelve decide (watch de la API, sin sondeo).
+  kubectl -n "$NS" wait --for=jsonpath='{.status.phase}'=Succeeded "pod/$c" --timeout="${t}s" >/dev/null 2>&1 & a=$!
+  kubectl -n "$NS" wait --for=jsonpath='{.status.phase}'=Failed "pod/$c" --timeout="${t}s" >/dev/null 2>&1 & b=$!
+  wait -n "$a" "$b" || true
+  kill "$a" "$b" 2>/dev/null || true
+  fase="$(kubectl -n "$NS" get pod "$c" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+  kubectl -n "$NS" logs "$c" >&2 || true
+  kubectl -n "$NS" delete pod "$c" --ignore-not-found --wait=false
+  [ "$fase" = "Succeeded" ] || die "la copia de $name a S3 no salió (${fase:-sin fase}): su volumen se queda en el Mac y se reanuda allí"
+  kubectl -n "$NS" delete pvc "$name" --wait=false
+  echo "suspend: $name copiado a S3 y su volumen del Mac liberado" >&2
 }
 
 svc_manifest() {
@@ -129,8 +246,8 @@ EOF
 # en /etc/claude-code, y el sidecar del proxy de AgentGateway si está activado.
 # Uso: pod_manifest <nombre> <repo_url> <repo_ref> <puerto> <pairing_address>
 pod_manifest() {
-  local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5"
-  local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol=""
+  local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5" restaurar="${6:-0}"
+  local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol=""
 
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""
@@ -261,6 +378,29 @@ pod_manifest() {
         name: ${ORCA_PODS_AUTH_PROXY_CM}"
   fi
 
+  # PVC recién creado y copias en S3: antes de Orca se restaura la copia del workspace, si la hay (uno
+  # que se suspendió en un Mac); sin copia, estado.py arranca en limpio.
+  if [ "$restaurar" = 1 ] && [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ]; then
+    init="
+  initContainers:
+    - name: restaurar
+      image: ${ORCA_PODS_WORKSPACE_IMAGE}
+      command: [\"python3\", \"-I\", \"/opt/orca-pods/estado/estado.py\", \"restaurar\"]
+      env:
+$(ws_s3_env "$name")
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - {name: home, mountPath: /home/orca}
+        - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}"
+    init_vol="
+    - name: estado
+      configMap:
+        name: ${ORCA_PODS_ESTADO_CM}"
+  fi
+
   cat <<EOF
 apiVersion: v1
 kind: Pod
@@ -284,7 +424,7 @@ ${sc_yaml}
     fsGroupChangePolicy: OnRootMismatch
     seccompProfile:
       type: RuntimeDefault
-  terminationGracePeriodSeconds: 30
+  terminationGracePeriodSeconds: 30${init}
   containers:
     - name: orca
       image: ${ORCA_PODS_WORKSPACE_IMAGE}
@@ -345,7 +485,7 @@ ${sc_yaml}
         defaultMode: 0755
     - name: managed-settings
       configMap:
-        name: ${ORCA_PODS_MANAGED_SETTINGS_CM}${git_vol}${sidecar_vol}
+        name: ${ORCA_PODS_MANAGED_SETTINGS_CM}${git_vol}${sidecar_vol}${init_vol}
 EOF
 }
 

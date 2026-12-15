@@ -266,5 +266,47 @@ for values in ("values.yaml", "values-test.yaml"):
     assert not fuera and ".config/orca/k.json" in listado, (values, fuera)
 estado.EXCLUIR = estado.EXCLUIR_BASE
 
+# INFRA-1794: copia de un workspace de Mac al suspenderlo (modo workspace, orden `subir`): con el pod
+# parado, el tar lleva las bases y los `*.lock` de los repos (solo fuera sockets), suelta el lease y
+# `restaurar` lo devuelve entero en otro home (el del nodo donde se reanuda).
+import importlib.util  # noqa: E402
+os.environ["ESTADO_MODO_WORKSPACE"] = "1"
+spec = importlib.util.spec_from_file_location("estado_ws", estado.__file__)
+ws = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ws)
+del os.environ["ESTADO_MODO_WORKSPACE"]
+ws._url, ws.MAX_BYTES = estado._url, 0
+endpoint(BIEN)
+os.environ["ESTADO_PREFIJO"] = "orca-pods-test/workspaces/orca-ws-mac"
+home_ws = os.path.join(TMP, "ws")
+for rel in ("repo/yarn.lock", "repo/.git/HEAD", ".orca/orca.db", ".orca/orca.db-wal", "tmp/x.tmp"):
+    escribir(os.path.join(home_ws, rel), b"x")
+sock = socket.socket(socket.AF_UNIX)
+sock.bind(os.path.join(home_ws, "s.sock"))
+ws.HOME = home_ws
+ws.subir_una_vez()
+assert tar_en_s3("orca-pods-test/workspaces/orca-ws-mac") == [
+    ".orca-pods-estado/dbs.txt", ".orca/orca.db", ".orca/orca.db-wal", "repo/.git/HEAD", "repo/yarn.lock",
+    "tmp/x.tmp"], tar_en_s3("orca-pods-test/workspaces/orca-ws-mac")
+lease = json.loads(objetos["/b/orca-pods-test/workspaces/orca-ws-mac/ficheros.lock"][0])
+assert lease["caduca"] <= time.time(), "subir no soltó el lease"
+otro_home = os.path.join(TMP, "ws-reanudado")
+os.makedirs(otro_home)
+ws.HOME, ws.LISTA_DB = otro_home, os.path.join(otro_home, ".orca-pods-estado", "dbs.txt")
+ws.restaurar()
+assert open(os.path.join(otro_home, "repo/yarn.lock")).read() == "x"
+assert os.path.exists(os.path.join(otro_home, ".orca/orca.db"))
+assert open(ws.LISTA_DB).read().split() == [], "las bases ya vienen en el tar: nada para Litestream"
+assert estado.EXCLUIR_BASE[0] == "*.db", "el modo del daemon no cambia"
+
+# INFRA-1794: el lease no manda `Expect:` vacío (el S3 falso no comprueba firmas; OVH sí, y con él da 403).
+visto = []
+real = estado._curl
+estado._curl = lambda args, renovar=None: visto.append(args) or real(args, renovar)
+os.environ["ESTADO_PREFIJO"] = "sin-expect"
+estado.tomar_lease()
+estado._curl = real
+assert visto and not any("Expect:" in a for a in visto), visto
+
 servidor.shutdown()
 print("test_estado: vigilar ok")

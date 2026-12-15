@@ -27,8 +27,9 @@ namespace:
   psaEnforce: ""
 
 # Workspaces en nodos dedicados a Macs (taint dedicated=mac): un proyecto con `nodeSite` en su state
-# file lanza su workspace en ese nodo, con volumen local (no migra), solo si el ConfigMap del panel lo
-# permite: `desired.orca_macs[<nodo>] = {enabled, tope}`. Vacío = sin Macs (un nodeSite falla).
+# file lanza su workspace en ese nodo, con volumen local (al suspender se copia a S3 y se borra; exige
+# daemon.state.mode=s3), solo si el ConfigMap del panel lo permite:
+# `desired.orca_macs[<nodo>] = {enabled, tope}`. Vacío = sin Macs (un nodeSite falla).
 macs:
   configNamespace: ""
   configMap: model-routing
