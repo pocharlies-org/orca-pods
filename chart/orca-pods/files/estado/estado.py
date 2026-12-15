@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 HOME = os.environ.get("ESTADO_HOME", "/home/orca")
 LISTA_DB = os.environ.get("ESTADO_LISTA_DB", os.path.join(HOME, ".orca-pods-estado", "dbs.txt"))
@@ -33,6 +34,7 @@ EXCLUIR_BASE = ["*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*-litestream", 
                 "*.pid", "*.lock", "*.tmp", "lost+found", ".orca-pods-estado"]
 EXCLUIR = EXCLUIR_BASE + [p for p in os.environ.get("ESTADO_EXCLUIR", "").split(",") if p]
 ESPERA_RAFAGA = 2.0  # segundos sin eventos antes de subir: agrupa una ráfaga de escrituras
+ESPERA_MAXIMA = 10.0  # con cambios seguidos, sube igual pasado este tiempo (si no, nunca subiría)
 
 
 def excluido(nombre):
@@ -237,13 +239,16 @@ def vigilar():
     ino.vigilar_arbol(HOME)
     try:
         subir_ahora()
-        pendiente = False
+        pendiente = None  # instante del primer cambio aún sin subir
         while True:
-            listo, _, _ = select.select([ino.fd], [], [], ESPERA_RAFAGA if pendiente else None)
-            if listo:
-                pendiente = ino.eventos() or pendiente
-            elif pendiente:
-                pendiente = False
+            espera = None
+            if pendiente is not None:
+                espera = max(0.0, min(ESPERA_RAFAGA, pendiente + ESPERA_MAXIMA - time.monotonic()))
+            listo, _, _ = select.select([ino.fd], [], [], espera)
+            if listo and ino.eventos() and pendiente is None:
+                pendiente = time.monotonic()
+            if pendiente is not None and (not listo or time.monotonic() - pendiente >= ESPERA_MAXIMA):
+                pendiente = None
                 try:
                     subir_ahora()
                 except RuntimeError as e:  # S3 caído: sube con el próximo evento o con el SIGTERM
