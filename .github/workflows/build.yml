@@ -31,13 +31,13 @@ env:
   BUILDKIT_AMD64: tcp://buildkitd-amd64.buildkit.svc.cluster.local:1234
   BUILDKIT_ARM64: tcp://buildkitd-arm64.buildkit.svc.cluster.local:1234
   # Imagen del servidor Orca (la que construye k8s-orca-pocharlies). Mover el pin = cambiar aquí.
-  ORCA_BASE_IMAGE: harbor.lan.e-dani.com/homelab/orca@sha256:35adc2d7e5bb289aecf55c6d6ab1444a80ff243c859d88b5c65305ee99bec64b
+  ORCA_BASE_IMAGE: harbor.lan.e-dani.com/homelab/orca@sha256:7ad6610ea68c703379543df910e6d60afc4b891f5b2e19fe7e47ee42e1bc53e2
   CLAUDE_CODE_VERSION: "2.1.346"
 
 jobs:
   build:
     runs-on: arc-k8s
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:

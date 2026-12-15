@@ -7,7 +7,7 @@
 # FORCE_AUTOUPDATE_PLUGINS mantiene el auto-update del plugin del harness (autoUpdate del marketplace).
 # Default = la base que fija la CI (build.yml la pasa igual por --build-arg): sin default,
 # buildkit avisa InvalidDefaultArgInFrom y un `docker build` suelto sin arg no arranca.
-ARG ORCA_BASE_IMAGE=harbor.lan.e-dani.com/homelab/orca@sha256:35adc2d7e5bb289aecf55c6d6ab1444a80ff243c859d88b5c65305ee99bec64b
+ARG ORCA_BASE_IMAGE=harbor.lan.e-dani.com/homelab/orca@sha256:7ad6610ea68c703379543df910e6d60afc4b891f5b2e19fe7e47ee42e1bc53e2
 FROM ${ORCA_BASE_IMAGE}
 
 ARG CLAUDE_CODE_VERSION
