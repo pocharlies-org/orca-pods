@@ -25,11 +25,25 @@ un pod por workspace»).
   bases, porque el `watch` de directorio de Litestream 0.5.14 no da de alta bases nuevas dentro del
   pod. `estado.py` lleva además el resto del home como un tar (`<prefijo>/ficheros.tar.gz`, con la
   lista de bases dentro) y lo sube al arrancar, tras cada ráfaga de cambios que ve inotify (sin
-  reloj; como mucho cada 10 s si no paran) y al SIGTERM, después de parar Litestream. Al arrancar, dos initContainers restauran: primero el tar (o, con S3 vacío, la semilla
+  reloj; como mucho cada 10 s si no paran) y al SIGTERM, después de parar Litestream; una subida
+  fallida se reintenta cada 2 s hasta que sale (reintento de un fallo, no sondeo). Al arrancar, dos initContainers restauran: primero el tar (o, con S3 vacío, la semilla
   `seedClaim`), luego Litestream cada base. Sin volumen atado a un nodo: el pod arranca en cualquier
-  nodo. Un solo escritor lo garantiza el StatefulSet de una réplica (el pod nuevo no se crea hasta
-  que el viejo termina); un `--force` sobre un nodo vivo lo rompería. Ventana de pérdida: lo que
-  Litestream y el tar no hayan subido cuando el nodo muere de golpe (medida en INFRA-1774).
+  nodo. Un solo escritor: el StatefulSet de una réplica en el caso normal (el pod nuevo no se crea
+  hasta que el viejo termina) y, para el `--force` sobre un nodo vivo, un lease en el bucket por
+  clave: el `lock.json` de Litestream (0.5.14, TTL 30 s, `If-None-Match: *` para tomarlo, `If-Match`
+  para renovarlo) para cada base y el mismo mecanismo en `<prefijo>/ficheros.lock` para el tar:
+  `estado.py` lo renueva antes de cada PUT y cada 10 s mientras dura (hasta `putTimeout`; si una
+  renovación falla corta el PUT antes de que caduque), no sube sin él, lo deja caducar si está
+  ocioso y lo suelta tras la subida del SIGTERM. El prefijo (por defecto el nombre del release) es
+  único por daemon: dos daemons con el mismo se pisan aunque haya lease. Techo:
+  `daemon.state.s3.maxBytes` (obligatorio en modo s3, sin default); un tar mayor no se sube y el
+  vigilante sale con error. Retención:
+  Litestream con snapshot diario y 14 días de historial (explícito en `litestream.yml`); el tar
+  solo tiene la versión actual salvo que el bucket tenga versionado (README). Los repos y
+  worktrees nunca viven bajo el home del daemon: `k8s`, `src`, `proyectos`, `workspaces` y `.cache`
+  van en `daemon.state.exclude` (`os.walk` entra en los puntos de montaje, montarlos no basta).
+  Ventana de pérdida: lo que Litestream y el tar no hayan subido cuando el nodo muere de golpe
+  (medida en INFRA-1774).
 - `image/Dockerfile` — imagen de workspace: FROM la imagen del daemon (ARG por digest) + Claude Code
   con versión fijada (ARG), `DISABLE_AUTOUPDATER=1` y `FORCE_AUTOUPDATE_PLUGINS=1`. Sin harness.
 - `examples/piloto/orca.yaml` — receta de ejemplo para un proyecto (los scripts se referencian por
@@ -85,7 +99,9 @@ subPath, así que un cambio de ConfigMap lo reinicia, y los pods de workspace si
 - `.github/workflows/ci.yml` (runner `arc-k8s`): `helm lint` + `helm template` con values mínimos
   sin cadenas de esta casa; template con `values-test.yaml`; guardia C1 (grep de cadenas de la casa
   sobre plantillas y `values.yaml`); `bash -n` de los scripts de la receta; `tests/test_estado.py`
-  (qué entra en el tar del estado, la lista de bases y que un tar hostil no escribe fuera del home).
+  (qué entra en el tar del estado, la lista de bases, que un tar hostil no escribe fuera del home,
+  y `vigilar` contra un S3 falso: lease del tar con dos vigilantes, reintento tras un fallo de S3,
+  techo, y que las rutas de repos del exclude del chart no entran en el tar).
 - `.github/workflows/build.yml`: imagen de workspace al registro (buildkitd del clúster, patrón de
   la casa) + tag `keep-<digest12>`. El pin del digest en `values-test.yaml` es por PR, no automático.
 - `.github/workflows/pr-review.yml`: juez de la casa (advisory).

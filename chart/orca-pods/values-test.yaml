@@ -31,12 +31,16 @@ daemon:
   state:
     mode: s3
     # El fichero de 64 MiB de la medida de latencia de C5 (INFRA-1748) no es estado.
-    exclude: [logs, .c5-latency-probe]
+    exclude: [logs, .c5-latency-probe, k8s, src, proyectos, workspaces, .cache]
     s3:
       secretName: orca-pods-test-estado-s3
       bucket: orca-pods-test-estado
       endpoint: s3.sbg.io.cloud.ovh.net
       region: sbg
+      # Provisionales y holgados (30 GiB, por encima del disco local de 20Gi; 300 s): se sustituyen
+      # por la medida de A2 de INFRA-1774. La cifra de producción del techo la fija Dani (A11).
+      maxBytes: 32212254720
+      putTimeout: 300
   # Sin URL pública: la prueba se empareja por port-forward dentro del clúster (decisión 3).
   pairingAddress: ""
   # INFRA-1774 C2: el daemon ya no depende de Longhorn; pasa de ubuntu (casa) a atlantic (OVH)

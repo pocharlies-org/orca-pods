@@ -61,8 +61,10 @@ daemon:
     # PVC del modo pvc a usar como semilla la primera vez (S3 vacío); vacío = sin semilla.
     seedClaim: ""
     # Patrones (nombre de fichero o directorio) que no se copian a S3, además de bases, sockets,
-    # locks y temporales, que nunca van en el tar.
-    exclude: [logs]
+    # locks y temporales, que nunca van en el tar. k8s, src, proyectos, workspaces y .cache son los
+    # repos y cachés regenerables: os.walk entra en los puntos de montaje, así que montarlos aparte
+    # no basta para sacarlos del tar. Un values que sobrescriba la lista debe repetirlos.
+    exclude: [logs, k8s, src, proyectos, workspaces, .cache]
     s3:
       # Secret con LITESTREAM_ACCESS_KEY_ID y LITESTREAM_SECRET_ACCESS_KEY, solo para este bucket.
       secretName: ""
@@ -70,8 +72,17 @@ daemon:
       # Host del endpoint S3, sin esquema (https implícito).
       endpoint: ""
       region: ""
-      # Prefijo dentro del bucket; vacío = el nombre del release.
+      # Prefijo dentro del bucket; vacío = el nombre del release. Único por daemon: dos daemons con el
+      # mismo prefijo (p. ej. el mismo nombre de release en dos namespaces) se pisan el estado.
       prefix: ""
+      # Techo del tar del home en bytes, OBLIGATORIO con mode=s3 y sin valor por defecto (ni «sin
+      # techo» ni un número que bloquee la copia de un home real): si el tar pasa de aquí no se sube
+      # y el vigilante sale con error (pod no listo). Ponerlo por encima del tar medido; nunca por
+      # debajo de localSize sin haberlo medido.
+      maxBytes: ""
+      # Segundos que puede durar un PUT del tar, OBLIGATORIO con mode=s3: holgado sobre la subida
+      # medida. El lease del tar (TTL 30 s) se renueva durante el PUT, así que puede pasar del TTL.
+      putTimeout: ""
     resources:
       requests:
         cpu: 10m
