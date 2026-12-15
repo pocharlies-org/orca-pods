@@ -69,9 +69,14 @@ lectura).
 
 ### Lo que el modo s3 necesita fuera del chart
 
-- **Techo del tar** (`daemon.state.s3.maxBytes`, por defecto 1 GiB): si el tar del home lo pasa, no
-  se sube y el vigilante sale con error (el pod no queda listo). El valor por defecto es provisional:
-  el de producción lo fija el umbral de tamaño de Dani (C2 de INFRA-1774). Cada subida tiene 25 s.
+- **Techo del tar** (`daemon.state.s3.maxBytes`, en bytes) y **tiempo de un PUT del tar**
+  (`daemon.state.s3.putTimeout`, en segundos): obligatorios con `mode: s3`, sin valor por defecto en
+  el chart (ni «sin techo» ni una cifra que bloquee la copia de un home real). Si el tar pasa del techo
+  no se sube y el vigilante sale con error (el pod no queda listo). La cifra de producción del techo
+  es la que fije Dani (criterio A11 de INFRA-1774). Las de la instancia de prueba (30 GiB y 300 s en
+  `values-test.yaml`) son provisionales y holgadas, y se sustituyen por la medida del criterio A2.
+  El lease del tar (TTL 30 s) se renueva cada 10 s mientras dura el PUT; si una renovación falla, el
+  PUT se corta antes de que caduque, así que un PUT de minutos no abre hueco a otro escritor.
 - **Un prefijo por daemon** (`daemon.state.s3.prefix`, por defecto el nombre del release). Dos
   daemons con el mismo prefijo se destruyen el estado aunque el lease esté puesto.
 - **Versionado de objeto en el bucket** (lo activa quien administra el bucket, no el chart):

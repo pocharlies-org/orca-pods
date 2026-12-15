@@ -73,6 +73,7 @@ import time  # noqa: E402
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
 
 objetos, puts_tar, cerrojo = {}, [], threading.Lock()
+retraso_tar = [0]  # segundos que tarda un PUT del tar en el S3 falso
 
 
 class S3Falso(BaseHTTPRequestHandler):
@@ -96,6 +97,8 @@ class S3Falso(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         cuerpo = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path.endswith("/ficheros.tar.gz"):
+            time.sleep(retraso_tar[0])
         with cerrojo:
             actual = objetos.get(self.path)
             if self.headers.get("If-None-Match") == "*" and actual:
@@ -206,9 +209,49 @@ assert t_.exitcode not in (None, 0), "el vigilante no reventó al pasar el techo
 assert objetos["/b/techo/ficheros.tar.gz"] == antes, "el bucket cambió por encima del techo"
 estado.MAX_BYTES = 0
 
+# A11: el techo vive en los values, sin default en el chart, y el de la instancia de prueba deja
+# pasar lo que el techo pequeño rechaza y no queda por debajo del disco local (no bloquea la copia).
+raiz = os.path.join(os.path.dirname(__file__), "..", "chart", "orca-pods")
+
+
+def valor(values, clave):
+    return re.search(r"^\s+{}: (.*)$".format(clave), open(os.path.join(raiz, values)).read(), re.M).group(1).strip()
+
+
+assert valor("values.yaml", "maxBytes") == '""' and valor("values.yaml", "putTimeout") == '""', \
+    "values.yaml no trae techo ni tiempo de PUT por defecto: los pone cada instancia"
+local = int(valor("values.yaml", "localSize").rstrip("Gi")) * 2 ** 30
+holgado = int(valor("values-test.yaml", "maxBytes"))
+assert holgado >= local, "el techo de prueba ({}) por debajo del disco local ({}) puede bloquear la copia".format(holgado, local)
+assert int(valor("values-test.yaml", "putTimeout")) >= 60
+endpoint(BIEN)
+estado.MAX_BYTES = holgado
+h_, home_h = vigilante("h", "holgado", "escritor-h")
+escribir(os.path.join(home_h, "grande.bin"), os.urandom(64 * 1024))
+assert esperar(lambda: "grande.bin" in (tar_en_s3("holgado") or [])), "el techo de values-test.yaml bloqueó la copia"
+assert h_.is_alive()
+h_.terminate()
+h_.join(10)
+estado.MAX_BYTES = 0
+
+# A6: con un PUT más largo que el TTL, el lease se renueva mientras dura y no caduca a mitad.
+endpoint(BIEN)
+estado.LEASE_TTL, retraso_tar[0] = 3, 6
+l_, home_l = vigilante("l", "largo", "escritor-l")
+assert esperar(lambda: "/b/largo/ficheros.lock" in objetos), "no tomó el lease"
+vigente, fin = [], time.monotonic() + 5
+while time.monotonic() < fin:
+    vigente.append(json.loads(objetos["/b/largo/ficheros.lock"][0])["caduca"] > time.time())
+    time.sleep(0.2)
+assert all(vigente), "el lease caducó durante el PUT"
+assert esperar(lambda: tar_en_s3("largo"), 10), "el PUT largo no llegó"
+retraso_tar[0] = 0
+l_.terminate()
+l_.join(10)
+estado.LEASE_TTL = 30
+
 # A12: con el exclude del chart, ninguna ruta de repos entra en el tar (`tar -tzf`).
 REPOS = ["k8s", "src", "proyectos", "orca/workspaces", ".cache"]
-raiz = os.path.join(os.path.dirname(__file__), "..", "chart", "orca-pods")
 for values in ("values.yaml", "values-test.yaml"):
     patrones = re.search(r"^\s+exclude: \[(.*)\]", open(os.path.join(raiz, values)).read(), re.M).group(1)
     estado.EXCLUIR = estado.EXCLUIR_BASE + [p.strip() for p in patrones.split(",")]

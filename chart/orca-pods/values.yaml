@@ -75,10 +75,14 @@ daemon:
       # Prefijo dentro del bucket; vacío = el nombre del release. Único por daemon: dos daemons con el
       # mismo prefijo (p. ej. el mismo nombre de release en dos namespaces) se pisan el estado.
       prefix: ""
-      # Techo del tar del home en bytes: si el tar pasa de aquí no se sube y el vigilante sale con
-      # error (pod no listo). 1 GiB es provisional: el valor de producción es el umbral C2 de Dani
-      # (INFRA-1774). La subida tiene 25 s (el lease del tar dura 30): el techo debe caber en ellos.
-      maxBytes: 1073741824
+      # Techo del tar del home en bytes, OBLIGATORIO con mode=s3 y sin valor por defecto (ni «sin
+      # techo» ni un número que bloquee la copia de un home real): si el tar pasa de aquí no se sube
+      # y el vigilante sale con error (pod no listo). Ponerlo por encima del tar medido; nunca por
+      # debajo de localSize sin haberlo medido.
+      maxBytes: ""
+      # Segundos que puede durar un PUT del tar, OBLIGATORIO con mode=s3: holgado sobre la subida
+      # medida. El lease del tar (TTL 30 s) se renueva durante el PUT, así que puede pasar del TTL.
+      putTimeout: ""
     resources:
       requests:
         cpu: 10m

@@ -32,10 +32,12 @@ un pod por workspace»).
   hasta que el viejo termina) y, para el `--force` sobre un nodo vivo, un lease en el bucket por
   clave: el `lock.json` de Litestream (0.5.14, TTL 30 s, `If-None-Match: *` para tomarlo, `If-Match`
   para renovarlo) para cada base y el mismo mecanismo en `<prefijo>/ficheros.lock` para el tar:
-  `estado.py` lo renueva antes de cada PUT (que tiene 25 s), no sube sin él, lo deja caducar si está
+  `estado.py` lo renueva antes de cada PUT y cada 10 s mientras dura (hasta `putTimeout`; si una
+  renovación falla corta el PUT antes de que caduque), no sube sin él, lo deja caducar si está
   ocioso y lo suelta tras la subida del SIGTERM. El prefijo (por defecto el nombre del release) es
   único por daemon: dos daemons con el mismo se pisan aunque haya lease. Techo:
-  `daemon.state.s3.maxBytes`; un tar mayor no se sube y el vigilante sale con error. Retención:
+  `daemon.state.s3.maxBytes` (obligatorio en modo s3, sin default); un tar mayor no se sube y el
+  vigilante sale con error. Retención:
   Litestream con snapshot diario y 14 días de historial (explícito en `litestream.yml`); el tar
   solo tiene la versión actual salvo que el bucket tenga versionado (README). Los repos y
   worktrees nunca viven bajo el home del daemon: `k8s`, `src`, `proyectos`, `workspaces` y `.cache`

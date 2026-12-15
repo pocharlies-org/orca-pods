@@ -13,8 +13,10 @@ del home (claves, JSON de Orca, perfiles) como un solo tar en `<prefijo>/fichero
 
 Un solo escritor del tar: cada subida renueva antes el lease `<prefijo>/ficheros.lock` con
 escrituras condicionales (If-None-Match / If-Match), el mismo mecanismo que el `lock.json` de
-Litestream para las bases. Sin lease no hay PUT. Un tar mayor que ESTADO_MAX_BYTES no se sube: el
-vigilante sale con error.
+Litestream para las bases. Sin lease no hay PUT, y mientras dura el PUT (hasta ESTADO_PUT_TIMEOUT)
+se renueva cada LEASE_TTL/3; si una renovación falla, el PUT se corta antes de que el lease caduque.
+Un tar mayor que ESTADO_MAX_BYTES no se sube: el vigilante sale con error. Las dos cifras vienen de
+los values del chart (obligatorias en modo s3).
 
 Solo biblioteca estándar y curl (firma SigV4 de curl; la credencial va por stdin, nunca en argv).
 """
@@ -47,8 +49,10 @@ ESPERA_MAXIMA = 10.0  # con cambios seguidos, sube igual pasado este tiempo (si 
 # Binario y config de Litestream; vacío = este proceso no lo lleva (los tests).
 LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")
 LITESTREAM_CONFIG = os.environ.get("ESTADO_LITESTREAM_CONFIG", "")
-MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo del tar; 0 = sin techo
+MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo del tar; 0 = sin techo (solo tests)
+PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT del tar; 0 = sin límite
 LEASE_TTL = 30  # segundos, el TTL por defecto del lease de Litestream
+LEASE_PETICION = 5  # segundos como mucho por petición al lease: una renovación (2) cabe en TTL/3
 ESCRITOR = "{}-{}".format(socket.gethostname(), os.urandom(4).hex())  # dueño del lease
 
 
@@ -124,19 +128,36 @@ def _url(nombre="ficheros.tar.gz"):
         os.environ["ESTADO_ENDPOINT"], os.environ["ESTADO_BUCKET"], os.environ["ESTADO_PREFIJO"], nombre)
 
 
-def _curl(args):
+def _curl(args, renovar=None):
+    """curl con la credencial por stdin. Con `renovar`, la llama cada LEASE_TTL/3 mientras curl
+    corre; si lanza, corta curl y relanza."""
     region = os.environ["ESTADO_REGION"]
     cred = 'user = "{}:{}"\n'.format(os.environ["LITESTREAM_ACCESS_KEY_ID"],
                                      os.environ["LITESTREAM_SECRET_ACCESS_KEY"])
     # El curl 7.88 de la imagen no añade x-amz-content-sha256 y OVH responde 400 sin él (medido 14-12).
     cmd = ["curl", "-sS", "--retry", "3", "--aws-sigv4", "aws:amz:{}:s3".format(region),
            "-H", "x-amz-content-sha256: UNSIGNED-PAYLOAD", "-K", "-"]
-    return subprocess.run(cmd + args, input=cred.encode(), capture_output=True)
+    proc = subprocess.Popen(cmd + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    entrada = cred.encode()
+    try:
+        while True:
+            try:
+                out, err = proc.communicate(entrada, timeout=None if renovar is None else LEASE_TTL / 3)
+                return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                entrada = None  # ya enviada
+                renovar()
+    except BaseException:  # renovación fallida o SIGTERM: el PUT no sigue sin lease
+        proc.kill()
+        proc.communicate()
+        raise
 
 
 def _lease(args):
     """(código HTTP, ETag, cuerpo) de una petición sobre ficheros.lock."""
-    r = _curl(["-i", "-H", "Expect:"] + args + [_url("ficheros.lock")])
+    r = _curl(["-i", "-H", "Expect:", "--retry", "0", "--max-time", str(LEASE_PETICION)] + args
+              + [_url("ficheros.lock")])
     if r.returncode != 0:
         raise RuntimeError("lease del tar: " + r.stderr.decode(errors="replace").strip())
     cabeceras, _, cuerpo = r.stdout.partition(b"\r\n\r\n")
@@ -145,9 +166,10 @@ def _lease(args):
     return int(lineas[0].split()[1]), etag, cuerpo
 
 
-def tomar_lease(ttl=LEASE_TTL):
-    """Toma o renueva el lease del tar para `ttl` segundos (ttl=0 lo suelta). RuntimeError si otro
-    escritor lo tiene vigente o lo cambia entre la lectura y la escritura."""
+def tomar_lease(ttl=None):
+    """Toma o renueva el lease del tar para `ttl` segundos (LEASE_TTL; 0 lo suelta). RuntimeError si
+    otro escritor lo tiene vigente o lo cambia entre la lectura y la escritura."""
+    ttl = LEASE_TTL if ttl is None else ttl
     codigo, etag, cuerpo = _lease([])
     if codigo == 404:
         condicion = "If-None-Match: *"
@@ -172,8 +194,10 @@ def tomar_lease(ttl=LEASE_TTL):
 
 
 def subir(fichero):
-    # Un solo intento acotado por debajo del TTL: el lease sigue vigente cuando el PUT termina.
-    r = _curl(["-f", "--retry", "0", "--max-time", str(LEASE_TTL - 5), "-T", fichero, _url()])
+    # Un solo intento (el reintento es el del bucle de vigilar, con lease renovado), acotado por
+    # PUT_TIMEOUT y con el lease renovado mientras dura.
+    limite = ["--max-time", str(PUT_TIMEOUT)] if PUT_TIMEOUT else []
+    r = _curl(["-f", "--retry", "0"] + limite + ["-T", fichero, _url()], renovar=tomar_lease)
     if r.returncode != 0:
         raise RuntimeError("subida a S3 falló: " + r.stderr.decode(errors="replace").strip())
 
