@@ -10,3 +10,5 @@ name="$(printf '%s' "$payload" | jq -r '.recipeResult?.userData?.resourceId // e
 [ -n "$name" ] || name="$(instance_name)"
 echo "suspend: pod $name en $NS" >&2
 kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
+# INFRA-1794: un workspace de Mac se copia a S3 y libera el disco del Mac (opción 2 de Dani).
+copiar_y_liberar "$name"

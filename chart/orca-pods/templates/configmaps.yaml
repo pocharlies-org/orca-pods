@@ -32,6 +32,18 @@ data:
     ORCA_PODS_NODE_SELECTOR={{ range $k, $v := .Values.workspace.nodeSelector }}{{ $k }}={{ $v }},{{ end }}
     ORCA_PODS_MACS_CONFIG_NS={{ .Values.macs.configNamespace | quote }}
     ORCA_PODS_MACS_CONFIG_CM={{ .Values.macs.configMap | quote }}
+{{- if eq .Values.daemon.state.mode "s3" }}
+    # INFRA-1794: un workspace de Mac se copia a S3 al suspenderlo y se restaura al reanudar (en ese Mac,
+    # en otro o en el clúster): mismo bucket y credencial que el estado del daemon, bajo <prefijo>/workspaces/.
+    ORCA_PODS_WS_S3_BUCKET={{ .Values.daemon.state.s3.bucket | quote }}
+    ORCA_PODS_WS_S3_ENDPOINT={{ .Values.daemon.state.s3.endpoint | quote }}
+    ORCA_PODS_WS_S3_REGION={{ .Values.daemon.state.s3.region | quote }}
+    ORCA_PODS_WS_S3_PREFIX={{ printf "%s/workspaces" (.Values.daemon.state.s3.prefix | default .Release.Name) | quote }}
+    ORCA_PODS_WS_S3_SECRET={{ .Values.daemon.state.s3.secretName | quote }}
+    ORCA_PODS_WS_S3_MAX_BYTES={{ .Values.daemon.state.s3.maxBytes | int64 | quote }}
+    ORCA_PODS_WS_S3_PUT_TIMEOUT={{ .Values.daemon.state.s3.putTimeout | int64 | quote }}
+    ORCA_PODS_ESTADO_CM={{ .Release.Name }}-estado
+{{- end }}
     ORCA_PODS_WORKSPACE_SA={{ .Release.Name }}-workspace
     ORCA_PODS_MANAGED_SETTINGS_CM={{ .Release.Name }}-managed-settings
     ORCA_PODS_RECIPES_CM={{ .Release.Name }}-recipes

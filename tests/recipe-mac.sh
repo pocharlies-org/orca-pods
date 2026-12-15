@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # INFRA-1794: un workspace en un Mac. Sin clúster: un kubectl de mentira devuelve el ajuste del panel y
 # los pods vivos. Comprueba la colocación (nodeSelector, toleración, label, local-path) y el permiso
-# (encendido y bajo tope, sin contarse a sí mismo).
+# (encendido y bajo tope, sin contarse a sí mismo). Y la copia a S3 (opción 2 de Dani): el volumen de un
+# Mac se sube al suspender y solo se borra si sale; al reanudar, PVC nuevo = restaurar antes de Orca.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 R="$HERE/../chart/orca-pods/files/recipes"
@@ -9,7 +10,15 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 cat > "$T/bin/kubectl" <<'K'
 #!/bin/sh
-case "$*" in *configmap*) printf '%s' "$FAKE_DESIRED";; *"get pods"*) printf '%s' "$FAKE_PODS";; esac
+echo "kubectl $*" >> "$FAKE_LOG"
+case "$*" in
+  *configmap*) printf '%s' "$FAKE_DESIRED";;
+  *"get pods"*) printf '%s' "$FAKE_PODS";;
+  *"get pvc"*storageClassName*) [ -n "${FAKE_PVC_CLASS:-}" ] || exit 1; printf '%s' "$FAKE_PVC_CLASS";;
+  *"get pvc"*selected-node*) printf '%s' "${FAKE_PVC_NODE:-}";;
+  *"get pod"*status.phase*) printf '%s' "${FAKE_FASE:-}";;
+  *"apply -f -"*) cat >> "$FAKE_LOG";;
+esac
 K
 chmod +x "$T/bin/kubectl"
 cat > "$T/env.sh" <<'E'
@@ -25,8 +34,16 @@ ORCA_PODS_WS_MEMORY=1Gi
 ORCA_PODS_WS_MEMORY_LIMIT=2Gi
 ORCA_PODS_MANAGED_SETTINGS_CM=ms
 ORCA_PODS_RECIPES_CM=rc
+ORCA_PODS_WS_S3_BUCKET=b
+ORCA_PODS_WS_S3_ENDPOINT=e
+ORCA_PODS_WS_S3_REGION=r
+ORCA_PODS_WS_S3_PREFIX=pfx/workspaces
+ORCA_PODS_WS_S3_SECRET=s3
+ORCA_PODS_WS_S3_MAX_BYTES=100
+ORCA_PODS_WS_S3_PUT_TIMEOUT=1
+ORCA_PODS_ESTADO_CM=estado
 E
-export PATH="$T/bin:$PATH" ORCA_PODS_ENV="$T/env.sh" ORCA_PODS_STATE_FILE="$T/state.json"
+export PATH="$T/bin:$PATH" ORCA_PODS_ENV="$T/env.sh" ORCA_PODS_STATE_FILE="$T/state.json" FAKE_LOG="$T/log"
 bad=0
 check() { if [ "$2" = "$3" ]; then echo "PASS  $1"; else echo "FAIL  $1: esperaba «$3», salió «$2»"; bad=$((bad+1)); fi; }
 render() { ( . "$R/k8s-lib.sh"; exec 1>&3; pvc_manifest n1; echo ---; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null; }
@@ -50,5 +67,36 @@ check "encendido con tope 0: no" "$(permite '{"orca_macs":{"mac-air":{"enabled":
 check "encendido y cabe: sí" "$(permite '{"orca_macs":{"mac-air":{"enabled":true,"tope":2}}}' "$P1")" ok
 check "encendido y lleno: no" "$(permite '{"orca_macs":{"mac-air":{"enabled":true,"tope":1}}}' "$P1")" no
 check "resume no se cuenta a sí mismo" "$(permite '{"orca_macs":{"mac-air":{"enabled":true,"tope":1}}}' "$PS")" ok
+check "sin copias a S3 (daemon en modo pvc): el Mac no se usa" \
+  "$( ( export FAKE_DESIRED='{"orca_macs":{"mac-air":{"enabled":true,"tope":2}}}' FAKE_PODS="$P0" ORCA_PODS_WS_S3_BUCKET=; . "$R/k8s-lib.sh"; ORCA_PODS_WS_S3_BUCKET=; mac_permite mac-air n1 && echo ok >&3 ) 2>/dev/null || echo no)" no
+
+# pvc_preparar: 1 = PVC nuevo (restaurar); 0 = el que había; para si el destino no puede usarlo.
+prep() { : > "$T/log"; ( export FAKE_PVC_CLASS="$1" FAKE_PVC_NODE="$2"; . "$R/k8s-lib.sh"; r="$(pvc_preparar n1)" && echo "$r" >&3 ) 2>/dev/null || echo para; }
+echo '{"repoUrl":"x","nodeSite":"mac-air"}' > "$T/state.json"
+check "PVC nuevo en el Mac: se crea y se restaura" "$(prep '' '')" 1
+check "PVC nuevo: kind PersistentVolumeClaim aplicado" "$(grep -c 'kind: PersistentVolumeClaim' "$T/log")" 1
+check "volumen en este mismo Mac: se reutiliza" "$(prep local-path mac-air)" 0
+check "volumen en otro Mac (copia fallida): para" "$(prep local-path mac-casa)" para
+check "volumen del clúster hacia un Mac: para" "$(prep replicada '')" para
+echo '{"repoUrl":"x"}' > "$T/state.json"
+check "volumen de un Mac reanudado en el clúster: para" "$(prep local-path mac-air)" para
+check "volumen del clúster en el clúster: se reutiliza" "$(prep replicada '')" 0
+
+# copiar_y_liberar: sube con un pod de copia en el Mac; el PVC se borra solo si la copia sale.
+copia() { : > "$T/log"; ( export FAKE_PVC_CLASS="$1" FAKE_FASE="$2"; . "$R/k8s-lib.sh"; copiar_y_liberar n1 && echo ok >&3 ) 2>/dev/null || echo para; }
+check "copia que sale: ok" "$(copia local-path Succeeded)" ok
+check "copia que sale: borra el PVC" "$(grep -c 'delete pvc n1' "$T/log")" 1
+check "pod de copia admitido en el Mac (labels y toleración)" \
+  "$(awk '/name: n1-copia/{c=1} c&&/orca-pods\/mac-workspace: "true"/{l=1} c&&/key: dedicated/{t=1} c&&/estado.py", "subir"/{s=1} END{print l+t+s}' "$T/log")" 3
+check "copia que falla: para" "$(copia local-path Failed)" para
+check "copia que falla: el PVC se queda" "$(grep -c 'delete pvc' "$T/log")" 0
+check "volumen del clúster: ni copia ni borrado" "$(copia replicada Succeeded; grep -c 'n1-copia\|delete pvc' "$T/log")" "ok
+0"
+
+# pod_manifest: con PVC nuevo, initContainer que restaura la copia del workspace antes de Orca.
+pod() { ( . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x "$1" ) 2>/dev/null; }
+check "PVC nuevo: initContainer restaurar con su prefijo" \
+  "$(pod 1 | awk '/- name: restaurar/{r=1} /ESTADO_PREFIJO, value: "pfx\/workspaces\/n1"/{p=1} /name: estado$/{v=1} END{print r+p+v}')" 3
+check "PVC que ya estaba: sin restaurar" "$(pod 0 | grep -c 'initContainers')" 0
 echo "failures: $bad"
 exit $((bad > 0))

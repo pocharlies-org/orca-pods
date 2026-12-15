@@ -17,10 +17,10 @@ mac="$(mac_node)"
 [ -z "$mac" ] || mac_permite "$mac" "$name"
 
 echo "create: pod $name en $NS" >&2
-pvc_manifest "$name" | kubectl -n "$NS" apply -f -
+restaurar="$(pvc_preparar "$name")"
 svc_manifest "$name" "$port" | kubectl -n "$NS" apply -f -
 if ! reuse_or_recreate "$name"; then
-  pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" | kubectl -n "$NS" apply -f -
+  pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" "$restaurar" | kubectl -n "$NS" apply -f -
   wait_ready "$name"
 fi
 emit_result "$(wait_recipe "$name")" "$name"

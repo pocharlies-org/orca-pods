@@ -33,8 +33,10 @@ Los pods de workspace los crea Orca, no Helm: añade a tu proyecto una receta co
 
 Para lanzar el workspace en un MacBook del clúster (INFRA-1794), el proyecto añade `"nodeSite": "<nodo Mac>"`
 a ese state file: elegir ese proyecto al crear el workspace es elegir el Mac. Hace falta `macs.configNamespace`
-en values y que el panel tenga ese Mac encendido y con hueco (`desired.orca_macs`); el volumen es local de
-ese Mac y no migra.
+en values, `daemon.state.mode: s3` y que el panel tenga ese Mac encendido y con hueco (`desired.orca_macs`).
+El volumen es local de ese Mac mientras corre; al suspenderlo se copia a S3 (`<prefijo>/workspaces/<nombre>`)
+y se libera el disco del Mac, y al reanudarlo se restaura donde caiga: quitar o cambiar `nodeSite` antes de
+reanudar lo lleva al clúster o a otro Mac. `destroy` no borra la copia: la retira el ciclo de vida del bucket.
 
 ## Imágenes
 
