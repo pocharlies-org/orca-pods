@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # Compartido por los scripts de la receta k8s de orca-pods (INFRA-1748).
 # La receta es de Orca: stdout reservado al JSON del resultado; todo lo demás va a stderr.
-# Ningún valor del clúster está escrito aquí: vienen de env.sh (ConfigMap del chart) y del state file.
+# Los valores del clúster vienen de env.sh (ConfigMap del chart) y del state file, salvo los del soporte de
+# Macs (INFRA-1794): StorageClass local-path, taint dedicated=mac y label orca-pods/mac-workspace.
 
 ORCA_PODS_ENV="${ORCA_PODS_ENV:-/opt/orca-pods/env.sh}"
 [ -f "$ORCA_PODS_ENV" ] || { echo "orca-pods: falta $ORCA_PODS_ENV (¿el daemon corre con el chart de orca-pods?)" >&2; exit 1; }

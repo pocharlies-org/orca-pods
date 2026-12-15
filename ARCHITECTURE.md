@@ -10,7 +10,8 @@ un pod por workspace»).
 ## Componentes
 
 - `chart/orca-pods/` — el chart. Plantillas: StatefulSet + Service del daemon, SA/Role/RoleBinding
-  (el Role mínimo de la receta, solo en el namespace), ConfigMaps (scripts de la receta, `env.sh`
+  (el Role mínimo de la receta, solo en el namespace; con `macs.configNamespace`, además un Role de solo
+  `get` sobre un ConfigMap del panel), ConfigMaps (scripts de la receta, `env.sh`
   con lo del clúster, `managed-settings.json`, proxy de AgentGateway) y ExternalSecrets por values.
 - `chart/orca-pods/files/recipes/` — los scripts de la receta (contrato de Orca: `create`,
   `suspend`, `resume`, `destroy` + `in-pod-setup.sh` + `k8s-lib.sh`). stdout reservado al JSON de

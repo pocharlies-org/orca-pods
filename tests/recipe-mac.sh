@@ -19,7 +19,6 @@ ORCA_PODS_STORAGE_CLASS=replicada
 ORCA_PODS_NODE_SELECTOR=kubernetes.io/hostname=otro,
 ORCA_PODS_WORKSPACE_SA=ws
 ORCA_PODS_MACS_CONFIG_NS=panel
-ORCA_PODS_PORT=6767
 ORCA_PODS_PVC_SIZE=1Gi
 ORCA_PODS_WS_CPU=1
 ORCA_PODS_WS_MEMORY=1Gi
@@ -27,7 +26,7 @@ ORCA_PODS_WS_MEMORY_LIMIT=2Gi
 ORCA_PODS_MANAGED_SETTINGS_CM=ms
 ORCA_PODS_RECIPES_CM=rc
 E
-export PATH="$T/bin:$PATH" ORCA_PODS_ENV="$T/env.sh" ORCA_PODS_STATE_FILE="$T/state.json" ORCA_VM_INSTANCE_ID=abc
+export PATH="$T/bin:$PATH" ORCA_PODS_ENV="$T/env.sh" ORCA_PODS_STATE_FILE="$T/state.json"
 bad=0
 check() { if [ "$2" = "$3" ]; then echo "PASS  $1"; else echo "FAIL  $1: esperaba «$3», salió «$2»"; bad=$((bad+1)); fi; }
 render() { ( . "$R/k8s-lib.sh"; exec 1>&3; pvc_manifest n1; echo ---; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null; }
