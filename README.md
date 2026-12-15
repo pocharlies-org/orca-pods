@@ -67,4 +67,19 @@ deja editar: ArgoCD no puede aplicarlo sobre el StatefulSet existente. El paso, 
 Vuelta atrás: `mode: pvc` y el mismo paso 2; el PVC viejo no se ha tocado (la semilla es de solo
 lectura).
 
+### Lo que el modo s3 necesita fuera del chart
+
+- **Techo del tar** (`daemon.state.s3.maxBytes`, por defecto 1 GiB): si el tar del home lo pasa, no
+  se sube y el vigilante sale con error (el pod no queda listo). El valor por defecto es provisional:
+  el de producción lo fija el umbral de tamaño de Dani (C2 de INFRA-1774). Cada subida tiene 25 s.
+- **Un prefijo por daemon** (`daemon.state.s3.prefix`, por defecto el nombre del release). Dos
+  daemons con el mismo prefijo se destruyen el estado aunque el lease esté puesto.
+- **Versionado de objeto en el bucket** (lo activa quien administra el bucket, no el chart):
+  versionado activado y una regla de ciclo de vida que conserve unas pocas versiones no corrientes de
+  `<prefijo>/ficheros.tar.gz` (p. ej. 14 días). Es lo único que recupera un tar anterior tras una
+  subida mala; las bases ya guardan 14 días por Litestream.
+- **Mover el daemon de nodo**: el camino soportado es el desalojo normal (SIGTERM → última subida →
+  pod nuevo). Un `delete pod --force` con el nodo vivo deja dos vigilantes: el lease hace que solo
+  uno suba, y el nuevo sube en cuanto el viejo para o su lease caduca (30 s).
+
 Véase `ARCHITECTURE.md`.

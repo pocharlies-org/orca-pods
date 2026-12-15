@@ -45,6 +45,8 @@ app.kubernetes.io/part-of: orca-pods
   value: {{ required "daemon.state.s3.region es obligatorio con mode=s3" .Values.daemon.state.s3.region | quote }}
 - name: ESTADO_PREFIJO
   value: {{ .Values.daemon.state.s3.prefix | default .Release.Name | quote }}
+- name: ESTADO_MAX_BYTES
+  value: {{ required "daemon.state.s3.maxBytes es obligatorio con mode=s3" .Values.daemon.state.s3.maxBytes | int64 | quote }}
 - name: ESTADO_EXCLUIR
   value: {{ join "," .Values.daemon.state.exclude | quote }}
 {{- if .Values.daemon.state.seedClaim }}

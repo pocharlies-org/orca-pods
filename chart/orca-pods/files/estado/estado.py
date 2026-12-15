@@ -7,8 +7,14 @@ del home (claves, JSON de Orca, perfiles) como un solo tar en `<prefijo>/fichero
              semilla (el PVC del modo anterior montado en ESTADO_SEMILLA), copia la semilla.
              Deja en ESTADO_LISTA_DB las bases que el initContainer de Litestream restaura.
   vigilar    sidecar: sube el tar al arrancar, cada vez que inotify ve un cambio en el home
-             (sin reloj: espera eventos) y al recibir SIGTERM. Lanza Litestream y lo relanza
-             cuando cambia el conjunto de bases; al SIGTERM lo para antes (su última sincronización).
+             (sin reloj: espera eventos) y al recibir SIGTERM; una subida fallida se reintenta.
+             Lanza Litestream y lo relanza cuando cambia el conjunto de bases; al SIGTERM lo para
+             antes (su última sincronización).
+
+Un solo escritor del tar: cada subida renueva antes el lease `<prefijo>/ficheros.lock` con
+escrituras condicionales (If-None-Match / If-Match), el mismo mecanismo que el `lock.json` de
+Litestream para las bases. Sin lease no hay PUT. Un tar mayor que ESTADO_MAX_BYTES no se sube: el
+vigilante sale con error.
 
 Solo biblioteca estándar y curl (firma SigV4 de curl; la credencial va por stdin, nunca en argv).
 """
@@ -16,10 +22,12 @@ Solo biblioteca estándar y curl (firma SigV4 de curl; la credencial va por stdi
 import ctypes
 import fnmatch
 import io
+import json
 import os
 import select
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -39,6 +47,9 @@ ESPERA_MAXIMA = 10.0  # con cambios seguidos, sube igual pasado este tiempo (si 
 # Binario y config de Litestream; vacío = este proceso no lo lleva (los tests).
 LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")
 LITESTREAM_CONFIG = os.environ.get("ESTADO_LITESTREAM_CONFIG", "")
+MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo del tar; 0 = sin techo
+LEASE_TTL = 30  # segundos, el TTL por defecto del lease de Litestream
+ESCRITOR = "{}-{}".format(socket.gethostname(), os.urandom(4).hex())  # dueño del lease
 
 
 def excluido(nombre):
@@ -108,9 +119,9 @@ def abrir(origen, home):
 
 # --- S3 con curl --------------------------------------------------------------------------------
 
-def _url():
-    return "https://{}/{}/{}/ficheros.tar.gz".format(
-        os.environ["ESTADO_ENDPOINT"], os.environ["ESTADO_BUCKET"], os.environ["ESTADO_PREFIJO"])
+def _url(nombre="ficheros.tar.gz"):
+    return "https://{}/{}/{}/{}".format(
+        os.environ["ESTADO_ENDPOINT"], os.environ["ESTADO_BUCKET"], os.environ["ESTADO_PREFIJO"], nombre)
 
 
 def _curl(args):
@@ -123,8 +134,46 @@ def _curl(args):
     return subprocess.run(cmd + args, input=cred.encode(), capture_output=True)
 
 
+def _lease(args):
+    """(código HTTP, ETag, cuerpo) de una petición sobre ficheros.lock."""
+    r = _curl(["-i", "-H", "Expect:"] + args + [_url("ficheros.lock")])
+    if r.returncode != 0:
+        raise RuntimeError("lease del tar: " + r.stderr.decode(errors="replace").strip())
+    cabeceras, _, cuerpo = r.stdout.partition(b"\r\n\r\n")
+    lineas = cabeceras.decode(errors="replace").split("\r\n")
+    etag = next((l.split(":", 1)[1].strip() for l in lineas[1:] if l.lower().startswith("etag:")), None)
+    return int(lineas[0].split()[1]), etag, cuerpo
+
+
+def tomar_lease(ttl=LEASE_TTL):
+    """Toma o renueva el lease del tar para `ttl` segundos (ttl=0 lo suelta). RuntimeError si otro
+    escritor lo tiene vigente o lo cambia entre la lectura y la escritura."""
+    codigo, etag, cuerpo = _lease([])
+    if codigo == 404:
+        condicion = "If-None-Match: *"
+    elif codigo == 200:
+        try:
+            actual = json.loads(cuerpo)
+        except ValueError:
+            actual = {}  # ilegible = caducado: se pisa con If-Match
+        if actual.get("escritor") != ESCRITOR and actual.get("caduca", 0) > time.time():
+            raise RuntimeError("lease del tar en manos de {} (caduca en {:.0f} s): no subo".format(
+                actual.get("escritor"), actual["caduca"] - time.time()))
+        condicion = "If-Match: " + str(etag)
+    else:
+        raise RuntimeError("lease del tar: lectura con HTTP {}".format(codigo))
+    nuevo = json.dumps({"escritor": ESCRITOR, "caduca": time.time() + ttl})
+    codigo, _, _ = _lease(["-X", "PUT", "-H", condicion, "-H", "Content-Type: application/json",
+                           "--data-binary", nuevo])
+    if codigo in (409, 412):
+        raise RuntimeError("lease del tar: otro escritor lo tomó a la vez (HTTP {}): no subo".format(codigo))
+    if codigo != 200:
+        raise RuntimeError("lease del tar: escritura con HTTP {}".format(codigo))
+
+
 def subir(fichero):
-    r = _curl(["-f", "-T", fichero, _url()])
+    # Un solo intento acotado por debajo del TTL: el lease sigue vigente cuando el PUT termina.
+    r = _curl(["-f", "--retry", "0", "--max-time", str(LEASE_TTL - 5), "-T", fichero, _url()])
     if r.returncode != 0:
         raise RuntimeError("subida a S3 falló: " + r.stderr.decode(errors="replace").strip())
 
@@ -179,8 +228,14 @@ def subir_ahora():
     with tempfile.TemporaryDirectory() as tmp:
         tar = os.path.join(tmp, "f.tar.gz")
         dbs = empaquetar(HOME, tar)
+        tamano = os.path.getsize(tar)
+        if MAX_BYTES and tamano > MAX_BYTES:
+            sys.exit("estado: el tar del home ocupa {} bytes, más que el techo ESTADO_MAX_BYTES={}: "
+                     "no se sube".format(tamano, MAX_BYTES))
+        tomar_lease()
         subir(tar)
-    print("estado: home subido a S3 ({} bases bajo Litestream)".format(len(dbs)), flush=True)
+    print("estado: home subido a S3 ({} bytes; {} bases bajo Litestream)".format(tamano, len(dbs)),
+          flush=True)
     return set(dbs)
 
 
@@ -274,10 +329,10 @@ def vigilar():
     ino.vigilar_arbol(HOME)
     replica = Replica() if LITESTREAM else None
     try:
-        dbs = subir_ahora()
+        dbs = set(recorrer(HOME)[1])
         if replica:
             replica.arrancar()
-        pendiente = None  # instante del primer cambio aún sin subir
+        pendiente = time.monotonic() - ESPERA_MAXIMA  # instante del primer cambio aún sin subir; ya: el arranque
         while True:
             espera = None
             if pendiente is not None:
@@ -294,8 +349,9 @@ def vigilar():
                 pendiente = None
                 try:
                     nuevas = subir_ahora()
-                except RuntimeError as e:  # S3 caído: sube con el próximo evento o con el SIGTERM
+                except RuntimeError as e:  # S3 caído o lease ajeno: reintenta tras ESPERA_RAFAGA
                     print("estado: " + str(e), file=sys.stderr, flush=True)
+                    pendiente = time.monotonic()
                     continue
                 if replica and nuevas != dbs:
                     replica.relanzar("bases: {} → {}".format(len(dbs), len(nuevas)))
@@ -305,6 +361,10 @@ def vigilar():
         if replica:
             replica.parar()
         subir_ahora()
+        try:
+            tomar_lease(0)  # soltarlo: el pod siguiente sube sin esperar al TTL
+        except RuntimeError as e:
+            print("estado: " + str(e), file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":

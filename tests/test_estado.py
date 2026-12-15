@@ -1,5 +1,7 @@
-"""estado.py sin S3: qué entra en el tar, la lista de bases y que abrir() no deja salir del home."""
+"""estado.py: qué entra en el tar, la lista de bases y que abrir() no deja salir del home; y vigilar
+contra un S3 falso: lease del tar, reintento de la subida fallida, techo y rutas de repos fuera."""
 import io
+import json
 import os
 import socket
 import sys
@@ -60,3 +62,166 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not os.path.exists(os.path.join(tmp, "fuera.txt"))
 
 print("test_estado: ok")
+
+# --- vigilar contra un S3 falso (http, ETag y escrituras condicionales como S3) ---------------------
+import hashlib  # noqa: E402
+import multiprocessing  # noqa: E402
+import re  # noqa: E402
+import subprocess  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+
+objetos, puts_tar, cerrojo = {}, [], threading.Lock()
+
+
+class S3Falso(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def _responder(self, codigo, cuerpo=b"", etag=None):
+        self.send_response(codigo)
+        if etag:
+            self.send_header("ETag", etag)
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def do_GET(self):
+        with cerrojo:
+            obj = objetos.get(self.path)
+        self._responder(200, *obj) if obj else self._responder(404)
+
+    def do_PUT(self):
+        cuerpo = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        with cerrojo:
+            actual = objetos.get(self.path)
+            if self.headers.get("If-None-Match") == "*" and actual:
+                return self._responder(412)
+            if self.headers.get("If-Match") is not None and (not actual or actual[1] != self.headers["If-Match"]):
+                return self._responder(412)
+            objetos[self.path] = (cuerpo, '"{}"'.format(hashlib.md5(cuerpo).hexdigest()))
+            if self.path.endswith("/ficheros.tar.gz"):
+                puts_tar.append((self.path, cuerpo))
+        self._responder(200)
+
+
+servidor = ThreadingHTTPServer(("127.0.0.1", 0), S3Falso)
+threading.Thread(target=servidor.serve_forever, daemon=True).start()
+BIEN = "127.0.0.1:{}".format(servidor.server_address[1])
+MAL = "127.0.0.1:1"  # nada escucha: curl falla al conectar
+
+TMP = tempfile.mkdtemp()
+ENDPOINT = os.path.join(TMP, "endpoint")  # el hijo lo relee en cada petición: se cambia en caliente
+os.environ.update(ESTADO_BUCKET="b", ESTADO_REGION="r", LITESTREAM_ACCESS_KEY_ID="x",
+                  LITESTREAM_SECRET_ACCESS_KEY="y")
+estado._url = lambda nombre="ficheros.tar.gz": "http://{}/b/{}/{}".format(
+    open(ENDPOINT).read(), os.environ["ESTADO_PREFIJO"], nombre)
+estado.EXCLUIR = estado.EXCLUIR_BASE
+estado.MAX_BYTES = 0
+
+
+def endpoint(e):
+    with open(ENDPOINT, "w") as f:
+        f.write(e)
+
+
+def nombres(datos):
+    with tarfile.open(fileobj=io.BytesIO(datos)) as t:
+        return sorted(t.getnames())
+
+
+def tar_en_s3(prefijo):
+    with cerrojo:
+        obj = objetos.get("/b/{}/ficheros.tar.gz".format(prefijo))
+    return nombres(obj[0]) if obj else None
+
+
+def esperar(cond, segundos=8):
+    fin = time.monotonic() + segundos
+    while time.monotonic() < fin:
+        if cond():
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def escribir(ruta, datos):
+    os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    with open(ruta, "wb") as f:
+        f.write(datos)
+
+
+def vigilante(nombre, prefijo, escritor):
+    home = os.path.join(TMP, nombre)
+    escribir(os.path.join(home, nombre + ".txt"), b"x")
+    estado.HOME, estado.ESCRITOR = home, escritor
+    os.environ["ESTADO_PREFIJO"] = prefijo
+    p = multiprocessing.get_context("fork").Process(target=estado.vigilar, daemon=True)
+    p.start()
+    return p, home
+
+
+# A6: dos vigilantes contra el mismo prefijo: solo sube el dueño del lease, el otro no hace PUT.
+endpoint(BIEN)
+a, home_a = vigilante("a", "doble", "escritor-a")
+assert esperar(lambda: tar_en_s3("doble")), "A no subió al arrancar"
+b, home_b = vigilante("b", "doble", "escritor-b")
+escribir(os.path.join(home_b, "b2.txt"), b"x")
+escribir(os.path.join(home_a, "a2.txt"), b"x")
+assert esperar(lambda: "a2.txt" in tar_en_s3("doble")), "A no subió su cambio"
+time.sleep(3)  # B ha tenido arranque, un evento y un reintento para intentarlo
+de_b = [n for p_, c in puts_tar if p_ == "/b/doble/ficheros.tar.gz" for n in nombres(c) if n.startswith("b")]
+assert not de_b, "B subió el tar sin el lease: {}".format(de_b)
+b.kill()
+a.terminate()
+a.join(10)
+assert a.exitcode == 0, a.exitcode
+assert json.loads(objetos["/b/doble/ficheros.lock"][0])["caduca"] <= time.time(), "A no soltó el lease"
+
+# A8: S3 caído durante el único evento; vuelve S3 y la subida sale sin un segundo evento.
+endpoint(BIEN)
+v, home_v = vigilante("v", "reintento", "escritor-v")
+assert esperar(lambda: tar_en_s3("reintento")), "no subió al arrancar"
+endpoint(MAL)
+escribir(os.path.join(home_v, "nuevo.txt"), b"x")
+time.sleep(3)  # la subida del evento falla
+assert "nuevo.txt" not in tar_en_s3("reintento")
+endpoint(BIEN)
+assert esperar(lambda: "nuevo.txt" in tar_en_s3("reintento")), "no reintentó la subida fallida"
+v.terminate()
+v.join(10)
+
+# A11: techo pequeño y un fichero nuevo: el vigilante sale con error y el bucket no cambia.
+endpoint(BIEN)
+estado.MAX_BYTES = 4096
+t_, home_t = vigilante("t", "techo", "escritor-t")
+assert esperar(lambda: tar_en_s3("techo")), "no subió al arrancar"
+antes = objetos["/b/techo/ficheros.tar.gz"]
+escribir(os.path.join(home_t, "grande.bin"), os.urandom(64 * 1024))
+t_.join(10)
+assert t_.exitcode not in (None, 0), "el vigilante no reventó al pasar el techo: {}".format(t_.exitcode)
+assert objetos["/b/techo/ficheros.tar.gz"] == antes, "el bucket cambió por encima del techo"
+estado.MAX_BYTES = 0
+
+# A12: con el exclude del chart, ninguna ruta de repos entra en el tar (`tar -tzf`).
+REPOS = ["k8s", "src", "proyectos", "orca/workspaces", ".cache"]
+raiz = os.path.join(os.path.dirname(__file__), "..", "chart", "orca-pods")
+for values in ("values.yaml", "values-test.yaml"):
+    patrones = re.search(r"^\s+exclude: \[(.*)\]", open(os.path.join(raiz, values)).read(), re.M).group(1)
+    estado.EXCLUIR = estado.EXCLUIR_BASE + [p.strip() for p in patrones.split(",")]
+    home = os.path.join(TMP, "repos-" + values)
+    for r in REPOS:
+        escribir(os.path.join(home, r, "repo", ".git", "HEAD"), b"ref")
+    escribir(os.path.join(home, ".config/orca/k.json"), b"k")
+    tar = os.path.join(TMP, values + ".tar.gz")
+    estado.empaquetar(home, tar)
+    listado = subprocess.run(["tar", "-tzf", tar], capture_output=True, text=True, check=True).stdout.split()
+    fuera = [n for n in listado if any(n == r or n.startswith(r + "/") for r in REPOS)]
+    assert not fuera and ".config/orca/k.json" in listado, (values, fuera)
+estado.EXCLUIR = estado.EXCLUIR_BASE
+
+servidor.shutdown()
+print("test_estado: vigilar ok")
