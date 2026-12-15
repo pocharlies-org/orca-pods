@@ -1,13 +1,14 @@
 """Estado del daemon en S3 (INFRA-1774): el home vive en disco local del nodo y se copia a S3.
 
-Las bases SQLite las replica Litestream (sidecar aparte). Este script lleva el resto del home
-(claves, JSON de Orca, perfiles) como un solo tar en `<prefijo>/ficheros.tar.gz`:
+Las bases SQLite las replica Litestream, que corre como hijo de `vigilar`. Este script lleva el resto
+del home (claves, JSON de Orca, perfiles) como un solo tar en `<prefijo>/ficheros.tar.gz`:
 
   restaurar  initContainer: baja el tar y lo abre en el home; si S3 aún no tiene nada y hay
              semilla (el PVC del modo anterior montado en ESTADO_SEMILLA), copia la semilla.
              Deja en ESTADO_LISTA_DB las bases que el initContainer de Litestream restaura.
   vigilar    sidecar: sube el tar al arrancar, cada vez que inotify ve un cambio en el home
-             (sin reloj: espera eventos) y al recibir SIGTERM.
+             (sin reloj: espera eventos) y al recibir SIGTERM. Lanza Litestream y lo relanza
+             cuando cambia el conjunto de bases; al SIGTERM lo para antes (su última sincronización).
 
 Solo biblioteca estándar y curl (firma SigV4 de curl; la credencial va por stdin, nunca en argv).
 """
@@ -35,6 +36,9 @@ EXCLUIR_BASE = ["*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*-litestream", 
 EXCLUIR = EXCLUIR_BASE + [p for p in os.environ.get("ESTADO_EXCLUIR", "").split(",") if p]
 ESPERA_RAFAGA = 2.0  # segundos sin eventos antes de subir: agrupa una ráfaga de escrituras
 ESPERA_MAXIMA = 10.0  # con cambios seguidos, sube igual pasado este tiempo (si no, nunca subiría)
+# Binario y config de Litestream; vacío = este proceso no lo lleva (los tests).
+LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")
+LITESTREAM_CONFIG = os.environ.get("ESTADO_LITESTREAM_CONFIG", "")
 
 
 def excluido(nombre):
@@ -177,6 +181,7 @@ def subir_ahora():
         dbs = empaquetar(HOME, tar)
         subir(tar)
     print("estado: home subido a S3 ({} bases bajo Litestream)".format(len(dbs)), flush=True)
+    return set(dbs)
 
 
 IN_ATTRIB, IN_CLOSE_WRITE = 0x4, 0x8
@@ -223,6 +228,36 @@ class Inotify:
         return cambio
 
 
+class Replica:
+    """Litestream como hijo. Su vigilancia de directorio (0.5.14) no da de alta bases nuevas dentro
+    del pod (recorre / con rutas relativas: «can't make home/orca/... relative to /home/orca»,
+    medido 15-12), así que corre sin `watch` y se relanza cuando cambia el conjunto de bases."""
+
+    def __init__(self):
+        self.proc, self.pidfd = None, None
+
+    def arrancar(self):
+        self.proc = subprocess.Popen([LITESTREAM, "replicate", "-config", LITESTREAM_CONFIG])
+        self.pidfd = os.pidfd_open(self.proc.pid)  # legible cuando el hijo muere: sin sondeo
+
+    def parar(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()  # SIGTERM: Litestream sincroniza lo pendiente antes de salir
+            try:
+                self.proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        if self.pidfd is not None:
+            os.close(self.pidfd)
+            self.pidfd = None
+
+    def relanzar(self, motivo):
+        print("estado: relanzo Litestream ({})".format(motivo), flush=True)
+        self.parar()
+        self.arrancar()
+
+
 class Parar(Exception):
     pass
 
@@ -237,24 +272,38 @@ def vigilar():
     signal.signal(signal.SIGTERM, _parar)
     ino = Inotify()
     ino.vigilar_arbol(HOME)
+    replica = Replica() if LITESTREAM else None
     try:
-        subir_ahora()
+        dbs = subir_ahora()
+        if replica:
+            replica.arrancar()
         pendiente = None  # instante del primer cambio aún sin subir
         while True:
             espera = None
             if pendiente is not None:
                 espera = max(0.0, min(ESPERA_RAFAGA, pendiente + ESPERA_MAXIMA - time.monotonic()))
-            listo, _, _ = select.select([ino.fd], [], [], espera)
+            fds = [ino.fd] + ([replica.pidfd] if replica else [])
+            listo, _, _ = select.select(fds, [], [], espera)
+            if replica and replica.pidfd in listo:
+                time.sleep(1)  # que un Litestream que muere al arrancar no gire en vacío
+                replica.relanzar("salió con código {}".format(replica.proc.wait()))
+                continue
             if listo and ino.eventos() and pendiente is None:
                 pendiente = time.monotonic()
             if pendiente is not None and (not listo or time.monotonic() - pendiente >= ESPERA_MAXIMA):
                 pendiente = None
                 try:
-                    subir_ahora()
+                    nuevas = subir_ahora()
                 except RuntimeError as e:  # S3 caído: sube con el próximo evento o con el SIGTERM
                     print("estado: " + str(e), file=sys.stderr, flush=True)
+                    continue
+                if replica and nuevas != dbs:
+                    replica.relanzar("bases: {} → {}".format(len(dbs), len(nuevas)))
+                dbs = nuevas
     except Parar:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if replica:
+            replica.parar()
         subir_ahora()
 
 

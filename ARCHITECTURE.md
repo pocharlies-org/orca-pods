@@ -19,11 +19,13 @@ un pod por workspace»).
   (patrón de la casa: cada consumidor guarda la suya; origen
   `k8s-agentgateway-pocharlies@20734a4647052ed5413be2a7d88286ae39d30270, clients/agentgateway-auth-proxy.js`).
 - `chart/orca-pods/files/estado/estado.py` — modo `daemon.state.mode=s3` (INFRA-1774): el home del
-  daemon vive en un `emptyDir` del nodo y se copia a S3. Litestream (sidecar nativo, imagen oficial
-  por digest) replica cada SQLite del home (`dir` + `watch`); `estado.py` (imagen del daemon, solo
-  stdlib + curl con SigV4) lleva el resto del home como un tar (`<prefijo>/ficheros.tar.gz`, con la
-  lista de bases dentro) y lo sube al arrancar, en cada cambio que ve inotify (sin reloj) y al
-  SIGTERM. Al arrancar, dos initContainers restauran: primero el tar (o, con S3 vacío, la semilla
+  daemon vive en un `emptyDir` del nodo y se copia a S3. Litestream (binario de la imagen oficial
+  por digest) replica cada SQLite del home; corre como hijo de `estado.py vigilar` (sidecar nativo,
+  imagen del daemon, solo stdlib + curl con SigV4), que lo relanza cuando cambia el conjunto de
+  bases, porque el `watch` de directorio de Litestream 0.5.14 no da de alta bases nuevas dentro del
+  pod. `estado.py` lleva además el resto del home como un tar (`<prefijo>/ficheros.tar.gz`, con la
+  lista de bases dentro) y lo sube al arrancar, tras cada ráfaga de cambios que ve inotify (sin
+  reloj; como mucho cada 10 s si no paran) y al SIGTERM, después de parar Litestream. Al arrancar, dos initContainers restauran: primero el tar (o, con S3 vacío, la semilla
   `seedClaim`), luego Litestream cada base. Sin volumen atado a un nodo: el pod arranca en cualquier
   nodo. Un solo escritor lo garantiza el StatefulSet de una réplica (el pod nuevo no se crea hasta
   que el viejo termina); un `--force` sobre un nodo vivo lo rompería. Ventana de pérdida: lo que

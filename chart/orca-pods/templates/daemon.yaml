@@ -72,13 +72,15 @@ spec:
             {{- if .Values.daemon.state.seedClaim }}
             - {name: semilla, mountPath: /semilla, readOnly: true}
             {{- end }}
-        # 2. Litestream restaura cada base que el home conoce y que aún no está en disco.
+        # 2. Litestream restaura cada base que el home conoce y que aún no está en disco, y deja su
+        #    binario (estático) para estado-vigilar, que lo lleva como hijo.
         - name: estado-restaurar-db
           image: {{ required "image.litestream.repository es obligatorio con daemon.state.mode=s3" .Values.image.litestream.repository | quote }}
           command: ["/bin/sh", "-c"]
           args:
             - |
               set -eu
+              cp /usr/local/bin/litestream /opt/litestream/litestream
               while IFS= read -r rel; do
                 [ -n "$rel" ] || continue
                 mkdir -p "$(dirname "/home/orca/$rel")"
@@ -94,23 +96,9 @@ spec:
               drop: [ALL]
           volumeMounts:
             - {name: home, mountPath: /home/orca}
-        # 3. Sidecars (restartPolicy: Always): arrancan antes que Orca y paran después, así la última
-        #    escritura de Orca sale a S3 al terminar el pod.
-        - name: litestream
-          image: {{ .Values.image.litestream.repository | quote }}
-          restartPolicy: Always
-          args: ["replicate", "-config", "/etc/litestream/litestream.yml"]
-          env:
-            {{- include "orca-pods.estadoEnv" . | nindent 12 }}
-          resources:
-            {{- toYaml .Values.daemon.state.resources | nindent 12 }}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: [ALL]
-          volumeMounts:
-            - {name: home, mountPath: /home/orca}
-            - {name: estado, mountPath: /etc/litestream, readOnly: true}
+            - {name: litestream-bin, mountPath: /opt/litestream}
+        # 3. Sidecar (restartPolicy: Always): arranca antes que Orca y para después, así la última
+        #    escritura de Orca sale a S3 al terminar el pod. Lleva Litestream como hijo.
         - name: estado-vigilar
           image: {{ .Values.image.daemon.repository | quote }}
           imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
@@ -118,6 +106,8 @@ spec:
           command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "vigilar"]
           env:
             {{- include "orca-pods.estadoEnv" . | nindent 12 }}
+            - {name: ESTADO_LITESTREAM, value: /opt/litestream/litestream}
+            - {name: ESTADO_LITESTREAM_CONFIG, value: /opt/orca-pods/estado/litestream.yml}
           resources:
             {{- toYaml .Values.daemon.state.resources | nindent 12 }}
           securityContext:
@@ -127,6 +117,7 @@ spec:
           volumeMounts:
             - {name: home, mountPath: /home/orca}
             - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
+            - {name: litestream-bin, mountPath: /opt/litestream, readOnly: true}
         {{- end }}
         # kubectl para los scripts de la receta: se descarga en un emptyDir (la imagen del daemon
         # trae curl y bash; no hace falta una imagen extra).
@@ -238,6 +229,8 @@ spec:
         - name: estado
           configMap:
             name: {{ .Release.Name }}-estado
+        - name: litestream-bin
+          emptyDir: {}
         {{- if .Values.daemon.state.seedClaim }}
         - name: semilla
           persistentVolumeClaim:

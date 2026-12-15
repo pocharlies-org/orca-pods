@@ -85,7 +85,8 @@ data:
 ---
 {{/*
   Estado del daemon en S3 (daemon.state.mode=s3): el script del home y la config de Litestream.
-  Litestream vigila el home entero (dir + watch): una base nueva entra en réplica sola.
+  Litestream busca las bases del home al arrancar (dir, sin watch: su watch falla dentro del pod);
+  estado.py lo relanza cuando aparece o desaparece una base.
 */}}
 apiVersion: v1
 kind: ConfigMap
@@ -101,7 +102,6 @@ data:
       - dir: /home/orca
         pattern: "*.db"
         recursive: true
-        watch: true
         replica:
           type: s3
           bucket: {{ .Values.daemon.state.s3.bucket }}

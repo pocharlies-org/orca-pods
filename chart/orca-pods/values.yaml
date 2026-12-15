@@ -10,7 +10,7 @@ image:
   # Imagen de workspace: FROM la del daemon + Claude Code (image/Dockerfile de este repo). OBLIGATORIO.
   workspace:
     repository: ""
-  # Litestream (sidecar del modo s3 del daemon), con digest. Obligatorio solo con daemon.state.mode=s3.
+  # Litestream (réplica de las SQLite en el modo s3 del daemon), con digest. Obligatorio solo con daemon.state.mode=s3.
   litestream:
     repository: ""
   # kubectl para el daemon (lo necesitan los scripts de la receta). Se descarga en un initContainer
@@ -77,7 +77,7 @@ daemon:
         cpu: 10m
         memory: 64Mi
       limits:
-        memory: 256Mi
+        memory: 512Mi
 
 # LiteLLM (o cualquier puerta compatible con Anthropic) para Claude Code, daemon y workspaces.
 litellm:
