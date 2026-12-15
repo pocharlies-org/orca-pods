@@ -18,6 +18,9 @@ se renueva cada LEASE_TTL/3; si una renovación falla, el PUT se corta antes de 
 Un tar mayor que ESTADO_MAX_BYTES no se sube: el vigilante sale con error. Las dos cifras vienen de
 los values del chart (obligatorias en modo s3).
 
+  subir      INFRA-1794, copia de un workspace de Mac al suspenderlo (ESTADO_MODO_WORKSPACE=1): con el
+             pod del workspace ya parado, sube el home entero una vez (bases SQLite y `*.lock` de los
+             repos incluidos, solo fuera sockets) y suelta el lease. El volumen se borra solo si sale.
 Solo biblioteca estándar y curl (firma SigV4 de curl; la credencial va por stdin, nunca en argv).
 """
 
@@ -43,6 +46,10 @@ SEMILLA = os.environ.get("ESTADO_SEMILLA", "")
 # Patrones fnmatch sobre el NOMBRE (no la ruta): lo que no va en el tar.
 EXCLUIR_BASE = ["*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*-litestream", "*.sock",
                 "*.pid", "*.lock", "*.tmp", "lost+found", ".orca-pods-estado"]
+if os.environ.get("ESTADO_MODO_WORKSPACE") == "1":
+    # Workspace parado: sus bases están cerradas y van en el tar; `*.lock` y `*.tmp` son de los repos
+    # (yarn.lock, Cargo.lock…), no de este proceso.
+    EXCLUIR_BASE = ["*.sock", "lost+found", ".orca-pods-estado"]
 EXCLUIR = EXCLUIR_BASE + [p for p in os.environ.get("ESTADO_EXCLUIR", "").split(",") if p]
 ESPERA_RAFAGA = 2.0  # segundos sin eventos antes de subir: agrupa una ráfaga de escrituras
 ESPERA_MAXIMA = 10.0  # con cambios seguidos, sube igual pasado este tiempo (si no, nunca subiría)
@@ -156,7 +163,9 @@ def _curl(args, renovar=None):
 
 def _lease(args):
     """(código HTTP, ETag, cuerpo) de una petición sobre ficheros.lock."""
-    r = _curl(["-i", "-H", "Expect:", "--retry", "0", "--max-time", str(LEASE_PETICION)] + args
+    # Sin `-H "Expect:"`: el curl 7.88 de la imagen firma esa cabecera vacía y OVH responde 403
+    # SignatureDoesNotMatch (medido 15-12, INFRA-1794): el lease nunca se tomaba y el tar no subía.
+    r = _curl(["-i", "--retry", "0", "--max-time", str(LEASE_PETICION)] + args
               + [_url("ficheros.lock")])
     if r.returncode != 0:
         raise RuntimeError("lease del tar: " + r.stderr.decode(errors="replace").strip())
@@ -258,9 +267,15 @@ def subir_ahora():
                      "no se sube".format(tamano, MAX_BYTES))
         tomar_lease()
         subir(tar)
-    print("estado: home subido a S3 ({} bytes; {} bases bajo Litestream)".format(tamano, len(dbs)),
+    print("estado: home subido a S3 ({} bytes; {} bases {})".format(
+        tamano, len(dbs), "dentro del tar" if "*.db" not in EXCLUIR_BASE else "bajo Litestream"),
           flush=True)
     return set(dbs)
+
+
+def subir_una_vez():
+    subir_ahora()
+    tomar_lease(0)
 
 
 IN_ATTRIB, IN_CLOSE_WRITE = 0x4, 0x8
@@ -392,4 +407,4 @@ def vigilar():
 
 
 if __name__ == "__main__":
-    {"restaurar": restaurar, "vigilar": vigilar}[sys.argv[1]]()
+    {"restaurar": restaurar, "vigilar": vigilar, "subir": subir_una_vez}[sys.argv[1]]()
