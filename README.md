@@ -54,8 +54,9 @@ puede renderizar los `ExternalSecret` y generadores que le pase values (`externa
 de workspace (un token que se renueva vale sin reiniciar), nunca en el state file. `git.write`
 (`secretName`, `secretKey`, `repo`) añade un token con escritura solo para el repo del workspace.
 
-Por proyecto: el state file de la receta puede traer `gitSecret`, `gitWriteSecret`, `gitWriteRepo` y
-`litellmSecret`, que mandan sobre los de la instancia. Las claves ssh del daemon llegan con
+Por proyecto: el state file de la receta puede traer `gitSecret`, `gitWriteSecret`, `gitWriteRepo`,
+`litellmSecret` y `turnoSecret` (token de `/orca/turno` de la fachada, con `turno.fachadaUrl`), que mandan
+sobre los de la instancia. Las claves ssh del daemon llegan con
 `daemon.sshSecret` (copiadas con 0600 a su `~/.ssh`, fuera del estado).
 
 ## Prueba en esta casa
