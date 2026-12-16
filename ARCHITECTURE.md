@@ -109,7 +109,7 @@ un pod por workspace»).
   `chart/orca-pods/values-test.yaml`. Los proyectos que declaren la receta (piloto en
   `examples/`). Ningún otro consumidor hoy.
 - **No es**: un operador/controlador propio (la receta es la extensión oficial de Orca), ni una
-  copia de la fachada ni de los contratos de Paseo, ni el harness (otro repo: Charlies harness).
+  copia de la fachada ni de los contratos de orca-atlantic, ni el harness (otro repo: Charlies harness).
   `orca-atlantic` y `paseo-home` no dependen de este repo ni este de ellos.
 
 ## Secretos
