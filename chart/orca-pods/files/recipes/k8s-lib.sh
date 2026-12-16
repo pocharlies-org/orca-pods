@@ -286,7 +286,7 @@ pod_manifest() {
   local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5" restaurar="${6:-0}"
   local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol=""
 
-  # Secrets de git y de LiteLLM: los del proyecto (state file) o los de la instancia (env.sh), para el
+  # Secrets de git, LiteLLM y /orca/turno: los del proyecto (state file) o los de la instancia (env.sh), para el
   # mínimo privilegio por proyecto. Los locales sombrean las de env.sh solo dentro de esta función.
   local g gw gwr ll tu
   g="$(proyecto gitSecret ORCA_PODS_GIT_SECRET)"

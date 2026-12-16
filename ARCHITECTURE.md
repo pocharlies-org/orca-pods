@@ -57,7 +57,7 @@ un pod por workspace»).
   `daemon.pathPrefix` (rutas delante del PATH del contenedor orca: los lanzadores de las mesas);
   `daemon.podAnnotations`, `shareProcessNamespace`, `extraVolumes`,
   `extraVolumeMounts`, `extraInitContainers`, `extraContainers`. En la receta, el state file de un
-  proyecto puede traer `gitSecret`, `gitWriteSecret`, `gitWriteRepo` y `litellmSecret`: mandan sobre
+  proyecto puede traer `gitSecret`, `gitWriteSecret`, `gitWriteRepo`, `litellmSecret` y `turnoSecret`: mandan sobre
   los de la instancia (`proyecto()` en `k8s-lib.sh`), para dar a cada proyecto solo sus credenciales. La receta usa siempre la ServiceAccount del
   daemon (`/opt/orca-pods/kubeconfig`, del ConfigMap env), aunque el home traiga otro `~/.kube/config`.
   Un proyecto no puede pedir los Secrets del daemon: el chart escribe en `env.sh`
