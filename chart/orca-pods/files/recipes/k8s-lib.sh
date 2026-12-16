@@ -8,6 +8,8 @@ ORCA_PODS_ENV="${ORCA_PODS_ENV:-/opt/orca-pods/env.sh}"
 [ -f "$ORCA_PODS_ENV" ] || { echo "orca-pods: falta $ORCA_PODS_ENV (¿el daemon corre con el chart de orca-pods?)" >&2; exit 1; }
 # shellcheck disable=SC1090
 . "$ORCA_PODS_ENV"
+# kubectl con la ServiceAccount del daemon, nunca con el ~/.kube/config del home (ConfigMap env del chart).
+if [ -r /opt/orca-pods/kubeconfig ]; then export KUBECONFIG=/opt/orca-pods/kubeconfig; fi
 NS="${ORCA_PODS_NAMESPACE:?ORCA_PODS_NAMESPACE (lo aporta el ConfigMap env del chart)}"
 STATE_FILE="${ORCA_PODS_STATE_FILE:-scripts/orca-vm/k8s-state.json}"
 

@@ -62,6 +62,8 @@ daemon:
   # Home del daemon dentro del pod. Por defecto el home de la imagen (/home/orca). Migrar un home
   # existente sin reescribir rutas absolutas (transcripts, worktrees) = el home de donde viene.
   homePath: /home/orca
+  # Rutas delante del PATH del contenedor orca (p. ej. lanzadores de las mesas); vacío = el de siempre.
+  pathPrefix: ""
   # Claves ssh desde un Secret (cada clave del Secret = un fichero): se instalan con 0600 en un
   # emptyDir montado en mountPath. OpenSSH lee el ~/.ssh del home de passwd (/home/orca en la imagen),
   # no el de $HOME: por eso no sigue a homePath. Nunca entran en el tar (.ssh en state.exclude).

@@ -26,6 +26,7 @@ cat > "$T/ext.yaml" <<'V'
 git: {secretName: git}
 daemon:
   homePath: /home/otro
+  pathPrefix: /opt/lanzadores
   sshSecret: {name: claves-ssh}
   harnessSetup: true
   envSh: {ORCA_ACTIVADOR_URL: "http://activador:8080"}
@@ -67,6 +68,11 @@ check "podAnnotations" "$(n 'ejemplo.com/clave: v1' "$T/ext.out")" 1
 check "shareProcessNamespace" "$(n 'shareProcessNamespace: true' "$T/ext.out")" 1
 check "extraVolumes/extraVolumeMounts" "$(n 'name: extra-v$|mountPath: /extra$' "$T/ext.out")" 3
 check "extraInitContainers/extraContainers" "$(n 'name: extra-(init|sidecar)$' "$T/ext.out")" 2
+check "por defecto: PATH de siempre" "$(n 'value: /opt/orca-pods/bin:/usr/local/bin:/usr/bin:/bin$' "$T/def.out")" 1
+check "pathPrefix delante del PATH" "$(n 'value: /opt/lanzadores:/opt/orca-pods/bin:' "$T/ext.out")" 1
+check "kubeconfig de la ServiceAccount montado para la receta" "$(n 'mountPath: /opt/orca-pods/kubeconfig$' "$T/def.out")" 1
+check "kubeconfig con el token de la ServiceAccount" "$(n 'tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token$' "$T/ext-cm.out")" 1
+check "k8s-lib.sh exporta ese kubeconfig" "$(grep -c 'export KUBECONFIG=/opt/orca-pods/kubeconfig' "$(dirname "$CHART")/orca-pods/files/recipes/k8s-lib.sh")" 1
 check "por defecto: replicas 1" "$(n '^  replicas: 1$' "$T/def.out")" 1
 check "replicas 0: instancia parada" "$(helm template t "$CHART" -f "$T/base.yaml" --set daemon.replicas=0 -s templates/daemon.yaml 2>/dev/null | grep -c '^  replicas: 0$')" 1
 helm template t "$CHART" -f "$T/base.yaml" --set daemon.replicas=2 -s templates/daemon.yaml >/dev/null 2>&1; check "replicas 2: rechazado" "$?" 1

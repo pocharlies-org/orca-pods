@@ -54,10 +54,12 @@ un pod por workspace»).
   `in-pod-setup.sh` en los workspaces); `daemon.envSh` (líneas extra de `env.sh` para los hooks que
   corren en el daemon); `daemon.replicas` (0 = instancia declarada y parada, p. ej. hasta subir su
   estado a S3 en un corte; más de 1 falla al renderizar: el estado SQLite es de un solo proceso);
+  `daemon.pathPrefix` (rutas delante del PATH del contenedor orca: los lanzadores de las mesas);
   `daemon.podAnnotations`, `shareProcessNamespace`, `extraVolumes`,
   `extraVolumeMounts`, `extraInitContainers`, `extraContainers`. En la receta, el state file de un
   proyecto puede traer `gitSecret`, `gitWriteSecret`, `gitWriteRepo` y `litellmSecret`: mandan sobre
-  los de la instancia (`proyecto()` en `k8s-lib.sh`), para dar a cada proyecto solo sus credenciales.
+  los de la instancia (`proyecto()` en `k8s-lib.sh`), para dar a cada proyecto solo sus credenciales. La receta usa siempre la ServiceAccount del
+  daemon (`/opt/orca-pods/kubeconfig`, del ConfigMap env), aunque el home traiga otro `~/.kube/config`.
 - `image/Dockerfile` — imagen de workspace: FROM la imagen del daemon (ARG por digest) + Claude Code
   con versión fijada (ARG), `DISABLE_AUTOUPDATER=1` y `FORCE_AUTOUPDATE_PLUGINS=1`. Sin harness.
 - `examples/piloto/orca.yaml` — receta de ejemplo para un proyecto (los scripts se referencian por
