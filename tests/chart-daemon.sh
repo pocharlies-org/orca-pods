@@ -45,18 +45,22 @@ n() { grep -cE "$1" "$2"; }
 
 # Por defecto: nada nuevo.
 check "por defecto: sin ESTADO_HOME (manda el home de la imagen)" "$(n 'name: ESTADO_HOME' "$T/def.out")" 0
-check "por defecto: home en /home/orca (montajes del daemon)" "$(n 'mountPath: /home/orca$|mountPath: /home/orca}' "$T/def.out")" 4
+check "por defecto: home en /home/orca (montajes del daemon)" "$(n 'mountPath: "/home/orca"' "$T/def.out")" 4
+check "por defecto: sin HOME en orca (el de la imagen)" "$(n 'name: HOME$' "$T/def.out")" 0
+check "por defecto: .ssh fuera del tar" "$(helm template t "$CHART" -f "$T/base.yaml" -s templates/daemon.yaml 2>/dev/null | grep -c 'value: "logs,k8s,src,proyectos,workspaces,.cache,.ssh"')" 3
 check "por defecto: sin ssh-claves ni harness-alta" "$(n 'name: (ssh-claves|harness-alta)$' "$T/def.out")" 0
 check "por defecto: sin shareProcessNamespace" "$(n 'shareProcessNamespace' "$T/def.out")" 0
 
 # Con las extensiones.
-check "homePath: ESTADO_HOME en los tres contenedores del estado" "$(n 'value: "/home/otro"' "$T/ext.out")" 4
-check "homePath: home montado en /home/otro (3 de estado + orca + alta)" "$(n 'mountPath: /home/otro$|mountPath: /home/otro}' "$T/ext.out")" 5
+check "homePath: ESTADO_HOME en los tres contenedores del estado" "$(grep -A1 'name: ESTADO_HOME$' "$T/ext.out" | grep -c 'value: "/home/otro"')" 3
+check "homePath: HOME del contenedor orca" "$(awk '/- name: orca$/{o=1} o&&/name: HOME$/{getline; print; exit}' "$T/ext.out" | grep -c '"/home/otro"')" 1
+check "homePath: home montado en /home/otro (3 de estado + orca + alta)" "$(n 'mountPath: "/home/otro"' "$T/ext.out")" 5
 check "homePath: dir de Litestream" "$(n '^ +- dir: /home/otro$' "$T/ext-cm.out")" 1
 check "homePath: restauración de bases en el home nuevo" "$(n '/home/otro/.orca-pods-estado/dbs.txt' "$T/ext.out")" 1
 check "sshSecret: init ssh-claves y su Secret" "$(n 'name: ssh-claves$|secretName: claves-ssh$' "$T/ext.out")" 2
-check "sshSecret: ~/.ssh de passwd montado en solo lectura en orca" "$(awk '/- name: orca$/{o=1} o&&/name: ssh$/{getline; if ($0 ~ /mountPath: \/home\/orca\/.ssh/) print "si"; exit}' "$T/ext.out")" si
-check "harnessSetup: init harness-alta con el repo del harness" "$(n 'name: harness-alta$|https://example.com/harness.git' "$T/ext.out")" 2
+check "sshSecret: ~/.ssh de passwd montado en orca, escribible (known_hosts)" "$(awk '/- name: orca$/{o=1} o&&/name: ssh$/{getline; m=$0; getline; if (m ~ /mountPath: \/home\/orca\/.ssh/ && $0 !~ /readOnly/) print "si"; exit}' "$T/ext.out")" si
+check "harnessSetup: init harness-alta con el script compartido y el repo del harness" "$(n 'name: harness-alta$|recipes/harness-alta.sh|https://example.com/harness.git' "$T/ext.out")" 3
+check "harnessSetup: credencial por el helper compartido" "$(n 'value: /opt/orca-pods/recipes/git-credencial.sh' "$T/ext.out")" 1
 check "harnessSetup: token de git montado en el alta" "$(n 'secretName: git$' "$T/ext.out")" 1
 check "envSh: línea en env.sh" "$(n 'ORCA_ACTIVADOR_URL="http://activador:8080"' "$T/ext-cm.out")" 1
 check "podAnnotations" "$(n 'ejemplo.com/clave: v1' "$T/ext.out")" 1

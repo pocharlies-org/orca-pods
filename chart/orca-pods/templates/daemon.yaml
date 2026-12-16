@@ -76,7 +76,7 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - {name: home, mountPath: {{ $home }}}
+            - {name: home, mountPath: {{ $home | quote }}}
             - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
             {{- if .Values.daemon.state.seedClaim }}
             - {name: semilla, mountPath: /semilla, readOnly: true}
@@ -104,7 +104,7 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - {name: home, mountPath: {{ $home }}}
+            - {name: home, mountPath: {{ $home | quote }}}
             - {name: litestream-bin, mountPath: /opt/litestream}
         # 3. Sidecar (restartPolicy: Always): arranca antes que Orca y para después, así la última
         #    escritura de Orca sale a S3 al terminar el pod. Lleva Litestream como hijo.
@@ -124,7 +124,7 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - {name: home, mountPath: {{ $home }}}
+            - {name: home, mountPath: {{ $home | quote }}}
             - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
             - {name: litestream-bin, mountPath: /opt/litestream, readOnly: true}
         {{- end }}
@@ -181,28 +181,25 @@ spec:
         - name: harness-alta
           image: {{ .Values.image.daemon.repository | quote }}
           imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
-          command: ["/bin/bash", "-c"]
-          args:
-            - |
-              set -euo pipefail
-              export GIT_TERMINAL_PROMPT=0
-              src="$(mktemp -d)"
-              {{- if .Values.git.secretName }}
-              git -c credential.helper='!f() { echo username=x-access-token; printf "password=%s\n" "$(cat /var/run/orca-pods/git/{{ .Values.git.secretKey }})"; }; f' \
-                clone --quiet --depth 1 --branch {{ .Values.harness.setup.ref | quote }} {{ .Values.harness.setup.repoUrl | quote }} "$src"
-              {{- else }}
-              git clone --quiet --depth 1 --branch {{ .Values.harness.setup.ref | quote }} {{ .Values.harness.setup.repoUrl | quote }} "$src"
-              {{- end }}
-              CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1 sh "$src/{{ .Values.harness.setup.script }}"
-              rm -rf "$src"
+          command: ["/bin/bash", "/opt/orca-pods/recipes/harness-alta.sh"]
           env:
             - {name: HOME, value: {{ $home | quote }}}
+            - {name: HARNESS_SETUP_REPO, value: {{ .Values.harness.setup.repoUrl | quote }}}
+            - {name: HARNESS_SETUP_REF, value: {{ .Values.harness.setup.ref | quote }}}
+            - {name: HARNESS_SETUP_SCRIPT, value: {{ .Values.harness.setup.script | quote }}}
+            {{- if .Values.git.secretName }}
+            - {name: GIT_TOKEN_FILE, value: "/var/run/orca-pods/git/{{ .Values.git.secretKey }}"}
+            - {name: GIT_CONFIG_COUNT, value: "1"}
+            - {name: GIT_CONFIG_KEY_0, value: credential.helper}
+            - {name: GIT_CONFIG_VALUE_0, value: /opt/orca-pods/recipes/git-credencial.sh}
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - {name: home, mountPath: {{ $home }}}
+            - {name: home, mountPath: {{ $home | quote }}}
+            - {name: recipes, mountPath: /opt/orca-pods/recipes, readOnly: true}
             - {name: managed-settings, mountPath: /etc/claude-code, readOnly: true}
             {{- if .Values.git.secretName }}
             - {name: git-token, mountPath: /var/run/orca-pods/git, readOnly: true}
@@ -237,6 +234,11 @@ spec:
               value: /opt/orca-pods/bin:/usr/local/bin:/usr/bin:/bin
             - name: LANG
               value: C.UTF-8
+            {{- if ne $home "/home/orca" }}
+            # Orca y las mesas leen y escriben su estado bajo HOME: el mismo home que se restaura y se copia.
+            - name: HOME
+              value: {{ $home | quote }}
+            {{- end }}
             {{- include "orca-pods.litellmEnv" . | nindent 12 }}
             {{- with .Values.daemon.extraEnv }}
             {{- toYaml . | nindent 12 }}
@@ -263,7 +265,7 @@ spec:
               drop: [ALL]
           volumeMounts:
             - name: home
-              mountPath: {{ $home }}
+              mountPath: {{ $home | quote }}
             - name: recipes
               mountPath: /opt/orca-pods/recipes
               readOnly: true
@@ -277,9 +279,9 @@ spec:
               mountPath: /etc/claude-code
               readOnly: true
             {{- if $ssh.name }}
+            # Escribible: ssh añade a known_hosts.
             - name: ssh
               mountPath: {{ $ssh.mountPath }}
-              readOnly: true
             {{- end }}
             {{- with .Values.daemon.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}

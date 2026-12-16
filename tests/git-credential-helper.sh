@@ -19,11 +19,11 @@ ORCA_PODS_GIT_WRITE_REPO=pocharlies-org/orca-pods
 EOF
 
 manifest="$(ORCA_PODS_ENV="$tmp/env.sh" bash -c ". '$here/chart/orca-pods/files/recipes/k8s-lib.sh'; pod_manifest n u r 6767 ws://p" 2>&1)"
-# Env del contenedor orca, con el `$$` del kubelet ya resuelto a `$`.
+# Env del contenedor orca; la ruta del helper en el pod (ConfigMap de la receta) apunta al fichero del repo.
 # Sin dependencias en el runner: cada env es `- name:` y en la línea siguiente un `value:` de una línea.
-mapfile -t envs < <(printf '%s\n' "$manifest" | awk '
+mapfile -t envs < <(printf '%s\n' "$manifest" | awk -v here="$here" '
   /- name: GIT_/ { n = $3; next }
-  n != "" && /value:/ { v = $0; sub(/^ *value: */, "", v); gsub(/^["\x27]|["\x27]$/, "", v); gsub(/\$\$/, "$", v); print n "=" v; n = "" }
+  n != "" && /value:/ { v = $0; sub(/^ *value: */, "", v); gsub(/^["\x27]|["\x27]$/, "", v); gsub(/\$\$/, "$", v); sub(/^\/opt\/orca-pods\/recipes\//, here "/chart/orca-pods/files/recipes/", v); print n "=" v; n = "" }
   { n = "" }')
 
 echo lectura >"$tmp/read"
