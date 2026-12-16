@@ -60,6 +60,9 @@ un pod por workspace»).
   proyecto puede traer `gitSecret`, `gitWriteSecret`, `gitWriteRepo` y `litellmSecret`: mandan sobre
   los de la instancia (`proyecto()` en `k8s-lib.sh`), para dar a cada proyecto solo sus credenciales. La receta usa siempre la ServiceAccount del
   daemon (`/opt/orca-pods/kubeconfig`, del ConfigMap env), aunque el home traiga otro `~/.kube/config`.
+  Un proyecto no puede pedir los Secrets del daemon: el chart escribe en `env.sh`
+  `ORCA_PODS_RESERVED_SECRETS` (los de `daemon.extraVolumes`, `sshSecret`, el del estado y los de
+  `externalSecrets`, menos los que la instancia ya da a todo workspace) y `pod_manifest` los rechaza.
 - `image/Dockerfile` — imagen de workspace: FROM la imagen del daemon (ARG por digest) + Claude Code
   con versión fijada (ARG), `DISABLE_AUTOUPDATER=1` y `FORCE_AUTOUPDATE_PLUGINS=1`. Sin harness.
 - `examples/piloto/orca.yaml` — receta de ejemplo para un proyecto (los scripts se referencian por

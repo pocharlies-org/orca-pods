@@ -128,6 +128,8 @@ check "Secret con mayúsculas o comillas: rechazado" "$(rechaza '{"gitSecret":"G
 check "gitWriteRepo sin <owner>/<repo>: rechazado" "$(rechaza '{"gitWriteRepo":"org/p\nmal: 1"}')" rechaza
 check "repoUrl con comillas: rechazado" "$(rechaza '{}' 'https://g/r"x')" rechaza
 check "repoUrl con salto de línea: rechazado" "$(rechaza '{}' "$(printf 'https://g/r\nx: 1')")" rechaza
+echo 'ORCA_PODS_RESERVED_SECRETS="orca-home claves-ssh"' >> "$T/env.sh"
+check "Secret reservado del daemon: rechazado" "$(rechaza '{"litellmSecret":"orca-home"}')" rechaza
 check "valores válidos: aceptados" "$(rechaza '{"gitSecret":"git-p.v1","gitWriteRepo":"org/p.x_y"}')" acepta
 check "sin el kubeconfig de la SA: la receta no arranca" "$( ( ORCA_PODS_KUBECONFIG="$T/no-existe"; . "$R/k8s-lib.sh"; echo arranca ) 2>/dev/null || echo para)" para
 echo "failures: $bad"
