@@ -9,7 +9,10 @@ ORCA_PODS_ENV="${ORCA_PODS_ENV:-/opt/orca-pods/env.sh}"
 # shellcheck disable=SC1090
 . "$ORCA_PODS_ENV"
 # kubectl con la ServiceAccount del daemon, nunca con el ~/.kube/config del home (ConfigMap env del chart).
-if [ -r /opt/orca-pods/kubeconfig ]; then export KUBECONFIG=/opt/orca-pods/kubeconfig; fi
+# Sin él, falla: el KUBECONFIG del entorno puede ser el system:masters del home.
+ORCA_PODS_KUBECONFIG="${ORCA_PODS_KUBECONFIG:-/opt/orca-pods/kubeconfig}"
+[ -r "$ORCA_PODS_KUBECONFIG" ] || { echo "orca-pods: falta $ORCA_PODS_KUBECONFIG (kubeconfig de la ServiceAccount del daemon)" >&2; exit 1; }
+export KUBECONFIG="$ORCA_PODS_KUBECONFIG"
 NS="${ORCA_PODS_NAMESPACE:?ORCA_PODS_NAMESPACE (lo aporta el ConfigMap env del chart)}"
 STATE_FILE="${ORCA_PODS_STATE_FILE:-scripts/orca-vm/k8s-state.json}"
 
@@ -290,6 +293,15 @@ pod_manifest() {
   gw="$(proyecto gitWriteSecret ORCA_PODS_GIT_WRITE_SECRET)"
   gwr="$(proyecto gitWriteRepo ORCA_PODS_GIT_WRITE_REPO)"
   ll="$(proyecto litellmSecret ORCA_PODS_LITELLM_SECRET)"
+  # El state file lo escribe quien declara el proyecto: estos valores van tal cual al YAML del pod.
+  local v
+  for v in "$g" "$gw" "$ll"; do
+    [ -z "$v" ] || [[ "$v" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || die "nombre de Secret no válido (DNS-1123): $v"
+  done
+  [ -z "$gwr" ] || [[ "$gwr" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "gitWriteRepo no es <owner>/<repo>: $gwr"
+  for v in "$repo_url" "$repo_ref"; do
+    [[ "$v" != *[\"\\\$\`$'\n'$'\r']* ]] || die "repoUrl/repoRef con comillas, barras, \$, \` o saltos de línea"
+  done
   local ORCA_PODS_GIT_SECRET="$g" ORCA_PODS_GIT_WRITE_SECRET="$gw" ORCA_PODS_GIT_WRITE_REPO="$gwr" ORCA_PODS_LITELLM_SECRET="$ll"
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""

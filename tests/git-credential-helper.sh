@@ -18,7 +18,8 @@ ORCA_PODS_GIT_WRITE_SECRET=escribir
 ORCA_PODS_GIT_WRITE_REPO=pocharlies-org/orca-pods
 EOF
 
-manifest="$(ORCA_PODS_ENV="$tmp/env.sh" bash -c ". '$here/chart/orca-pods/files/recipes/k8s-lib.sh'; pod_manifest n u r 6767 ws://p" 2>&1)"
+touch "$tmp/kubeconfig"
+manifest="$(ORCA_PODS_KUBECONFIG="$tmp/kubeconfig" ORCA_PODS_ENV="$tmp/env.sh" bash -c ". '$here/chart/orca-pods/files/recipes/k8s-lib.sh'; pod_manifest n u r 6767 ws://p" 2>&1)"
 # Env del contenedor orca; la ruta del helper en el pod (ConfigMap de la receta) apunta al fichero del repo.
 # Sin dependencias en el runner: cada env es `- name:` y en la línea siguiente un `value:` de una línea.
 mapfile -t envs < <(printf '%s\n' "$manifest" | awk -v here="$here" '
