@@ -20,7 +20,8 @@ metadata:
     app.kubernetes.io/component: daemon
 spec:
   serviceName: {{ .Release.Name }}-daemon
-  replicas: 1
+  {{- if gt (int .Values.daemon.replicas) 1 }}{{ fail "daemon.replicas max 1: el estado SQLite del daemon es de un solo proceso" }}{{- end }}
+  replicas: {{ int .Values.daemon.replicas }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ .Chart.Name }}
@@ -231,7 +232,7 @@ spec:
             - --refuse-public
           env:
             - name: PATH
-              value: /opt/orca-pods/bin:/usr/local/bin:/usr/bin:/bin
+              value: {{ with .Values.daemon.pathPrefix }}{{ . }}:{{ end }}/opt/orca-pods/bin:/usr/local/bin:/usr/bin:/bin
             - name: LANG
               value: C.UTF-8
             {{- if ne $home "/home/orca" }}
@@ -272,6 +273,10 @@ spec:
             - name: pod-env
               mountPath: /opt/orca-pods/env.sh
               subPath: env.sh
+              readOnly: true
+            - name: pod-env
+              mountPath: /opt/orca-pods/kubeconfig
+              subPath: kubeconfig
               readOnly: true
             - name: kubectl-bin
               mountPath: /opt/orca-pods/bin

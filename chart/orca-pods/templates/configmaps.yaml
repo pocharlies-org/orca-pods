@@ -23,6 +23,24 @@ metadata:
   labels:
     {{- include "orca-pods.labels" . | nindent 4 }}
 data:
+  # La identidad de la receta es la ServiceAccount del daemon, aunque el home traiga otro
+  # ~/.kube/config o el pod fije KUBECONFIG (k8s-lib.sh exporta este fichero).
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: in-cluster
+        cluster:
+          server: https://kubernetes.default.svc
+          certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    users:
+      - name: daemon
+        user:
+          tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    contexts:
+      - name: daemon
+        context: {cluster: in-cluster, user: daemon, namespace: {{ .Release.Namespace }}}
+    current-context: daemon
   env.sh: |
     ORCA_PODS_NAMESPACE={{ .Release.Namespace }}
     ORCA_PODS_WORKSPACE_IMAGE={{ required "image.workspace.repository es obligatorio" .Values.image.workspace.repository | quote }}
