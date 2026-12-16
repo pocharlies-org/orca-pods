@@ -43,7 +43,8 @@ ORCA_PODS_WS_S3_MAX_BYTES=100
 ORCA_PODS_WS_S3_PUT_TIMEOUT=1
 ORCA_PODS_ESTADO_CM=estado
 E
-export PATH="$T/bin:$PATH" ORCA_PODS_ENV="$T/env.sh" ORCA_PODS_STATE_FILE="$T/state.json" FAKE_LOG="$T/log"
+touch "$T/kubeconfig"
+export PATH="$T/bin:$PATH" ORCA_PODS_KUBECONFIG="$T/kubeconfig" ORCA_PODS_ENV="$T/env.sh" ORCA_PODS_STATE_FILE="$T/state.json" FAKE_LOG="$T/log"
 bad=0
 check() { if [ "$2" = "$3" ]; then echo "PASS  $1"; else echo "FAIL  $1: esperaba «$3», salió «$2»"; bad=$((bad+1)); fi; }
 render() { ( . "$R/k8s-lib.sh"; exec 1>&3; pvc_manifest n1; echo ---; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null; }
@@ -121,5 +122,13 @@ echo '{"repoUrl":"x"}' > "$T/state.json"
 check "sin override: los Secrets de la instancia" "$(secretos)" "git-instancia gitw-instancia litellm-instancia org/instancia "
 echo '{"repoUrl":"x","gitSecret":"git-p","gitWriteSecret":"gitw-p","gitWriteRepo":"org/p","litellmSecret":"litellm-p"}' > "$T/state.json"
 check "override del proyecto: sus Secrets, ninguno de la instancia" "$(secretos)" "git-p gitw-p litellm-p org/p "
+# Lo del state file va tal cual al YAML del pod: nombres DNS-1123, <owner>/<repo>, sin comillas ni saltos.
+rechaza() { echo "$1" > "$T/state.json"; ( . "$R/k8s-lib.sh"; pod_manifest n1 "${2:-https://g/r}" main 6767 ws://x >/dev/null ) 2>/dev/null && echo acepta || echo rechaza; }
+check "Secret con mayúsculas o comillas: rechazado" "$(rechaza '{"gitSecret":"Git\"x"}')" rechaza
+check "gitWriteRepo sin <owner>/<repo>: rechazado" "$(rechaza '{"gitWriteRepo":"org/p\nmal: 1"}')" rechaza
+check "repoUrl con comillas: rechazado" "$(rechaza '{}' 'https://g/r"x')" rechaza
+check "repoUrl con salto de línea: rechazado" "$(rechaza '{}' "$(printf 'https://g/r\nx: 1')")" rechaza
+check "valores válidos: aceptados" "$(rechaza '{"gitSecret":"git-p.v1","gitWriteRepo":"org/p.x_y"}')" acepta
+check "sin el kubeconfig de la SA: la receta no arranca" "$( ( ORCA_PODS_KUBECONFIG="$T/no-existe"; . "$R/k8s-lib.sh"; echo arranca ) 2>/dev/null || echo para)" para
 echo "failures: $bad"
 exit $((bad > 0))

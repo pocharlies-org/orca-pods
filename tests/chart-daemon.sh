@@ -72,7 +72,7 @@ check "por defecto: PATH de siempre" "$(n 'value: /opt/orca-pods/bin:/usr/local/
 check "pathPrefix delante del PATH" "$(n 'value: /opt/lanzadores:/opt/orca-pods/bin:' "$T/ext.out")" 1
 check "kubeconfig de la ServiceAccount montado para la receta" "$(n 'mountPath: /opt/orca-pods/kubeconfig$' "$T/def.out")" 1
 check "kubeconfig con el token de la ServiceAccount" "$(n 'tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token$' "$T/ext-cm.out")" 1
-check "k8s-lib.sh exporta ese kubeconfig" "$(grep -c 'export KUBECONFIG=/opt/orca-pods/kubeconfig' "$(dirname "$CHART")/orca-pods/files/recipes/k8s-lib.sh")" 1
+check "k8s-lib.sh exporta ese kubeconfig" "$(grep -c 'ORCA_PODS_KUBECONFIG="${ORCA_PODS_KUBECONFIG:-/opt/orca-pods/kubeconfig}"' "$(dirname "$CHART")/orca-pods/files/recipes/k8s-lib.sh")" 1
 check "por defecto: replicas 1" "$(n '^  replicas: 1$' "$T/def.out")" 1
 check "replicas 0: instancia parada" "$(helm template t "$CHART" -f "$T/base.yaml" --set daemon.replicas=0 -s templates/daemon.yaml 2>/dev/null | grep -c '^  replicas: 0$')" 1
 helm template t "$CHART" -f "$T/base.yaml" --set daemon.replicas=2 -s templates/daemon.yaml >/dev/null 2>&1; check "replicas 2: rechazado" "$?" 1
