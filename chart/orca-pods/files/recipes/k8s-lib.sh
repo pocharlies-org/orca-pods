@@ -288,14 +288,15 @@ pod_manifest() {
 
   # Secrets de git y de LiteLLM: los del proyecto (state file) o los de la instancia (env.sh), para el
   # mínimo privilegio por proyecto. Los locales sombrean las de env.sh solo dentro de esta función.
-  local g gw gwr ll
+  local g gw gwr ll tu
   g="$(proyecto gitSecret ORCA_PODS_GIT_SECRET)"
   gw="$(proyecto gitWriteSecret ORCA_PODS_GIT_WRITE_SECRET)"
   gwr="$(proyecto gitWriteRepo ORCA_PODS_GIT_WRITE_REPO)"
   ll="$(proyecto litellmSecret ORCA_PODS_LITELLM_SECRET)"
+  tu="$(proyecto turnoSecret ORCA_PODS_TURNO_SECRET)"
   # El state file lo escribe quien declara el proyecto: estos valores van tal cual al YAML del pod.
   local v
-  for v in "$g" "$gw" "$ll"; do
+  for v in "$g" "$gw" "$ll" "$tu"; do
     [ -z "$v" ] || [[ "$v" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || die "nombre de Secret no válido (DNS-1123): $v"
     # Los del daemon (lista del chart en env.sh) no llegan a un workspace.
     [ -z "$v" ] || [[ " ${ORCA_PODS_RESERVED_SECRETS:-} " != *" $v "* ]] || die "Secret reservado del daemon: $v"
@@ -304,7 +305,7 @@ pod_manifest() {
   for v in "$repo_url" "$repo_ref"; do
     [[ "$v" != *[\"\\\$\`$'\n'$'\r']* ]] || die "repoUrl/repoRef con comillas, barras, \$, \` o saltos de línea"
   done
-  local ORCA_PODS_GIT_SECRET="$g" ORCA_PODS_GIT_WRITE_SECRET="$gw" ORCA_PODS_GIT_WRITE_REPO="$gwr" ORCA_PODS_LITELLM_SECRET="$ll"
+  local ORCA_PODS_GIT_SECRET="$g" ORCA_PODS_GIT_WRITE_SECRET="$gw" ORCA_PODS_GIT_WRITE_REPO="$gwr" ORCA_PODS_LITELLM_SECRET="$ll" ORCA_PODS_TURNO_SECRET="$tu"
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""
   [ -n "$(mac_node)" ] && mac_label='    orca-pods/mac-workspace: "true"'
@@ -353,6 +354,23 @@ pod_manifest() {
         secretName: ${ORCA_PODS_GIT_WRITE_SECRET}
         optional: true"
     fi
+  fi
+  if [ -n "${ORCA_PODS_TURNO_SECRET:-}" ]; then
+    # Token propio de /orca/turno de la fachada (INFRA-1776 P4): volumen, no env, como el de git.
+    env_extra="${env_extra}
+        - name: FACHADA_URL
+          value: \"${ORCA_PODS_FACHADA_URL:?ORCA_PODS_FACHADA_URL (turno.fachadaUrl del chart)}\"
+        - name: ORCA_TURNO_TOKEN_FILE
+          value: /var/run/orca-pods/turno/${ORCA_PODS_TURNO_SECRET_KEY:-token}"
+    git_mount="${git_mount}
+        - name: turno-token
+          mountPath: /var/run/orca-pods/turno
+          readOnly: true"
+    git_vol="${git_vol}
+    - name: turno-token
+      secret:
+        secretName: ${ORCA_PODS_TURNO_SECRET}
+        optional: true"
   fi
   if [ -n "${ORCA_PODS_LITELLM_URL:-}" ]; then
     env_extra="${env_extra}

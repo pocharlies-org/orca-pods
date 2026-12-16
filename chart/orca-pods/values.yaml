@@ -169,6 +169,14 @@ git:
     secretKey: token
     repo: ""
 
+# Token propio de /orca/turno de la fachada para los workspaces que lo pidan (INFRA-1776 P4). Se monta
+# como fichero (ORCA_TURNO_TOKEN_FILE) junto con FACHADA_URL. Un proyecto lo pide con `turnoSecret` en
+# su state file; `secretName` aquí se lo daría a todos los workspaces (vacío = ninguno).
+turno:
+  secretName: ""
+  secretKey: token
+  fachadaUrl: ""
+
 # managed-settings.json de Claude Code, montado en los pods (daemon y workspaces) en
 # /etc/claude-code/managed-settings.json. Aquí va el marketplace del harness y sus plugins.
 # La instalación no la hace la sesión: la hace `harness.setup` al arrancar el pod del workspace.
