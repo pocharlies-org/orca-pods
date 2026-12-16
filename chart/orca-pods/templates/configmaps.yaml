@@ -69,6 +69,9 @@ data:
     ORCA_PODS_HARNESS_SETUP_REPO={{ .Values.harness.setup.repoUrl | quote }}
     ORCA_PODS_HARNESS_SETUP_REF={{ .Values.harness.setup.ref | quote }}
     ORCA_PODS_HARNESS_SETUP_SCRIPT={{ .Values.harness.setup.script | quote }}
+{{- range $k, $v := .Values.daemon.envSh }}
+    {{ $k }}={{ $v | quote }}
+{{- end }}
 ---
 {{/*
   managed-settings.json de Claude Code: registra el marketplace del harness (extraKnownMarketplaces,
@@ -117,7 +120,7 @@ data:
       interval: 24h
       retention: 336h
     dbs:
-      - dir: /home/orca
+      - dir: {{ .Values.daemon.homePath }}
         pattern: "*.db"
         recursive: true
         replica:

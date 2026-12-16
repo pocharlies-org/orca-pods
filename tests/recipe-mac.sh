@@ -107,5 +107,19 @@ pod() { ( . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws
 check "PVC nuevo: initContainer restaurar con su prefijo" \
   "$(pod 1 | awk '/- name: restaurar/{r=1} /ESTADO_PREFIJO, value: "pfx\/workspaces\/n1"/{p=1} /name: estado$/{v=1} END{print r+p+v}')" 3
 check "PVC que ya estaba: sin restaurar" "$(pod 0 | grep -c 'initContainers')" 0
+
+# INFRA-1776: secretos por proyecto. El state file del proyecto manda sobre los de la instancia (env.sh).
+cat >> "$T/env.sh" <<'E'
+ORCA_PODS_GIT_SECRET=git-instancia
+ORCA_PODS_GIT_WRITE_SECRET=gitw-instancia
+ORCA_PODS_GIT_WRITE_REPO=org/instancia
+ORCA_PODS_LITELLM_SECRET=litellm-instancia
+E
+secretos() { ( . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null \
+  | awk '/secretName:/{print $2} /- name: ANTHROPIC_AUTH_TOKEN/{a=1} a&&/name: litellm/{print $2; a=0} /- name: GIT_WRITE_REPO$/{w=1} w&&/value:/{gsub(/"/,"",$2); print $2; w=0}' | sort -u | tr '\n' ' '; }
+echo '{"repoUrl":"x"}' > "$T/state.json"
+check "sin override: los Secrets de la instancia" "$(secretos)" "git-instancia gitw-instancia litellm-instancia org/instancia "
+echo '{"repoUrl":"x","gitSecret":"git-p","gitWriteSecret":"gitw-p","gitWriteRepo":"org/p","litellmSecret":"litellm-p"}' > "$T/state.json"
+check "override del proyecto: sus Secrets, ninguno de la instancia" "$(secretos)" "git-p gitw-p litellm-p org/p "
 echo "failures: $bad"
 exit $((bad > 0))

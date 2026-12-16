@@ -34,6 +34,14 @@ cfg() {
   printf '%s' "$default"
 }
 
+# proyecto <clave> <VAR>: el valor del state file del proyecto si lo trae; si no, el de la instancia
+# (env.sh). Al revés que cfg: aquí manda el proyecto, para dar a cada uno sus propios Secrets.
+proyecto() {
+  local v=""
+  [ -f "$STATE_FILE" ] && v="$(jq -r --arg k "$1" '.[$k] // empty' "$STATE_FILE" 2>/dev/null || true)"
+  [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!2:-}"
+}
+
 instance_name() {
   local id="${ORCA_VM_INSTANCE_ID:?ORCA_VM_INSTANCE_ID (lo pone Orca)}"
   sanitize "orca-${ORCA_RECIPE_ID:-ws}-${id}"
@@ -273,6 +281,14 @@ pod_manifest() {
   local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5" restaurar="${6:-0}"
   local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol=""
 
+  # Secrets de git y de LiteLLM: los del proyecto (state file) o los de la instancia (env.sh), para el
+  # mínimo privilegio por proyecto. Los locales sombrean las de env.sh solo dentro de esta función.
+  local g gw gwr ll
+  g="$(proyecto gitSecret ORCA_PODS_GIT_SECRET)"
+  gw="$(proyecto gitWriteSecret ORCA_PODS_GIT_WRITE_SECRET)"
+  gwr="$(proyecto gitWriteRepo ORCA_PODS_GIT_WRITE_REPO)"
+  ll="$(proyecto litellmSecret ORCA_PODS_LITELLM_SECRET)"
+  local ORCA_PODS_GIT_SECRET="$g" ORCA_PODS_GIT_WRITE_SECRET="$gw" ORCA_PODS_GIT_WRITE_REPO="$gwr" ORCA_PODS_LITELLM_SECRET="$ll"
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""
   [ -n "$(mac_node)" ] && mac_label='    orca-pods/mac-workspace: "true"'

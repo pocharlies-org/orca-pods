@@ -95,6 +95,9 @@ jobs:
       - name: un workspace en un Mac solo con el Mac encendido y bajo su tope (INFRA-1794)
         run: bash tests/recipe-mac.sh
 
+      - name: extensiones del daemon (homePath, ssh, alta del harness, extra*) (INFRA-1776)
+        run: bash tests/chart-daemon.sh
+
       - name: los scripts de la receta se parsean
         run: |
           set -euo pipefail

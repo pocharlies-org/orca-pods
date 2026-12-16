@@ -57,6 +57,27 @@ daemon:
       memory: 4Gi
   # Env extra del contenedor daemon (lista kubernetes: [{name, value}]).
   extraEnv: []
+  # Home del daemon dentro del pod. Por defecto el home de la imagen (/home/orca). Migrar un home
+  # existente sin reescribir rutas absolutas (transcripts, worktrees) = el home de donde viene.
+  homePath: /home/orca
+  # Claves ssh desde un Secret (cada clave del Secret = un fichero): se instalan con 0600 en un
+  # emptyDir montado en mountPath (el ~/.ssh que lee ssh, el del home de passwd de la imagen),
+  # fuera del estado. Vacío = sin claves.
+  sshSecret:
+    name: ""
+    mountPath: /home/orca/.ssh
+  # Ejecutar también en el daemon el alta del harness (harness.setup) al arrancar, antes de Orca.
+  harnessSetup: false
+  # Líneas KEY=valor extra en env.sh (lo leen las recetas y los hooks que corren en el daemon).
+  envSh: {}
+  # Extensiones del pod del daemon (estructuras Kubernetes tal cual).
+  podAnnotations: {}
+  shareProcessNamespace: false
+  extraVolumes: []
+  # Montajes extra del contenedor orca.
+  extraVolumeMounts: []
+  extraInitContainers: []
+  extraContainers: []
   # Dónde guarda el daemon su estado (~/.config/orca y homes de los bots).
   state:
     # pvc: PVC replicado (storage.className, homeSize). s3: disco local del nodo y copia continua a

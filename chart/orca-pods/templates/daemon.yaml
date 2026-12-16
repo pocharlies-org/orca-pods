@@ -8,6 +8,9 @@
     volumen atado a un nodo (INFRA-1774).
 */}}
 {{- $s3 := eq .Values.daemon.state.mode "s3" }}
+{{- $home := .Values.daemon.homePath }}
+{{- $ssh := .Values.daemon.sshSecret }}
+{{- $alta := and .Values.daemon.harnessSetup .Values.harness.setup.repoUrl }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -29,12 +32,18 @@ spec:
         # env.sh va montado con subPath y el kubelet no lo actualiza: un cambio de ConfigMap reinicia
         # el daemon (los pods de workspace siguen corriendo, C3).
         checksum/config: {{ include (print $.Template.BasePath "/configmaps.yaml") . | sha256sum }}
+        {{- with .Values.daemon.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       labels:
         {{- include "orca-pods.labels" . | nindent 8 }}
         app.kubernetes.io/component: daemon
     spec:
       serviceAccountName: {{ .Release.Name }}-daemon
       enableServiceLinks: false
+      {{- if .Values.daemon.shareProcessNamespace }}
+      shareProcessNamespace: true
+      {{- end }}
       {{- with .Values.daemon.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -67,7 +76,7 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - {name: home, mountPath: /home/orca}
+            - {name: home, mountPath: {{ $home }}}
             - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
             {{- if .Values.daemon.state.seedClaim }}
             - {name: semilla, mountPath: /semilla, readOnly: true}
@@ -83,11 +92,11 @@ spec:
               cp /usr/local/bin/litestream /opt/litestream/litestream
               while IFS= read -r rel; do
                 [ -n "$rel" ] || continue
-                mkdir -p "$(dirname "/home/orca/$rel")"
-                litestream restore -if-db-not-exists -if-replica-exists -o "/home/orca/$rel" \
+                mkdir -p "$(dirname "{{ $home }}/$rel")"
+                litestream restore -if-db-not-exists -if-replica-exists -o "{{ $home }}/$rel" \
                   "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/db/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"
                 echo "estado: base restaurada $rel"
-              done < /home/orca/.orca-pods-estado/dbs.txt
+              done < {{ $home }}/.orca-pods-estado/dbs.txt
           env:
             {{- include "orca-pods.estadoEnv" . | nindent 12 }}
           securityContext:
@@ -95,7 +104,7 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - {name: home, mountPath: /home/orca}
+            - {name: home, mountPath: {{ $home }}}
             - {name: litestream-bin, mountPath: /opt/litestream}
         # 3. Sidecar (restartPolicy: Always): arranca antes que Orca y para después, así la última
         #    escritura de Orca sale a S3 al terminar el pod. Lleva Litestream como hijo.
@@ -115,7 +124,7 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - {name: home, mountPath: /home/orca}
+            - {name: home, mountPath: {{ $home }}}
             - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
             - {name: litestream-bin, mountPath: /opt/litestream, readOnly: true}
         {{- end }}
@@ -144,6 +153,64 @@ spec:
           volumeMounts:
             - name: kubectl-bin
               mountPath: /mnt/kubectl
+        {{- if $ssh.name }}
+        # Claves ssh desde un Secret: un volumen de Secret las deja root:fsGroup 0440 y ssh las rechaza;
+        # se copian con 0600 al directorio ~/.ssh que lee ssh (el del home de passwd), fuera del estado.
+        - name: ssh-claves
+          image: {{ .Values.image.daemon.repository | quote }}
+          imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              for f in /opt/orca-pods/ssh-secreto/*; do
+                [ -f "$f" ] || continue
+                install -m 0600 "$f" "{{ $ssh.mountPath }}/$(basename "$f")"
+              done
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: ssh, mountPath: {{ $ssh.mountPath }}}
+            - {name: ssh-secreto, mountPath: /opt/orca-pods/ssh-secreto, readOnly: true}
+        {{- end }}
+        {{- if $alta }}
+        # Alta del harness también en el daemon (como en los workspaces, in-pod-setup.sh): instala o
+        # actualiza los plugins en el ~/.claude del home antes de que arranquen las mesas.
+        - name: harness-alta
+          image: {{ .Values.image.daemon.repository | quote }}
+          imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              export GIT_TERMINAL_PROMPT=0
+              src="$(mktemp -d)"
+              {{- if .Values.git.secretName }}
+              git -c credential.helper='!f() { echo username=x-access-token; printf "password=%s\n" "$(cat /var/run/orca-pods/git/{{ .Values.git.secretKey }})"; }; f' \
+                clone --quiet --depth 1 --branch {{ .Values.harness.setup.ref | quote }} {{ .Values.harness.setup.repoUrl | quote }} "$src"
+              {{- else }}
+              git clone --quiet --depth 1 --branch {{ .Values.harness.setup.ref | quote }} {{ .Values.harness.setup.repoUrl | quote }} "$src"
+              {{- end }}
+              CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1 sh "$src/{{ .Values.harness.setup.script }}"
+              rm -rf "$src"
+          env:
+            - {name: HOME, value: {{ $home | quote }}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: home, mountPath: {{ $home }}}
+            - {name: managed-settings, mountPath: /etc/claude-code, readOnly: true}
+            {{- if .Values.git.secretName }}
+            - {name: git-token, mountPath: /var/run/orca-pods/git, readOnly: true}
+            {{- end }}
+        {{- end }}
+        {{- with .Values.daemon.extraInitContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       containers:
         - name: orca
           image: {{ required "image.daemon.repository es obligatorio" .Values.image.daemon.repository | quote }}
@@ -196,7 +263,7 @@ spec:
               drop: [ALL]
           volumeMounts:
             - name: home
-              mountPath: /home/orca
+              mountPath: {{ $home }}
             - name: recipes
               mountPath: /opt/orca-pods/recipes
               readOnly: true
@@ -209,6 +276,17 @@ spec:
             - name: managed-settings
               mountPath: /etc/claude-code
               readOnly: true
+            {{- if $ssh.name }}
+            - name: ssh
+              mountPath: {{ $ssh.mountPath }}
+              readOnly: true
+            {{- end }}
+            {{- with .Values.daemon.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+        {{- with .Values.daemon.extraContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       volumes:
         - name: recipes
           configMap:
@@ -222,6 +300,23 @@ spec:
         - name: managed-settings
           configMap:
             name: {{ .Release.Name }}-managed-settings
+        {{- if $ssh.name }}
+        - name: ssh
+          emptyDir: {sizeLimit: 1Mi}
+        - name: ssh-secreto
+          secret:
+            secretName: {{ $ssh.name }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if and $alta .Values.git.secretName }}
+        - name: git-token
+          secret:
+            secretName: {{ .Values.git.secretName }}
+            optional: true
+        {{- end }}
+        {{- with .Values.daemon.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         {{- if $s3 }}
         - name: home
           emptyDir:
