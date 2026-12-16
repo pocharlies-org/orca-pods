@@ -20,7 +20,8 @@ metadata:
     app.kubernetes.io/component: daemon
 spec:
   serviceName: {{ .Release.Name }}-daemon
-  replicas: 1
+  {{- if gt (int .Values.daemon.replicas) 1 }}{{ fail "daemon.replicas max 1: el estado SQLite del daemon es de un solo proceso" }}{{- end }}
+  replicas: {{ int .Values.daemon.replicas }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ .Chart.Name }}

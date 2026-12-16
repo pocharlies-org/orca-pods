@@ -67,6 +67,9 @@ check "podAnnotations" "$(n 'ejemplo.com/clave: v1' "$T/ext.out")" 1
 check "shareProcessNamespace" "$(n 'shareProcessNamespace: true' "$T/ext.out")" 1
 check "extraVolumes/extraVolumeMounts" "$(n 'name: extra-v$|mountPath: /extra$' "$T/ext.out")" 3
 check "extraInitContainers/extraContainers" "$(n 'name: extra-(init|sidecar)$' "$T/ext.out")" 2
+check "por defecto: replicas 1" "$(n '^  replicas: 1$' "$T/def.out")" 1
+check "replicas 0: instancia parada" "$(helm template t "$CHART" -f "$T/base.yaml" --set daemon.replicas=0 -s templates/daemon.yaml 2>/dev/null | grep -c '^  replicas: 0$')" 1
+helm template t "$CHART" -f "$T/base.yaml" --set daemon.replicas=2 -s templates/daemon.yaml >/dev/null 2>&1; check "replicas 2: rechazado" "$?" 1
 helm lint "$CHART" -f "$T/base.yaml" -f "$T/ext.yaml" >/dev/null 2>&1; check "helm lint con las extensiones" "$?" 0
 
 echo "failures: $bad"
