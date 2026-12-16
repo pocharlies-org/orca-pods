@@ -34,6 +34,14 @@ cfg() {
   printf '%s' "$default"
 }
 
+# proyecto <clave> <VAR>: el valor del state file del proyecto si lo trae; si no, el de la instancia
+# (env.sh). Al revés que cfg: aquí manda el proyecto, para dar a cada uno sus propios Secrets.
+proyecto() {
+  local v=""
+  [ -f "$STATE_FILE" ] && v="$(jq -r --arg k "$1" '.[$k] // empty' "$STATE_FILE" 2>/dev/null || true)"
+  [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!2:-}"
+}
+
 instance_name() {
   local id="${ORCA_VM_INSTANCE_ID:?ORCA_VM_INSTANCE_ID (lo pone Orca)}"
   sanitize "orca-${ORCA_RECIPE_ID:-ws}-${id}"
@@ -273,6 +281,14 @@ pod_manifest() {
   local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5" restaurar="${6:-0}"
   local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol=""
 
+  # Secrets de git y de LiteLLM: los del proyecto (state file) o los de la instancia (env.sh), para el
+  # mínimo privilegio por proyecto. Los locales sombrean las de env.sh solo dentro de esta función.
+  local g gw gwr ll
+  g="$(proyecto gitSecret ORCA_PODS_GIT_SECRET)"
+  gw="$(proyecto gitWriteSecret ORCA_PODS_GIT_WRITE_SECRET)"
+  gwr="$(proyecto gitWriteRepo ORCA_PODS_GIT_WRITE_REPO)"
+  ll="$(proyecto litellmSecret ORCA_PODS_LITELLM_SECRET)"
+  local ORCA_PODS_GIT_SECRET="$g" ORCA_PODS_GIT_WRITE_SECRET="$gw" ORCA_PODS_GIT_WRITE_REPO="$gwr" ORCA_PODS_LITELLM_SECRET="$ll"
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""
   [ -n "$(mac_node)" ] && mac_label='    orca-pods/mac-workspace: "true"'
@@ -280,13 +296,9 @@ pod_manifest() {
   if [ -n "${ORCA_PODS_GIT_SECRET:-}" ]; then
     # Token de git como volumen, no como env: si el Secret se renueva (un generador de
     # ExternalSecrets lo rota cada hora), el kubelet actualiza el fichero y el pod lee el vigente.
-    # El credential helper va en el env del pod (no en el de in-pod-setup) para que cualquier shell
-    # del contenedor lo tenga: sesiones, `kubectl exec` y `orca vm env doctor`. Claude Code apaga
-    # GIT_ASKPASS, por eso helper. `$$(` es el escape del kubelet para un `$(` literal.
-    # Con useHttpPath git pasa la ruta del repo al helper: el repo de escritura (git.write) usa su
-    # token y el resto, el de lectura.
-    # shellcheck disable=SC2016  # las variables se leen cuando git llama al helper, no aquí
-    local git_helper='!f() { t="$GIT_TOKEN_FILE"; while IFS= read -r l && [ -n "$l" ]; do [ -n "$GIT_WRITE_REPO" ] && [ "${l%.git}" = "path=$GIT_WRITE_REPO" ] && t="$GIT_WRITE_TOKEN_FILE"; done; echo username=x-access-token; printf "password=%s\n" "$$(cat "$t")"; }; f'
+    # El credential helper (git-credencial.sh, del ConfigMap de la receta) va en el env del pod para
+    # que cualquier shell del contenedor lo tenga: sesiones, `kubectl exec` y `orca vm env doctor`.
+    # Claude Code apaga GIT_ASKPASS, por eso helper.
     env_extra="${env_extra}
         - name: GIT_TOKEN_FILE
           value: /var/run/orca-pods/git/${ORCA_PODS_GIT_SECRET_KEY:-token}
@@ -295,7 +307,7 @@ pod_manifest() {
         - name: GIT_CONFIG_KEY_0
           value: credential.helper
         - name: GIT_CONFIG_VALUE_0
-          value: '${git_helper}'
+          value: /opt/orca-pods/recipes/git-credencial.sh
         - name: GIT_CONFIG_KEY_1
           value: credential.useHttpPath
         - name: GIT_CONFIG_VALUE_1

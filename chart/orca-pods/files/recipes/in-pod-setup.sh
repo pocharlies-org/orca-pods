@@ -20,15 +20,8 @@ else
     && git -C "$HOME/repo" checkout -q -B "$REPO_REF" "origin/$REPO_REF"
 fi
 
-# Harness: corre en cada arranque del pod (create y resume) el script de alta del repo del harness.
-# El alta es idempotente: instala el plugin en el ~/.claude del PVC si falta y, si ya está, solo lo
-# actualiza cuando el marketplace publica versión nueva. Ninguna sesión lo instala ni lo reinstala.
-if [ -n "${HARNESS_SETUP_REPO:-}" ]; then
-  harness_src="$(mktemp -d)"
-  git clone --quiet --depth 1 --branch "${HARNESS_SETUP_REF:-main}" "$HARNESS_SETUP_REPO" "$harness_src"
-  CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1 sh "$harness_src/${HARNESS_SETUP_SCRIPT:-alta.sh}"
-  rm -rf "$harness_src"
-fi
+# Harness: en cada arranque del pod (create y resume), idempotente; ninguna sesión lo instala.
+bash "$(dirname "${BASH_SOURCE[0]}")/harness-alta.sh"
 # Con --recipe-json el lanzador deja orcad-server desligado (lo adopta tini, PID 1) y sale con 0
 # (medido en orca-pods-test, 13-12). El contenedor vive lo que viva orcad: tail --pid lo sigue y
 # de paso saca serve.log a los logs del contenedor; un TERM del kubelet se le pasa a orcad.

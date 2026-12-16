@@ -57,6 +57,28 @@ daemon:
       memory: 4Gi
   # Env extra del contenedor daemon (lista kubernetes: [{name, value}]).
   extraEnv: []
+  # Home del daemon dentro del pod. Por defecto el home de la imagen (/home/orca). Migrar un home
+  # existente sin reescribir rutas absolutas (transcripts, worktrees) = el home de donde viene.
+  homePath: /home/orca
+  # Claves ssh desde un Secret (cada clave del Secret = un fichero): se instalan con 0600 en un
+  # emptyDir montado en mountPath. OpenSSH lee el ~/.ssh del home de passwd (/home/orca en la imagen),
+  # no el de $HOME: por eso no sigue a homePath. Nunca entran en el tar (.ssh en state.exclude).
+  # Vacío = sin claves.
+  sshSecret:
+    name: ""
+    mountPath: /home/orca/.ssh
+  # Ejecutar también en el daemon el alta del harness (harness.setup) al arrancar, antes de Orca.
+  harnessSetup: false
+  # Líneas KEY=valor extra en env.sh (lo leen las recetas y los hooks que corren en el daemon).
+  envSh: {}
+  # Extensiones del pod del daemon (estructuras Kubernetes tal cual).
+  podAnnotations: {}
+  shareProcessNamespace: false
+  extraVolumes: []
+  # Montajes extra del contenedor orca.
+  extraVolumeMounts: []
+  extraInitContainers: []
+  extraContainers: []
   # Dónde guarda el daemon su estado (~/.config/orca y homes de los bots).
   state:
     # pvc: PVC replicado (storage.className, homeSize). s3: disco local del nodo y copia continua a
@@ -71,8 +93,9 @@ daemon:
     # Patrones (nombre de fichero o directorio) que no se copian a S3, además de bases, sockets,
     # locks y temporales, que nunca van en el tar. k8s, src, proyectos, workspaces y .cache son los
     # repos y cachés regenerables: os.walk entra en los puntos de montaje, así que montarlos aparte
-    # no basta para sacarlos del tar. Un values que sobrescriba la lista debe repetirlos.
-    exclude: [logs, k8s, src, proyectos, workspaces, .cache]
+    # no basta para sacarlos del tar. .ssh: las claves de sshSecret (credenciales, no estado). Un values
+    # que sobrescriba la lista debe repetirlos.
+    exclude: [logs, k8s, src, proyectos, workspaces, .cache, .ssh]
     s3:
       # Secret con LITESTREAM_ACCESS_KEY_ID y LITESTREAM_SECRET_ACCESS_KEY, solo para este bucket.
       secretName: ""

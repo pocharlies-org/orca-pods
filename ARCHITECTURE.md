@@ -45,6 +45,17 @@ un pod por workspace»).
   van en `daemon.state.exclude` (`os.walk` entra en los puntos de montaje, montarlos no basta).
   Ventana de pérdida: lo que Litestream y el tar no hayan subido cuando el nodo muere de golpe
   (medida en INFRA-1774).
+- Extensiones del pod del daemon (INFRA-1776), todas apagadas por defecto (render idéntico al de
+  antes): `daemon.homePath` (el home dentro del pod; llega al montaje, a `ESTADO_HOME` y al `dir` de
+  Litestream: migrar un home existente sin reescribir rutas absolutas); `daemon.sshSecret` (init
+  `ssh-claves`: copia las claves de un Secret con 0600 a un `emptyDir` en el `~/.ssh` del home de
+  passwd, fuera del estado; un volumen de Secret las deja 0440 y ssh las rechaza);
+  `daemon.harnessSetup` (init `harness-alta`: el alta de `harness.setup` también en el daemon, como
+  `in-pod-setup.sh` en los workspaces); `daemon.envSh` (líneas extra de `env.sh` para los hooks que
+  corren en el daemon); `daemon.podAnnotations`, `shareProcessNamespace`, `extraVolumes`,
+  `extraVolumeMounts`, `extraInitContainers`, `extraContainers`. En la receta, el state file de un
+  proyecto puede traer `gitSecret`, `gitWriteSecret`, `gitWriteRepo` y `litellmSecret`: mandan sobre
+  los de la instancia (`proyecto()` en `k8s-lib.sh`), para dar a cada proyecto solo sus credenciales.
 - `image/Dockerfile` — imagen de workspace: FROM la imagen del daemon (ARG por digest) + Claude Code
   con versión fijada (ARG), `DISABLE_AUTOUPDATER=1` y `FORCE_AUTOUPDATE_PLUGINS=1`. Sin harness.
 - `examples/piloto/orca.yaml` — receta de ejemplo para un proyecto (los scripts se referencian por
@@ -117,6 +128,9 @@ subPath, así que un cambio de ConfigMap lo reinicia, y los pods de workspace si
   (qué entra en el tar del estado, la lista de bases, que un tar hostil no escribe fuera del home,
   y `vigilar` contra un S3 falso: lease del tar con dos vigilantes, reintento tras un fallo de S3,
   techo, y que las rutas de repos del exclude del chart no entran en el tar).
+  `tests/chart-daemon.sh`: las extensiones del daemon (por defecto ninguna aparece; con ellas, cada
+  una llega a su sitio) y `helm lint` con todas. `tests/recipe-mac.sh` cubre además los Secrets por
+  proyecto de la receta.
 - `.github/workflows/build.yml`: imagen de workspace al registro (buildkitd del clúster, patrón de
   la casa) + tag `keep-<digest12>`. El pin del digest en `values-test.yaml` es por PR, no automático.
 - `.github/workflows/pr-review.yml`: juez de la casa (advisory).
