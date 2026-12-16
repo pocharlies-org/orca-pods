@@ -87,6 +87,14 @@ data:
     ORCA_PODS_HARNESS_SETUP_REPO={{ .Values.harness.setup.repoUrl | quote }}
     ORCA_PODS_HARNESS_SETUP_REF={{ .Values.harness.setup.ref | quote }}
     ORCA_PODS_HARNESS_SETUP_SCRIPT={{ .Values.harness.setup.script | quote }}
+    {{- /* Secrets que un proyecto no puede pedir en su state file: los del daemon (extraVolumes, ssh,
+      estado) y los de externalSecrets, menos los que la instancia ya da a todo workspace. */}}
+    {{- $res := list .Values.daemon.sshSecret.name .Values.daemon.state.s3.secretName }}
+    {{- range .Values.daemon.extraVolumes }}{{ with .secret }}{{ $res = append $res .secretName }}{{ end }}{{ end }}
+    {{- range .Values.externalSecrets }}{{ $res = append $res (.target | default .name) }}{{ end }}
+    {{- $dados := list .Values.git.secretName .Values.git.write.secretName .Values.litellm.secretName .Values.agentgateway.secretName }}
+    {{- $out := list }}{{ range $res }}{{ if and . (not (has . $dados)) }}{{ $out = append $out . }}{{ end }}{{ end }}
+    ORCA_PODS_RESERVED_SECRETS={{ $out | uniq | sortAlpha | join " " | quote }}
 {{- range $k, $v := .Values.daemon.envSh }}
     {{ $k }}={{ $v | quote }}
 {{- end }}

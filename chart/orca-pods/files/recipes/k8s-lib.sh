@@ -297,6 +297,8 @@ pod_manifest() {
   local v
   for v in "$g" "$gw" "$ll"; do
     [ -z "$v" ] || [[ "$v" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || die "nombre de Secret no válido (DNS-1123): $v"
+    # Los del daemon (lista del chart en env.sh) no llegan a un workspace.
+    [ -z "$v" ] || [[ " ${ORCA_PODS_RESERVED_SECRETS:-} " != *" $v "* ]] || die "Secret reservado del daemon: $v"
   done
   [ -z "$gwr" ] || [[ "$gwr" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "gitWriteRepo no es <owner>/<repo>: $gwr"
   for v in "$repo_url" "$repo_ref"; do
