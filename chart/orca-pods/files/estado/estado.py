@@ -1,139 +1,465 @@
-"""Estado del daemon en S3 (INFRA-1774): el home vive en disco local del nodo y se copia a S3.
+"""Estado del daemon en S3 (INFRA-1774, INFRA-1776): el home vive en disco local del nodo y se copia a S3.
 
-Las bases SQLite las replica Litestream, que corre como hijo de `vigilar`. Este script lleva el resto
-del home (claves, JSON de Orca, perfiles) como un solo tar en `<prefijo>/ficheros.tar.gz`:
+Litestream replica las bases SQLite de ESTADO_BASES. Este script lleva el resto del home en partes tar.gz
+inmutables, `<prefijo>/objetos/<generación>/<parte>`:
 
-  restaurar  initContainer: baja el tar y lo abre en el home; si S3 aún no tiene nada y hay
-             semilla (el PVC del modo anterior montado en ESTADO_SEMILLA), copia la semilla.
-             Deja en ESTADO_LISTA_DB las bases que el initContainer de Litestream restaura.
-  vigilar    sidecar: sube el tar al arrancar, cada vez que inotify ve un cambio en el home
-             (sin reloj: espera eventos) y al recibir SIGTERM; una subida fallida se reintenta.
-             Lanza Litestream y lo relanza cuando cambia el conjunto de bases; al SIGTERM lo para
-             antes (su última sincronización).
+  - la base: una foto del home entero, en partes que se suben y se bajan en paralelo;
+  - los deltas, en orden: lo que ha cambiado desde el anterior (ficheros enteros, el trozo nuevo de los que solo
+    crecen y la lista de borrados).
 
-Un solo escritor del tar: cada subida renueva antes el lease `<prefijo>/ficheros.lock` con
-escrituras condicionales (If-None-Match / If-Match), el mismo mecanismo que el `lock.json` de
-Litestream para las bases. Sin lease no hay PUT, y mientras dura el PUT (hasta ESTADO_PUT_TIMEOUT)
-se renueva cada LEASE_TTL/3; si una renovación falla, el PUT se corta antes de que el lease caduque.
-Un tar mayor que ESTADO_MAX_BYTES no se sube: el vigilante sale con error. Las dos cifras vienen de
-los values del chart (obligatorias en modo s3).
+`<prefijo>/manifiesto.json` dice qué partes forman la copia y se escribe el último: lo que no está en él no
+cuenta. Cuando los deltas pesan demasiado, un proceso aparte hace otra base sin parar los deltas.
 
-  subir      INFRA-1794, copia de un workspace de Mac al suspenderlo (ESTADO_MODO_WORKSPACE=1): con el
-             pod del workspace ya parado, sube el home entero una vez (bases SQLite y `*.lock` de los
-             repos incluidos, solo fuera sockets) y suelta el lease. El volumen se borra solo si sale.
-  borrar     INFRA-1794, destroy de un workspace: con su lease, borra su copia (tar y lease).
+  restaurar  initContainer: abre base y deltas en el home. Sin manifiesto lee el tar único del formato anterior
+             (`ficheros.tar.gz`) y, con S3 vacío, copia la semilla (ESTADO_SEMILLA). Deja en ESTADO_LISTA_DB las
+             bases que restaura después Litestream.
+  vigilar    sidecar: sube un delta con lo que inotify ve cambiar (sin reloj: espera eventos) y al recibir SIGTERM;
+             una subida fallida se reintenta. Lanza Litestream y lo relanza cuando cambian las bases.
+  subir      copia de un home parado (un workspace que se suspende, INFRA-1794; el traslado de un home): una base
+             con todo, SQLite incluidas, y suelta el lease. El volumen de un workspace se borra solo si sale.
+  borrar     destroy de un workspace (INFRA-1794): con su lease, borra su copia.
+
+Un solo escritor: se publica con el lease `<prefijo>/ficheros.lock` (If-None-Match / If-Match, como el
+`lock.json` de Litestream), renovado mientras dura cada subida. El manifiesto se escribe además con If-Match, y
+`restaurar` lo firma antes de leerlo: un vigilante anterior que siga vivo ya no puede publicar y sale con error.
+Una copia mayor que ESTADO_MAX_BYTES no se publica y el vigilante sale con error.
 Solo biblioteca estándar y curl (firma SigV4 de curl; la credencial va por stdin, nunca en argv).
 """
 
+import concurrent.futures
 import ctypes
+import errno
 import fnmatch
+import hashlib
 import io
 import json
+import multiprocessing
 import os
+import re
 import select
 import shutil
 import signal
 import socket
+import sqlite3
+import stat
 import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import urllib.parse
 
 HOME = os.environ.get("ESTADO_HOME", "/home/orca")
-LISTA_DB = os.environ.get("ESTADO_LISTA_DB", os.path.join(HOME, ".orca-pods-estado", "dbs.txt"))
+PROPIO = ".orca-pods-estado"  # carpeta de este script en el home; nunca va en la copia
+LISTA_DB = os.environ.get("ESTADO_LISTA_DB", os.path.join(HOME, PROPIO, "dbs.txt"))
 SEMILLA = os.environ.get("ESTADO_SEMILLA", "")
-# Patrones fnmatch sobre el NOMBRE (no la ruta): lo que no va en el tar.
-EXCLUIR_BASE = ["*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*-litestream", "*.sock",
-                "*.pid", "*.lock", "*.tmp", "lost+found", ".orca-pods-estado"]
-if os.environ.get("ESTADO_MODO_WORKSPACE") == "1":
-    # Workspace parado: sus bases están cerradas y van en el tar; `*.lock` y `*.tmp` son de los repos
-    # (yarn.lock, Cargo.lock…), no de este proceso.
-    EXCLUIR_BASE = ["*.sock", "lost+found", ".orca-pods-estado"]
-EXCLUIR = EXCLUIR_BASE + [p for p in os.environ.get("ESTADO_EXCLUIR", "").split(",") if p]
+WORKSPACE = os.environ.get("ESTADO_MODO_WORKSPACE") == "1"
+
 ESPERA_RAFAGA = 2.0  # segundos sin eventos antes de subir: agrupa una ráfaga de escrituras
 ESPERA_MAXIMA = 10.0  # con cambios seguidos, sube igual pasado este tiempo (si no, nunca subiría)
-# Binario y config de Litestream; vacío = este proceso no lo lleva (los tests).
-LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")
-LITESTREAM_CONFIG = os.environ.get("ESTADO_LITESTREAM_CONFIG", "")
-MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo del tar; 0 = sin techo (solo tests)
-PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT del tar; 0 = sin límite
+PARTE_BYTES = 256 * 2 ** 20  # datos por parte, sin comprimir; un fichero mayor va en varias
+PARTE_FICHEROS = 20000
+DELTAS_MINIMO = 2 ** 30  # otra base cuando los deltas pasan de esto y de un cuarto de la base…
+DELTAS_NUMERO = 10000  # …o son tantos que alargan la restauración
+ESPERA_BASE = 600.0  # segundos hasta volver a intentar una base que ha fallado
+HILOS = min(8, os.cpu_count() or 1)
+LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")  # binario; vacío = este proceso no lo lleva (los tests)
+MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo de la copia; 0 = sin techo (solo tests)
+PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT; 0 = sin límite
 LEASE_TTL = 30  # segundos, el TTL por defecto del lease de Litestream
 LEASE_PETICION = 5  # segundos como mucho por petición al lease: una renovación (2) cabe en TTL/3
-ESCRITOR = "{}-{}".format(socket.gethostname(), os.urandom(4).hex())  # dueño del lease
+ESCRITOR = "{}-{}".format(socket.gethostname(), os.urandom(4).hex())  # dueño del lease y del manifiesto
 
 
-def excluido(nombre):
-    return any(fnmatch.fnmatch(nombre, p) for p in EXCLUIR)
+def aviso(texto):
+    print("estado: " + texto, file=sys.stderr, flush=True)
 
 
-def es_db(nombre):
-    return fnmatch.fnmatch(nombre, "*.db")
+def patrones(lista):
+    """Función ruta relativa → bool. Un patrón con `/` es una ruta desde el home; sin ella, el nombre de un
+    fichero o directorio en cualquier sitio. En los dos, `*` también cruza `/`."""
+    exactos, globs = {False: set(), True: set()}, {False: [], True: []}
+    for p in filter(None, map(str.strip, lista)):
+        ruta = "/" in p
+        p = p.strip("/")
+        if re.search(r"[*?[]", p):
+            globs[ruta].append(fnmatch.translate(p))
+        else:
+            exactos[ruta].add(p)
+    globs = {k: re.compile("|".join(v) or "(?!)") for k, v in globs.items()}
+
+    def casa(rel):
+        nombre = rel.rpartition("/")[2]
+        return (rel in exactos[True] or nombre in exactos[False]
+                or bool(globs[True].match(rel) or globs[False].match(nombre)))
+    return casa
 
 
-def recorrer(home):
-    """(ficheros a empaquetar, bases SQLite), ambos con ruta relativa al home."""
-    ficheros, dbs = [], []
-    for raiz, dirs, nombres in os.walk(home):
-        dirs[:] = [d for d in dirs if not excluido(d)]
-        for n in nombres:
-            rel = os.path.relpath(os.path.join(raiz, n), home)
-            if es_db(n):
-                dbs.append(rel)
-            if excluido(n):
-                continue
-            ruta = os.path.join(raiz, n)
-            if os.path.islink(ruta) or os.path.isfile(ruta):  # fuera sockets y fifos
-                ficheros.append(rel)
-        for d in dirs:
-            if os.path.islink(os.path.join(raiz, d)):
-                ficheros.append(os.path.relpath(os.path.join(raiz, d), home))
-    return sorted(ficheros), sorted(dbs)
+EXCLUIR_BASE = ["*.sock", "lost+found", PROPIO]
+if not WORKSPACE:
+    # Lo que escriben los procesos vivos del daemon. Los demás `*.lock` son de los repos (yarn.lock, bun.lock…).
+    EXCLUIR_BASE += ["*.tmp", "*-litestream", ".config/orca/*.lock", ".config/orca/*.pid"]
+excluido = patrones(EXCLUIR_BASE + os.environ.get("ESTADO_EXCLUIR", "").split(","))
+es_db = patrones(os.environ.get("ESTADO_BASES", "").split(","))
+# Lo que solo se escribe por el final: del que ya está en S3 se sube solo el trozo nuevo.
+solo_crece = patrones([".claude/projects/*.jsonl", ".codex/sessions/*.jsonl", "*.log"])
 
 
-def empaquetar(home, destino):
-    """Escribe el tar.gz del home (con dbs.txt dentro) y devuelve la lista de bases."""
-    ficheros, dbs = recorrer(home)
-    with tarfile.open(destino, "w:gz") as tar:
-        for rel in ficheros:
+SUFIJOS_DB = ("", "-wal", "-shm", "-journal")
+
+
+def base_de(rel):
+    """La base SQLite a la que pertenece un fichero -wal, -shm o -journal; los demás, ellos mismos."""
+    return re.sub(r"-(wal|shm|journal)$", "", rel)
+
+
+def firma(st):
+    """Lo que distingue dos versiones de una entrada; de un directorio solo cuentan que exista y sus permisos."""
+    if stat.S_ISDIR(st.st_mode):
+        return "d{:o}".format(st.st_mode)
+    return "{}:{}:{}:{:o}".format(st.st_ino, st.st_size, st.st_mtime_ns, st.st_mode)
+
+
+def listar(d):
+    """{nombre: DirEntry} de un directorio del home, sin lo excluido; vacío si ya no está."""
+    try:
+        with os.scandir(os.path.join(HOME, d)) as entradas:
+            return {e.name: e for e in entradas if not excluido(os.path.join(d, e.name))}
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except PermissionError as e:
+        aviso("directorio ilegible, no se copia: {}".format(e))
+        return {}
+
+
+def recorrer():
+    """(ruta, stat) de todo lo del home que va en la copia."""
+    pila = [""]
+    while pila:
+        d = pila.pop()
+        for nombre, e in listar(d).items():
+            rel = os.path.join(d, nombre)
             try:
-                tar.add(os.path.join(home, rel), arcname=rel, recursive=False)
+                st = e.stat(follow_symlinks=False)
             except FileNotFoundError:
-                pass  # borrado entre el recorrido y el tar: lo recoge la próxima subida
-        datos = ("\n".join(dbs) + "\n").encode()
-        info = tarfile.TarInfo(".orca-pods-estado/dbs.txt")
-        info.size = len(datos)
-        tar.addfile(info, io.BytesIO(datos))
-    return dbs
+                continue  # borrado entre medias
+            if stat.S_ISDIR(st.st_mode):
+                pila.append(rel)
+            if not es_db(base_de(rel)):
+                yield rel, st
 
 
-def _dentro(home, ruta):
-    base = os.path.realpath(home)
+# --- índice ---------------------------------------------------------------------------------------
+
+class Indice:
+    """Qué hay en S3 de cada ruta: su firma y, si solo crece, la huella de su cola. Vive junto al home. Se escribe
+    después de publicar: tras un corte puede ir por detrás de S3 (se vuelve a subir algo), nunca por delante."""
+
+    def __init__(self, nuevo=False):
+        os.makedirs(os.path.join(HOME, PROPIO), exist_ok=True)
+        ruta = os.path.join(HOME, PROPIO, "indice.db")
+        if nuevo:
+            for sufijo in ("", "-wal", "-shm"):
+                quitar(ruta + sufijo)
+        self.con = sqlite3.connect(ruta)
+        self.con.executescript(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"
+            "CREATE TABLE IF NOT EXISTS meta (clave TEXT PRIMARY KEY, valor TEXT);"
+            "CREATE TABLE IF NOT EXISTS rutas (dir BLOB, nombre BLOB, firma TEXT, cola TEXT,"
+            " PRIMARY KEY (dir, nombre)) WITHOUT ROWID")
+
+    def meta(self, clave):
+        fila = self.con.execute("SELECT valor FROM meta WHERE clave = ?", (clave,)).fetchone()
+        return fila and fila[0]
+
+    def poner_meta(self, **valores):
+        with self.con:
+            self.con.executemany("REPLACE INTO meta VALUES (?, ?)", valores.items())
+
+    def hijos(self, d):
+        """{nombre: firma} de lo que hay en S3 de un directorio."""
+        return {os.fsdecode(n): f for n, f in self.con.execute(
+            "SELECT nombre, firma FROM rutas WHERE dir = ?", (os.fsencode(d),))}
+
+    def fila(self, rel):
+        d, _, nombre = os.fsencode(rel).rpartition(b"/")
+        return self.con.execute("SELECT firma, cola FROM rutas WHERE dir = ? AND nombre = ?",
+                                (d, nombre)).fetchone() or (None, None)
+
+    def subarbol(self, rel):
+        d = os.fsencode(rel)
+        return [os.fsdecode(b"/".join(f)) for f in self.con.execute(
+            "SELECT dir, nombre FROM rutas WHERE dir = ? OR (dir > ? AND dir < ?)", (d, d + b"/", d + b"0"))]
+
+    def guardar(self, filas, borradas=()):
+        with self.con:
+            self.con.executemany("DELETE FROM rutas WHERE dir = ? AND nombre = ?",
+                                 (os.fsencode(r).rpartition(b"/")[::2] for r in borradas))
+            self.con.executemany("REPLACE INTO rutas VALUES (?, ?, ?, ?)",
+                                 (os.fsencode(r).rpartition(b"/")[::2] + (f, c) for r, f, c in filas))
+
+
+# --- partes (tar.gz) ------------------------------------------------------------------------------
+
+BORRADOS = PROPIO + "/borrados.json"  # primera entrada de una parte: rutas que ya no existen
+COLA = 4096  # bytes finales que identifican por dónde sigue un fichero que crece
+
+
+def huella(datos):
+    return hashlib.sha256(datos).hexdigest()
+
+
+def leer_cola(f, hasta):
+    """Los últimos COLA bytes de los `hasta` primeros."""
+    desde = max(0, hasta - COLA)
+    f.seek(desde)
+    return f.read(hasta - desde)
+
+
+def huella_de(rel, hasta):
+    """La huella de la cola de los `hasta` primeros bytes de un fichero; None si no se puede leer."""
+    try:
+        with open(os.path.join(HOME, rel), "rb") as f:
+            return huella(leer_cola(f, hasta))
+    except OSError:
+        return None
+
+
+class Lector:
+    """Lectura que no se queda corta: si el fichero encoge a media copia rellena con ceros, para no romper el tar (ese
+    cambio lo ve inotify y el fichero va entero en el delta siguiente). Recuerda los últimos bytes leídos."""
+
+    def __init__(self, f, cola):
+        self.f, self.cola = f, cola
+
+    def read(self, n):
+        datos = self.f.read(n).ljust(n, b"\0")
+        self.cola = (self.cola + datos[-COLA:])[-COLA:]
+        return datos
+
+
+def trozos(rel, st, desde=0, cola=None):
+    """Registros (ruta, firma, desde, hasta, total, cola) de una entrada: uno, o varios si el fichero no cabe en una
+    parte. Con `cola`, huella de lo que ya hay en S3 hasta `desde`, solo van los bytes nuevos."""
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+        return  # sockets, fifos
+    total = st.st_size if stat.S_ISREG(st.st_mode) else 0
+    while True:
+        hasta = min(total, desde + PARTE_BYTES)
+        yield rel, firma(st), desde, hasta, total, cola
+        desde, cola = hasta, None
+        if desde == total:
+            return
+
+
+def lotes(registros):
+    """Reparte los registros en partes de hasta PARTE_BYTES y PARTE_FICHEROS."""
+    lote, tam = [], 0
+    for r in registros:
+        largo = r[3] - r[2]
+        if lote and (tam + largo > PARTE_BYTES or len(lote) >= PARTE_FICHEROS):
+            yield lote
+            lote, tam = [], 0
+        lote.append(r)
+        tam += largo
+    if lote:
+        yield lote
+
+
+def empaquetar(destino, lote, borrados=()):
+    """Escribe una parte y devuelve las filas del índice de lo que lleva. La firma es la de cuando se planificó: si el
+    fichero cambia después, no coincide y vuelve a subir."""
+    filas = []
+    with tarfile.open(destino, "w:gz", compresslevel=1, copybufsize=2 ** 20) as tar:
+        if borrados:
+            datos = json.dumps(borrados).encode()
+            info = tarfile.TarInfo(BORRADOS)
+            info.size = len(datos)
+            tar.addfile(info, io.BytesIO(datos))
+        for rel, firma_, desde, hasta, total, cola in lote:
+            ruta, info, nueva = os.path.join(HOME, rel), tarfile.TarInfo(rel), None
+            try:
+                st = os.lstat(ruta)
+                info.mode, info.mtime = stat.S_IMODE(st.st_mode), int(st.st_mtime)
+                if stat.S_ISLNK(st.st_mode):
+                    info.type, info.linkname = tarfile.SYMTYPE, os.readlink(ruta)
+                    tar.addfile(info)
+                elif stat.S_ISDIR(st.st_mode):
+                    info.type = tarfile.DIRTYPE
+                    tar.addfile(info)
+                else:
+                    with open(ruta, "rb") as f:
+                        lector = Lector(f, leer_cola(f, desde))
+                        if cola and huella(lector.cola) != cola:
+                            continue  # reescrito después de planificarlo: el delta siguiente lo lleva entero
+                        info.size = hasta - desde
+                        if info.size != total:
+                            info.pax_headers = {"ORCA.desde": str(desde), "ORCA.total": str(total)}
+                            if cola:
+                                info.pax_headers["ORCA.cola"] = cola
+                        f.seek(desde)
+                        tar.addfile(info, lector)
+                        if solo_crece(rel):
+                            nueva = huella(lector.cola)
+            except FileNotFoundError:
+                continue  # borrado entre medias: inotify lo ve
+            except PermissionError as e:
+                aviso("ilegible, no se copia: {}".format(e))
+                continue
+            filas.append((rel, firma_, nueva))
+    return filas
+
+
+def quitar(ruta):
+    try:
+        if stat.S_ISDIR(os.lstat(ruta).st_mode):
+            shutil.rmtree(ruta)
+        else:
+            os.unlink(ruta)
+    except FileNotFoundError:
+        pass
+
+
+def _dentro(ruta):
+    base = os.path.realpath(HOME)
     return os.path.commonpath([base, os.path.realpath(ruta)]) == base
 
 
-def abrir(origen, home):
-    # El Python 3.11.2 de la imagen no trae filter="data": se valida a mano que nada salga del home.
-    with tarfile.open(origen, "r:gz") as tar:
-        miembros = []
-        for m in tar.getmembers():
-            destino = os.path.join(home, m.name)
-            fuera = os.path.isabs(m.name) or not _dentro(home, destino) or (
-                m.issym() and not _dentro(home, os.path.join(os.path.dirname(destino), m.linkname)))
-            if fuera or m.islnk() or not (m.isfile() or m.isdir() or m.issym()):
-                print("estado: entrada del tar ignorada (sale del home o tipo no admitido): " + m.name,
-                      file=sys.stderr, flush=True)
-                continue
-            miembros.append(m)
-        tar.extractall(home, members=miembros)
+class Abridor:
+    """Aplica partes sobre el home. Lo que baja de S3 no es de fiar: cada carpeta por la que se escribe es un directorio
+    de verdad (si hay otra cosa, se sustituye), así que nada sale del home a través de un enlace. Los enlaces que
+    apuntan fuera y lo excluido se ignoran."""
+
+    def __init__(self, aplazar_enlaces=False):
+        # Las partes de una base se abren en paralelo: sus enlaces se crean al final, cuando ya no se escribe nada.
+        self.aplazar, self.enlaces = aplazar_enlaces, []
+        self.modos = {}  # permisos que no dejan escribir (directorios, ficheros en trozos): se ponen al final
+        self.carpetas = {}  # ruta → se puede escribir dentro
+        self.rotos = set()  # ficheros con un trozo que no encaja y sin una copia entera posterior
+
+    def carpeta(self, rel):
+        if rel not in self.carpetas:
+            self.carpetas[rel] = rel == "" or (self.admite(rel) and self.crear_carpeta(os.path.join(HOME, rel)))
+        return self.carpetas[rel]
+
+    def admite(self, rel):
+        """Ruta relativa sin `..`, no excluida, y su carpeta tampoco."""
+        if os.path.isabs(rel) or os.path.normpath(rel) != rel or rel.split("/")[0] in ("..", ".") or excluido(rel):
+            aviso("entrada ignorada (excluida o fuera del home): " + repr(rel))
+            return False
+        return self.carpeta(os.path.dirname(rel))
+
+    def crear_carpeta(self, ruta):
+        try:
+            os.mkdir(ruta)
+        except FileExistsError:
+            modo = os.lstat(ruta).st_mode
+            if not stat.S_ISDIR(modo):
+                quitar(ruta)
+                os.mkdir(ruta)
+            elif modo & 0o700 != 0o700:
+                os.chmod(ruta, modo | 0o700)  # de una restauración que se cortó
+        return True
+
+    def olvidar(self, rel):
+        """`rel` deja de ser (o puede dejar de ser) una carpeta ya comprobada."""
+        if self.carpetas.pop(rel, False):
+            self.carpetas.clear()
+
+    def modo(self, rel, modo, minimo):
+        self.modos.pop(rel, None)
+        if modo & minimo != minimo:
+            self.modos[rel] = modo
+        return modo | minimo
+
+    def abrir(self, origen):
+        with tarfile.open(origen, "r:gz") as tar:
+            for m in tar:
+                if m.name == BORRADOS:
+                    for rel in json.loads(tar.extractfile(m).read()):
+                        if self.admite(rel):
+                            quitar(os.path.join(HOME, rel))
+                            self.olvidar(rel)
+                elif m.name == PROPIO + "/dbs.txt":  # solo en el formato anterior
+                    guardar_lista(tar.extractfile(m).read().decode().split("\n"))
+                elif m.isdir():
+                    if self.carpeta(m.name):
+                        os.chmod(os.path.join(HOME, m.name), self.modo(m.name, m.mode, 0o700))
+                elif not (m.isreg() or m.issym()):
+                    aviso("entrada ignorada (tipo no admitido): " + repr(m.name))
+                elif self.admite(m.name):
+                    if m.isreg():
+                        self.fichero(tar, m)
+                    elif self.aplazar:
+                        self.enlaces.append((m.name, m.linkname))
+                    else:
+                        self.enlace(m.name, m.linkname)
+
+    def fichero(self, tar, m):
+        ruta, trozo = os.path.join(HOME, m.name), m.pax_headers
+        desde, total = int(trozo.get("ORCA.desde", 0)), int(trozo.get("ORCA.total", m.size))
+        en_trozos = "ORCA.total" in trozo
+        previo = os.lstat(ruta).st_mode if os.path.lexists(ruta) else None
+        if en_trozos and previo is not None and stat.S_ISREG(previo):
+            os.chmod(ruta, previo | 0o600)
+        elif previo is not None:
+            quitar(ruta)
+            self.olvidar(m.name)
+        with open(os.open(ruta, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b") as f:
+            if not en_trozos:
+                self.rotos.discard(m.name)
+            elif "ORCA.cola" in trozo and huella(leer_cola(f, desde)) != trozo["ORCA.cola"]:
+                self.rotos.add(m.name)
+            f.seek(desde)
+            shutil.copyfileobj(tar.extractfile(m), f, 2 ** 20)
+            f.truncate(total)
+            # Los demás trozos se escriben después o a la vez: hasta el final no se queda sin permiso de escritura.
+            os.fchmod(f.fileno(), self.modo(m.name, m.mode, 0o600) if en_trozos else m.mode)
+        os.utime(ruta, (m.mtime, m.mtime))
+
+    def enlace(self, rel, destino):
+        ruta = os.path.join(HOME, rel)
+        if not _dentro(os.path.join(os.path.dirname(ruta), destino)):
+            return aviso("entrada ignorada (enlace que sale del home): {!r} -> {!r}".format(rel, destino))
+        quitar(ruta)
+        self.olvidar(rel)
+        os.symlink(destino, ruta)
+
+    def poner_enlaces(self, enlaces):
+        for rel, destino in enlaces:
+            if self.admite(rel):
+                self.enlace(rel, destino)
+
+    def terminar(self):
+        for rel, modo in self.modos.items():
+            ruta = os.path.join(HOME, rel)
+            if os.path.lexists(ruta) and not os.path.islink(ruta):
+                os.chmod(ruta, modo)
+        for rel in sorted(self.rotos):
+            aviso("ERROR: {!r} restaurado con un trozo que no encaja: revisar ese fichero".format(rel))
 
 
-# --- S3 con curl --------------------------------------------------------------------------------
+def guardar_lista(dbs):
+    """dbs.txt para el initContainer de Litestream. La lista viene de S3: solo rutas relativas que queden dentro del
+    home (veredicto de security)."""
+    os.makedirs(os.path.dirname(LISTA_DB), exist_ok=True)
+    with open(LISTA_DB, "w") as f:
+        f.writelines(d + "\n" for d in dbs if d and not os.path.isabs(d) and "\n" not in d
+                     and not excluido(d) and _dentro(os.path.join(HOME, d)))
 
-def _url(nombre="ficheros.tar.gz"):
-    return "https://{}/{}/{}/{}".format(
-        os.environ["ESTADO_ENDPOINT"], os.environ["ESTADO_BUCKET"], os.environ["ESTADO_PREFIJO"], nombre)
+
+# --- S3 con curl ----------------------------------------------------------------------------------
+
+MANIFIESTO, LEASE, ANTERIOR = "manifiesto.json", "ficheros.lock", "ficheros.tar.gz"
+
+
+def _bucket():
+    return "https://{}/{}".format(os.environ["ESTADO_ENDPOINT"], os.environ["ESTADO_BUCKET"])
+
+
+def _url(nombre):
+    return "{}/{}/{}".format(_bucket(), os.environ["ESTADO_PREFIJO"], nombre)
 
 
 def _curl(args, renovar=None):
@@ -143,7 +469,7 @@ def _curl(args, renovar=None):
     cred = 'user = "{}:{}"\n'.format(os.environ["LITESTREAM_ACCESS_KEY_ID"],
                                      os.environ["LITESTREAM_SECRET_ACCESS_KEY"])
     # El curl 7.88 de la imagen no añade x-amz-content-sha256 y OVH responde 400 sin él (medido 14-12).
-    cmd = ["curl", "-sS", "--retry", "3", "--aws-sigv4", "aws:amz:{}:s3".format(region),
+    cmd = ["curl", "-sS", "--retry", "3", "--connect-timeout", "10", "--aws-sigv4", "aws:amz:{}:s3".format(region),
            "-H", "x-amz-content-sha256: UNSIGNED-PAYLOAD", "-K", "-"]
     proc = subprocess.Popen(cmd + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE)
@@ -156,196 +482,576 @@ def _curl(args, renovar=None):
             except subprocess.TimeoutExpired:
                 entrada = None  # ya enviada
                 renovar()
-    except BaseException:  # renovación fallida o SIGTERM: el PUT no sigue sin lease
+    except BaseException:  # renovación fallida: el PUT no sigue sin lease
         proc.kill()
         proc.communicate()
         raise
 
 
-def _lease(args):
-    """(código HTTP, ETag, cuerpo) de una petición sobre ficheros.lock."""
+def _pedir(url, args=()):
+    """(código HTTP, ETag, cuerpo) de una petición corta."""
     # Sin `-H "Expect:"`: el curl 7.88 de la imagen firma esa cabecera vacía y OVH responde 403
     # SignatureDoesNotMatch (medido 15-12, INFRA-1794): el lease nunca se tomaba y el tar no subía.
-    r = _curl(["-i", "--retry", "0", "--max-time", str(LEASE_PETICION)] + args
-              + [_url("ficheros.lock")])
+    r = _curl(["-i", "--retry", "0"] + list(args) + [url])
     if r.returncode != 0:
-        raise RuntimeError("lease del tar: " + r.stderr.decode(errors="replace").strip())
-    cabeceras, _, cuerpo = r.stdout.partition(b"\r\n\r\n")
-    lineas = cabeceras.decode(errors="replace").split("\r\n")
+        raise RuntimeError("S3: " + r.stderr.decode(errors="replace").strip())
+    codigo, resto = 100, r.stdout
+    while codigo < 200:  # un «100 Continue» va delante de la respuesta
+        cabeceras, _, resto = resto.partition(b"\r\n\r\n")
+        lineas = cabeceras.decode(errors="replace").split("\r\n")
+        codigo = int(lineas[0].split()[1])
     etag = next((l.split(":", 1)[1].strip() for l in lineas[1:] if l.lower().startswith("etag:")), None)
-    return int(lineas[0].split()[1]), etag, cuerpo
+    return codigo, etag, resto
+
+
+def _condicion(etag):
+    return ["-H", "If-Match: " + etag if etag else "If-None-Match: *"]
+
+
+_renovado = float("-inf")  # instante de la última renovación del lease
 
 
 def tomar_lease(ttl=None):
-    """Toma o renueva el lease del tar para `ttl` segundos (LEASE_TTL; 0 lo suelta). RuntimeError si
+    """Toma o renueva el lease de la copia para `ttl` segundos (LEASE_TTL; 0 lo suelta). RuntimeError si
     otro escritor lo tiene vigente o lo cambia entre la lectura y la escritura."""
-    ttl = LEASE_TTL if ttl is None else ttl
-    codigo, etag, cuerpo = _lease([])
-    if codigo == 404:
-        condicion = "If-None-Match: *"
-    elif codigo == 200:
+    global _renovado
+    ttl, instante = LEASE_TTL if ttl is None else ttl, time.monotonic()
+    limite = ["--max-time", str(LEASE_PETICION)]
+    codigo, etag, cuerpo = _pedir(_url(LEASE), limite)
+    if codigo == 200:
         try:
             actual = json.loads(cuerpo)
         except ValueError:
             actual = {}  # ilegible = caducado: se pisa con If-Match
         if actual.get("escritor") != ESCRITOR and actual.get("caduca", 0) > time.time():
-            raise RuntimeError("lease del tar en manos de {} (caduca en {:.0f} s): no subo".format(
+            raise RuntimeError("lease de la copia en manos de {} (caduca en {:.0f} s): no subo".format(
                 actual.get("escritor"), actual["caduca"] - time.time()))
-        condicion = "If-Match: " + str(etag)
-    else:
-        raise RuntimeError("lease del tar: lectura con HTTP {}".format(codigo))
+    elif codigo != 404:
+        raise RuntimeError("lease de la copia: lectura con HTTP {}".format(codigo))
     nuevo = json.dumps({"escritor": ESCRITOR, "caduca": time.time() + ttl})
-    codigo, _, _ = _lease(["-X", "PUT", "-H", condicion, "-H", "Content-Type: application/json",
-                           "--data-binary", nuevo])
+    codigo, _, _ = _pedir(_url(LEASE), limite + ["-X", "PUT", "-H", "Content-Type: application/json",
+                                                 "--data-binary", nuevo] + _condicion(codigo == 200 and etag))
     if codigo in (409, 412):
-        raise RuntimeError("lease del tar: otro escritor lo tomó a la vez (HTTP {}): no subo".format(codigo))
+        raise RuntimeError("lease de la copia: otro escritor lo tomó a la vez (HTTP {}): no subo".format(codigo))
     if codigo != 200:
-        raise RuntimeError("lease del tar: escritura con HTTP {}".format(codigo))
+        raise RuntimeError("lease de la copia: escritura con HTTP {}".format(codigo))
+    _renovado = instante
 
 
-def subir(fichero):
-    # Un solo intento (el reintento es el del bucle de vigilar, con lease renovado), acotado por
-    # PUT_TIMEOUT y con el lease renovado mientras dura.
-    limite = ["--max-time", str(PUT_TIMEOUT)] if PUT_TIMEOUT else []
-    r = _curl(["-f", "--retry", "0"] + limite + ["-T", fichero, _url()], renovar=tomar_lease)
+def mantener_lease():
+    """Renueva el lease si le toca: para los bucles que esperan una subida larga."""
+    if time.monotonic() - _renovado >= LEASE_TTL / 3:
+        tomar_lease()
+
+
+def subir(fichero, objeto, renovar=None):
+    """PUT acotado por PUT_TIMEOUT. Con `renovar` (lease), un solo intento: el reintento es el del bucle de vigilar."""
+    args = ["-f"] + (["--retry", "0"] if renovar else ["--retry-all-errors"])
+    if PUT_TIMEOUT:
+        args += ["--max-time", str(PUT_TIMEOUT)]
+    r = _curl(args + ["-T", fichero, _url(objeto)], renovar)
     if r.returncode != 0:
         raise RuntimeError("subida a S3 falló: " + r.stderr.decode(errors="replace").strip())
 
 
-def bajar(destino):
-    """True si había tar en S3; False si no existe (404). Otro error = excepción."""
-    r = _curl(["-o", destino, "-w", "%{http_code}", _url()])
+def bajar(objeto, destino):
+    """True si el objeto está en S3; False si no existe (404). Otro error = excepción."""
+    r = _curl(["--retry-all-errors", "--speed-limit", "1", "--speed-time", "60", "-o", destino,
+               "-w", "%{http_code}", _url(objeto)])
     codigo = r.stdout.decode().strip()
-    if codigo == "200":
-        return True
-    if codigo == "404":
-        return False
-    raise RuntimeError("lectura de S3 falló (HTTP {}): {}".format(
-        codigo, r.stderr.decode(errors="replace").strip()))
+    if r.returncode == 0 and codigo in ("200", "404"):
+        return codigo == "200"
+    raise RuntimeError("lectura de {} en S3 falló (HTTP {}): {}".format(
+        objeto, codigo, r.stderr.decode(errors="replace").strip()))
 
 
-# --- órdenes -------------------------------------------------------------------------------------
+def leer_manifiesto():
+    """(manifiesto, ETag); (None, None) si no hay copia en este formato."""
+    codigo, etag, cuerpo = _pedir(_url(MANIFIESTO), ["--max-time", "60"])
+    if codigo == 404:
+        return None, None
+    if codigo != 200:
+        raise RuntimeError("lectura del manifiesto con HTTP {}".format(codigo))
+    m = json.loads(cuerpo)
+    if m["version"] != 1:
+        sys.exit("estado: manifiesto de una versión que no conozco: {}".format(m["version"]))
+    return m, etag
+
+
+def escribir_manifiesto(m, etag):
+    """Escribe el manifiesto si sigue siendo el de `etag` (None: si no hay ninguno). Devuelve su ETag; None si no."""
+    with tempfile.NamedTemporaryFile("w") as f:
+        json.dump(m, f, separators=(",", ":"))
+        f.flush()
+        codigo, nuevo, _ = _pedir(_url(MANIFIESTO), ["--max-time", "60", "-T", f.name] + _condicion(etag))
+    if codigo in (409, 412):
+        return None
+    if codigo != 200:
+        raise RuntimeError("escritura del manifiesto con HTTP {}".format(codigo))
+    return nuevo
+
+
+def listar_objetos():
+    """Nombres, relativos al prefijo, de todas las partes que hay en S3."""
+    raiz, nombres, testigo = os.environ["ESTADO_PREFIJO"] + "/", [], ""
+    while True:
+        # Parámetros en orden alfabético: el curl 7.88 de la imagen no los ordena al firmar.
+        codigo, _, xml = _pedir("{}?{}list-type=2&prefix={}".format(
+            _bucket(), testigo, urllib.parse.quote(raiz + "objetos/", safe="")), ["--max-time", "60"])
+        if codigo != 200:
+            raise RuntimeError("listado de S3 con HTTP {}".format(codigo))
+        nombres += [k[len(raiz):] for k in re.findall("<Key>(.*?)</Key>", xml.decode())]
+        siguiente = re.search("<NextContinuationToken>(.*?)</NextContinuationToken>", xml.decode())
+        if not siguiente:
+            return nombres
+        testigo = "continuation-token={}&".format(urllib.parse.quote(siguiente.group(1), safe=""))
+
+
+def borrar_objetos(nombres):
+    for i in range(0, len(nombres), 500):
+        r = _curl(["-f", "-Z", "--parallel-max", "16", "-X", "DELETE"] + [_url(n) for n in nombres[i:i + 500]])
+        if r.returncode != 0:
+            raise RuntimeError("borrado en S3 falló: " + r.stderr.decode(errors="replace").strip())
+
+
+# --- base y publicación ---------------------------------------------------------------------------
+
+def comprobar_techo(ocupa):
+    if MAX_BYTES and ocupa > MAX_BYTES:
+        sys.exit("estado: la copia ocuparía {} bytes, más que el techo ESTADO_MAX_BYTES={}: no se publica".format(
+            ocupa, MAX_BYTES))
+
+
+def ocupan(partes):
+    return sum(tam for _, tam in partes)
+
+
+def subir_parte(objeto, lote):
+    """Una parte de la base, en un proceso del pool: [objeto, bytes]."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tar = os.path.join(tmp, "p.tar.gz")
+        empaquetar(tar, lote)
+        tam = os.path.getsize(tar)
+        subir(tar, objeto)
+    return [objeto, tam]
+
+
+def hacer_base(mientras=lambda: None):
+    """Sube una foto del home entero, por partes y en paralelo, y devuelve [[objeto, bytes], …]. Llama a `mientras` a
+    menudo durante la espera."""
+    gen, partes, en_curso, enviadas = os.urandom(4).hex(), [], [], 0
+    planes = lotes(r for rel, st in recorrer() for r in trozos(rel, st))
+    with concurrent.futures.ProcessPoolExecutor(HILOS, multiprocessing.get_context("fork")) as pool:
+        while True:
+            mientras()
+            lote = next(planes, None) if len(en_curso) < 2 * HILOS else None
+            if lote:
+                en_curso.append(pool.submit(subir_parte, "objetos/{}/b{:05d}.tar.gz".format(gen, enviadas), lote))
+                enviadas += 1
+                continue
+            if not en_curso:
+                return partes
+            try:
+                partes.append(en_curso[0].result(LEASE_TTL / 3))
+            except concurrent.futures.TimeoutError:
+                continue
+            en_curso.pop(0)
+            comprobar_techo(ocupan(partes))
+
+
+def generacion(objeto):
+    return objeto.split("/")[1]
+
+
+def limpiar(vigentes):
+    """Borra de S3 las generaciones que no están en `vigentes`: ningún manifiesto las nombra ya."""
+    borrar_objetos([n for n in listar_objetos() if generacion(n) not in vigentes])
+
+
+# --- órdenes de una vez ---------------------------------------------------------------------------
+
+def _abrir_parte(objeto):
+    """Baja y abre una parte de la base, en un proceso del pool: (enlaces, modos) para el final."""
+    abridor = Abridor(aplazar_enlaces=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        _bajar_y_abrir(abridor, objeto, tmp)
+    return abridor.enlaces, abridor.modos
+
+
+def _bajar_y_abrir(abridor, objeto, tmp):
+    tar = os.path.join(tmp, "p.tar.gz")
+    if not bajar(objeto, tar):
+        raise RuntimeError("falta en S3 una parte del manifiesto: " + objeto)
+    abridor.abrir(tar)
+
+
+def abrir_copia(m):
+    """Base (partes en paralelo) y deltas (en orden) sobre el home."""
+    abridor, enlaces, repetir = Abridor(), [], []
+    with concurrent.futures.ProcessPoolExecutor(HILOS, multiprocessing.get_context("fork")) as pool:
+        for (objeto, _), futuro in [(p, pool.submit(_abrir_parte, p[0])) for p in m["base"]]:
+            try:
+                nuevos, modos = futuro.result()
+            except (OSError, RuntimeError) as e:  # se repite sola al final: sin otra a la vez no hay choque de rutas
+                aviso("repito {}: {}".format(objeto, e))
+                repetir.append(objeto)
+                continue
+            enlaces += nuevos
+            abridor.modos.update(modos)
+    with tempfile.TemporaryDirectory() as tmp:
+        for objeto in repetir:
+            _bajar_y_abrir(abridor, objeto, tmp)
+        abridor.poner_enlaces(enlaces)
+        with concurrent.futures.ThreadPoolExecutor(4 * HILOS) as pool:
+            for i in range(0, len(m["deltas"]), 16 * HILOS):  # se bajan en paralelo, se aplican en orden
+                tanda = [(os.path.join(tmp, str(n)), objeto)
+                         for n, (objeto, _) in enumerate(m["deltas"][i:i + 16 * HILOS])]
+                for (tar, objeto), hay in zip(tanda, pool.map(lambda t: bajar(t[1], t[0]), tanda)):
+                    if not hay:
+                        raise RuntimeError("falta en S3 una parte del manifiesto: " + objeto)
+                    abridor.abrir(tar)
+                    os.unlink(tar)
+    abridor.terminar()
+
+
+def reclamar():
+    """Firma la copia como nuestra y la devuelve: al vigilante anterior, si sigue vivo, le falla el If-Match."""
+    while True:
+        m, etag = leer_manifiesto()
+        if m is None or escribir_manifiesto(dict(m, escritor=ESCRITOR), etag):
+            return m
+
 
 def restaurar():
-    os.makedirs(os.path.dirname(LISTA_DB), exist_ok=True)
+    if not WORKSPACE and Indice().meta("escritor"):
+        return print("estado: este pod ya tiene su home (más nuevo que S3): no restauro", flush=True)
+    guardar_lista([])
+    m = leer_manifiesto()[0] if WORKSPACE else reclamar()
+    if m:
+        abrir_copia(m)
+        guardar_lista(m["dbs"])
+        if not WORKSPACE:
+            # El índice, de lo que ha quedado en disco. El dueño va el último: sin él, la restauración se repite.
+            indice = Indice(nuevo=True)
+            indice.guardar((rel, firma(st), solo_crece(rel) and stat.S_ISREG(st.st_mode) and huella_de(rel, st.st_size))
+                           for rel, st in recorrer())
+            indice.poner_meta(escritor=ESCRITOR)
+        return print("estado: home restaurado desde S3 ({} partes, {} deltas, {} bytes)".format(
+            len(m["base"]), len(m["deltas"]), ocupan(m["base"] + m["deltas"])), flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         tar = os.path.join(tmp, "f.tar.gz")
-        if bajar(tar):
-            abrir(tar, HOME)
-            print("estado: ficheros restaurados desde S3", flush=True)
+        if bajar(ANTERIOR, tar):
+            abridor = Abridor()
+            abridor.abrir(tar)
+            abridor.terminar()
+            print("estado: home restaurado desde el tar del formato anterior", flush=True)
         elif SEMILLA and os.path.isdir(SEMILLA) and os.listdir(SEMILLA):
             # Primera vez: el home del modo PVC pasa entero (bases incluidas; el PVC ya no lo usa nadie).
-            for n in os.listdir(SEMILLA):
-                if n == "lost+found":
-                    continue
-                o, d = os.path.join(SEMILLA, n), os.path.join(HOME, n)
-                if os.path.isdir(o) and not os.path.islink(o):
-                    shutil.copytree(o, d, symlinks=True, dirs_exist_ok=True,
-                                    ignore=shutil.ignore_patterns("*.sock", "*.pid", "*.lock", "*.db-shm"))
-                else:
-                    shutil.copy2(o, d, follow_symlinks=False)
+            shutil.copytree(SEMILLA, HOME, symlinks=True, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("lost+found", "*.sock", "*.pid", "*.lock", "*.db-shm"))
             print("estado: S3 vacío, home sembrado desde " + SEMILLA, flush=True)
         else:
             print("estado: S3 vacío y sin semilla: arranque en limpio", flush=True)
-    # Lista para el initContainer de Litestream: las bases que el tar conoce y que no están ya aquí.
-    dbs = []
-    if os.path.exists(LISTA_DB):
-        with open(LISTA_DB) as f:
-            dbs = [l.strip() for l in f if l.strip()]
-    # dbs.txt viene de S3: solo rutas relativas que queden dentro del home (veredicto de security).
-    dbs = [d for d in dbs if not os.path.isabs(d) and _dentro(HOME, os.path.join(HOME, d))]
-    with open(LISTA_DB, "w") as f:
-        f.write("\n".join(d for d in dbs if not os.path.exists(os.path.join(HOME, d))) + "\n")
-
-
-def subir_ahora():
-    with tempfile.TemporaryDirectory() as tmp:
-        tar = os.path.join(tmp, "f.tar.gz")
-        dbs = empaquetar(HOME, tar)
-        tamano = os.path.getsize(tar)
-        if MAX_BYTES and tamano > MAX_BYTES:
-            sys.exit("estado: el tar del home ocupa {} bytes, más que el techo ESTADO_MAX_BYTES={}: "
-                     "no se sube".format(tamano, MAX_BYTES))
-        tomar_lease()
-        subir(tar)
-    print("estado: home subido a S3 ({} bytes; {} bases {})".format(
-        tamano, len(dbs), "dentro del tar" if "*.db" not in EXCLUIR_BASE else "bajo Litestream"),
-          flush=True)
-    return set(dbs)
 
 
 def subir_una_vez():
-    subir_ahora()
+    tomar_lease()
+    etag = leer_manifiesto()[1]
+    base = hacer_base(mientras=mantener_lease)
+    tomar_lease()
+    m = {"version": 1, "escritor": ESCRITOR, "base": base, "deltas": [], "dbs": []}
+    if not escribir_manifiesto(m, etag):
+        raise RuntimeError("otro escritor ha publicado su copia a la vez: la mía no se publica")
+    print("estado: home subido a S3 ({} partes, {} bytes)".format(len(base), ocupan(base)), flush=True)
+    limpiar({generacion(objeto) for objeto, _ in base})
     tomar_lease(0)
 
 
 def borrar():
-    """Destroy de un workspace (Dani 15-12): borra su copia (tar y lease). Toma antes el lease: con otro
-    escritor vivo no borra."""
+    """Destroy de un workspace (Dani 15-12): borra su copia (partes, manifiesto y lease). Toma antes el lease: con
+    otro escritor vivo no borra."""
     tomar_lease()
-    for nombre in ("ficheros.tar.gz", "ficheros.lock"):
-        r = _curl(["-f", "-X", "DELETE", _url(nombre)])
-        if r.returncode != 0:
-            raise RuntimeError("borrado de {} en S3 falló: {}".format(
-                nombre, r.stderr.decode(errors="replace").strip()))
+    borrar_objetos([MANIFIESTO, ANTERIOR] + listar_objetos() + [LEASE])
     print("estado: copia de S3 borrada ({})".format(os.environ["ESTADO_PREFIJO"]), flush=True)
 
 
-IN_ATTRIB, IN_CLOSE_WRITE = 0x4, 0x8
-IN_MOVED_FROM, IN_MOVED_TO, IN_CREATE, IN_DELETE = 0x40, 0x80, 0x100, 0x200
-IN_Q_OVERFLOW, IN_ISDIR = 0x4000, 0x40000000
-MASCARA = IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
+# --- vigilar --------------------------------------------------------------------------------------
+
+IN_MODIFY, IN_ATTRIB, IN_MOVED_FROM, IN_MOVED_TO = 0x2, 0x4, 0x40, 0x80
+IN_CREATE, IN_DELETE, IN_Q_OVERFLOW, IN_IGNORED = 0x100, 0x200, 0x4000, 0x8000
+IN_ONLYDIR, IN_DONT_FOLLOW, IN_ISDIR = 0x1000000, 0x2000000, 0x40000000
+MASCARA = (IN_MODIFY | IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
+           | IN_ONLYDIR | IN_DONT_FOLLOW)
 EVENTO = struct.Struct("iIII")
 
 
-class Inotify:
-    def __init__(self):
+class Cambios:
+    """Rutas que difieren de lo que hay en S3, según inotify y el índice. Los directorios se revisan poco a poco, sin
+    dejar de leer eventos: revisar el home entero lleva más de lo que aguanta la cola de inotify."""
+
+    def __init__(self, indice):
         self.libc = ctypes.CDLL("libc.so.6", use_errno=True)
         self.fd = self.libc.inotify_init1(os.O_CLOEXEC)
         if self.fd < 0:
             raise OSError(ctypes.get_errno(), "inotify_init1")
-        self.dirs = {}
+        self.indice = indice
+        self.dirs = {}  # watch → ruta
+        self.por_revisar = [""]
+        self.rutas, self.dbs = set(), set()
 
-    def vigilar_arbol(self, raiz):
-        for d, subdirs, _ in os.walk(raiz):
-            subdirs[:] = [s for s in subdirs if not excluido(s)]
-            wd = self.libc.inotify_add_watch(self.fd, d.encode(), MASCARA)
-            if wd >= 0:
-                self.dirs[wd] = d
+    def anotar(self, rel):
+        base = base_de(rel)
+        if not es_db(base):
+            self.rutas.add(rel)
+        elif base in self.dbs:
+            self.quitar_db(base)
+        elif es_sqlite(base):
+            self.dbs.add(base)
 
-    def eventos(self):
-        """Lee lo que haya y dice si algo cuenta como cambio del estado de ficheros."""
-        datos, cambio, i = os.read(self.fd, 65536), False, 0
+    def quitar_db(self, rel):
+        """Si la base ya no está: la copia en frío que pueda haber en S3 tampoco debe volver."""
+        if not os.path.exists(os.path.join(HOME, rel)):
+            self.dbs.remove(rel)
+            self.rutas.add(rel)
+
+    def revisar(self, segundos=0.1):
+        limite = time.monotonic() + segundos
+        while self.por_revisar and time.monotonic() < limite:
+            self.revisar_directorio(self.por_revisar.pop())
+
+    def revisar_directorio(self, d):
+        # El watch va antes de listar: lo que cambie entre medias da un evento.
+        wd = self.libc.inotify_add_watch(self.fd, os.fsencode(os.path.join(HOME, d)), MASCARA)
+        if wd >= 0:
+            self.dirs[wd] = d
+        elif ctypes.get_errno() not in (errno.ENOENT, errno.ENOTDIR, errno.EACCES):
+            # ENOSPC: fs.inotify.max_user_watches, compartido por todo lo que corre con este uid en el nodo.
+            raise OSError(ctypes.get_errno(), "inotify_add_watch (con {} puestos)".format(len(self.dirs)), d)
+        en_s3 = self.indice.hijos(d)
+        for nombre, e in listar(d).items():
+            rel = os.path.join(d, nombre)
+            try:
+                st = e.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                self.por_revisar.append(rel)
+            if en_s3.pop(nombre, None) != firma(st):
+                self.anotar(rel)
+        self.rutas.update(os.path.join(d, n) for n in en_s3)  # lo que S3 tiene y aquí ya no está
+
+    def leer(self):
+        datos, i = os.read(self.fd, 65536), 0
         while i < len(datos):
-            wd, mask, _, largo = EVENTO.unpack_from(datos, i)
-            nombre = datos[i + EVENTO.size:i + EVENTO.size + largo].rstrip(b"\0").decode(errors="replace")
+            wd, mascara, _, largo = EVENTO.unpack_from(datos, i)
+            nombre = os.fsdecode(datos[i + EVENTO.size:i + EVENTO.size + largo].rstrip(b"\0"))
             i += EVENTO.size + largo
-            if mask & IN_Q_OVERFLOW:
-                cambio = True
+            if mascara & IN_Q_OVERFLOW:
+                aviso("la cola de inotify se ha desbordado: reviso el home entero")
+                self.por_revisar = [""]
+            elif mascara & IN_IGNORED:
+                self.dirs.pop(wd, None)
+            elif nombre and wd in self.dirs:
+                rel = os.path.join(self.dirs[wd], nombre)
+                if not excluido(rel):
+                    self.anotar(rel)
+                    if mascara & IN_ISDIR and mascara & (IN_CREATE | IN_MOVED_TO):
+                        self.por_revisar.append(rel)
+
+
+def es_sqlite(rel):
+    try:
+        with open(os.path.join(HOME, rel), "rb") as f:
+            return f.read(16) == b"SQLite format 3\0"
+    except OSError:
+        return False
+
+
+class Hijo:
+    """Una función en otro proceso, para no parar el bucle. `fin` se puede leer cuando acaba, bien o mal."""
+
+    def __init__(self, funcion, *args):
+        self.fin, suyo = multiprocessing.Pipe(duplex=False)
+        self.proc = multiprocessing.get_context("fork").Process(target=self._correr, args=(suyo, funcion, args))
+        self.proc.start()
+        suyo.close()
+
+    @staticmethod
+    def _correr(suyo, funcion, args):
+        os.setsid()  # `matar` se lleva también a los suyos
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        os.nice(10)
+        suyo.send((funcion(*args),))
+
+    def resultado(self):
+        """(valor,), o None si ha fallado (el motivo está en stderr)."""
+        try:
+            return self.fin.recv()
+        except EOFError:
+            return None
+        finally:
+            self.proc.join()
+
+    def matar(self):
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            self.proc.kill()  # aún no había llegado a setsid, o ya ha acabado
+        self.proc.join()
+
+
+class Copia:
+    """La copia en S3 de este home: el manifiesto publicado y lo que falta por subir."""
+
+    def __init__(self, indice, manifiesto, etag):
+        self.indice, self.m, self.etag = indice, manifiesto, etag
+        self.cambios = Cambios(indice)
+        self.gen, self.numero = os.urandom(4).hex(), 0
+        self.hijo = None  # la base nueva o la limpieza que sigue a su publicación: nunca las dos a la vez
+        self.corte = None  # con una base nueva en marcha, cuántos deltas del manifiesto sustituye
+        self.base = None  # la base nueva, subida y sin publicar
+        self.sin_base_hasta = 0.0
+        self.avisadas = set()
+
+    def pendiente(self):
+        """Hay algo que publicar. La primera copia espera a tener el home entero."""
+        if not self.m and self.cambios.por_revisar:
+            return False
+        return bool(self.cambios.rutas or self.base or not self.m or sorted(self.cambios.dbs) != self.m["dbs"])
+
+    def planificar(self, rutas):
+        """(registros que subir, rutas borradas, filas que sobran en el índice)."""
+        registros, borrados, sobran = [], [], []
+        for rel in rutas:
+            try:
+                st = os.lstat(os.path.join(HOME, rel))
+            except (FileNotFoundError, NotADirectoryError):
+                st = None
+            en_s3, cola = self.indice.fila(rel)
+            debajo = [] if st and stat.S_ISDIR(st.st_mode) else self.indice.subarbol(rel)
+            # Con una base en marcha se anota todo lo que falta: la base puede haberlo visto antes de que se borrara.
+            if debajo or (st is None and (en_s3 or self.corte is not None or es_db(rel))):
+                borrados += [rel + s for s in SUFIJOS_DB] if es_db(rel) else [rel]
+                sobran += [rel] + debajo
+            if st is None or firma(st) == en_s3:
                 continue
-            if mask & IN_ISDIR and mask & (IN_CREATE | IN_MOVED_TO) and not excluido(nombre):
-                self.vigilar_arbol(os.path.join(self.dirs.get(wd, HOME), nombre))
-            if not nombre:
-                continue
-            # Una base nueva o borrada cambia dbs.txt; sus escrituras no (eso es de Litestream).
-            if es_db(nombre) and mask & (IN_CREATE | IN_MOVED_TO | IN_DELETE | IN_MOVED_FROM):
-                cambio = True
-            elif not excluido(nombre):
-                cambio = True
-        return cambio
+            desde = 0
+            if cola and stat.S_ISREG(st.st_mode):
+                inodo, tam = map(int, en_s3.split(":")[:2])
+                if inodo == st.st_ino and tam < st.st_size and huella_de(rel, tam) == cola:
+                    desde = tam
+            if rel.endswith("-wal") and rel not in self.avisadas:
+                self.avisadas.add(rel)
+                aviso("SQLite en uso fuera de ESTADO_BASES, su copia puede quedar a medias: " + repr(base_de(rel)))
+            registros += trozos(rel, st, desde, cola if desde else None)
+        return registros, borrados, sobran
+
+    def publicar(self):
+        """Sube lo pendiente como un delta y publica el manifiesto. RuntimeError: se reintenta sin perder nada."""
+        for rel in list(self.cambios.dbs):  # las que se han ido con su carpeta no dan evento
+            self.cambios.quitar_db(rel)
+        rutas = sorted(self.cambios.rutas)  # una carpeta va antes que lo que cuelga de ella
+        registros, borrados, sobran = self.planificar(rutas)
+        m = self.m or {"version": 1, "base": [], "deltas": []}
+        base, deltas = (self.base, m["deltas"][self.corte:]) if self.base else (m["base"], m["deltas"])
+        dbs, nuevas, filas = sorted(self.cambios.dbs), [], []
+        if registros or borrados or self.base or not self.m or dbs != m["dbs"]:
+            tomar_lease()
+            with tempfile.TemporaryDirectory() as tmp:
+                tar = os.path.join(tmp, "p.tar.gz")
+                for lote in lotes(registros) if registros else [[]] if borrados else []:
+                    filas += empaquetar(tar, lote, borrados)
+                    borrados = []
+                    self.numero += 1
+                    nuevas.append(["objetos/{}/d{:06d}.tar.gz".format(self.gen, self.numero), os.path.getsize(tar)])
+                    comprobar_techo(ocupan(base + deltas + nuevas))
+                    mantener_lease()
+                    subir(tar, nuevas[-1][0], renovar=tomar_lease)
+            mantener_lease()
+            self.escribir(dict(version=1, escritor=ESCRITOR, dbs=dbs, base=base or nuevas,
+                               deltas=deltas + nuevas if base else []))
+            if self.base:
+                self.base = self.corte = None
+                self.hijo = Hijo(limpiar, {generacion(o) for o, _ in base} | {self.gen})
+        self.indice.guardar(filas, sobran)
+        self.cambios.rutas.difference_update(rutas)
+        return ocupan(nuevas)
+
+    def escribir(self, m):
+        comprobar_techo(ocupan(m["base"] + m["deltas"]))
+        while True:
+            etag = escribir_manifiesto(m, self.etag)
+            if etag:
+                self.m, self.etag = m, etag
+                return
+            # O una escritura nuestra que sí llegó aunque su respuesta se perdiera, o la copia ya es de otro.
+            actual, self.etag = leer_manifiesto()
+            if not actual or actual["escritor"] != ESCRITOR:
+                sys.exit("estado: la copia de S3 ya es de otro escritor: este home deja de subir")
+
+    def renovar_base(self):
+        """Empieza otra base si los deltas ya pesan demasiado."""
+        base, deltas = ocupan(self.m["base"]), ocupan(self.m["deltas"])
+        tope = base // 4
+        if MAX_BYTES:
+            tope = min(tope, (MAX_BYTES - base) // 2)  # que quepan los deltas de mientras se hace
+        if (self.hijo or self.base or time.monotonic() < self.sin_base_hasta
+                or (deltas <= max(DELTAS_MINIMO, tope) and len(self.m["deltas"]) <= DELTAS_NUMERO)):
+            return
+        print("estado: hago otra base ({} deltas, {} bytes)".format(len(self.m["deltas"]), deltas), flush=True)
+        # Desde aquí los deltas van a otra generación: los de antes se borran con la base que sustituye esta.
+        self.gen, self.corte = os.urandom(4).hex(), len(self.m["deltas"])
+        self.hijo = Hijo(hacer_base)
+
+    def recoger(self):
+        """El hijo ha acabado."""
+        resultado, self.hijo = self.hijo.resultado(), None
+        if self.corte is None:
+            if not resultado:
+                aviso("la limpieza de partes viejas ha fallado: las borra la siguiente")
+        elif resultado:
+            self.base = resultado[0]
+        else:
+            aviso("la base nueva ha fallado: sigo con la anterior")
+            self.corte, self.sin_base_hasta = None, time.monotonic() + ESPERA_BASE
 
 
 class Replica:
-    """Litestream como hijo. Su vigilancia de directorio (0.5.14) no da de alta bases nuevas dentro
-    del pod (recorre / con rutas relativas: «can't make home/orca/... relative to /home/orca»,
-    medido 15-12), así que corre sin `watch` y se relanza cuando cambia el conjunto de bases."""
+    """Litestream como hijo, con las bases una a una: su vigilancia de directorio (0.5.14) no da de alta bases nuevas
+    dentro del pod (medido 15-12) y no sabe excluir rutas. Se relanza cuando cambia el conjunto."""
 
     def __init__(self):
-        self.proc, self.pidfd = None, None
+        self.proc = self.pidfd = None
+        self.dbs = []
+
+    def poner(self, dbs):
+        if LITESTREAM and dbs != self.dbs:
+            print("estado: Litestream con {} bases (antes {})".format(len(dbs), len(self.dbs)), flush=True)
+            self.parar()
+            self.dbs = dbs
+            self.arrancar()
 
     def arrancar(self):
-        self.proc = subprocess.Popen([LITESTREAM, "replicate", "-config", LITESTREAM_CONFIG])
+        if not self.dbs:
+            return
+        comun = {"type": "s3", "bucket": os.environ["ESTADO_BUCKET"], "endpoint": os.environ["ESTADO_ENDPOINT"],
+                 "region": os.environ["ESTADO_REGION"]}
+        # Retención explícita: por defecto Litestream 0.5 guarda 24 h de historial y aquí está la única copia.
+        config = {"snapshot": {"interval": "24h", "retention": "336h"},
+                  "dbs": [{"path": os.path.join(HOME, d),
+                           "replica": dict(comun, path="{}/db/{}".format(os.environ["ESTADO_PREFIJO"], d))}
+                          for d in self.dbs]}
+        ruta = os.path.join(HOME, PROPIO, "litestream.yml")
+        with open(ruta, "w") as f:
+            json.dump(config, f)  # JSON es YAML
+        self.proc = subprocess.Popen([LITESTREAM, "replicate", "-config", ruta, "-no-expand-env"])
         self.pidfd = os.pidfd_open(self.proc.pid)  # legible cuando el hijo muere: sin sondeo
+
+    def revivir(self):
+        aviso("Litestream salió con código {}: lo relanzo".format(self.proc.wait()))
+        time.sleep(1)  # que uno que muere al arrancar no gire en vacío
+        self.parar()
+        self.arrancar()
 
     def parar(self):
         if self.proc and self.proc.poll() is None:
@@ -359,64 +1065,87 @@ class Replica:
             os.close(self.pidfd)
             self.pidfd = None
 
-    def relanzar(self, motivo):
-        print("estado: relanzo Litestream ({})".format(motivo), flush=True)
-        self.parar()
-        self.arrancar()
 
-
-class Parar(Exception):
-    pass
-
-
-def _parar(*_):
-    # Lanzar, no marcar: con PEP 475 el select() bloqueado se reintentaría tras la señal y nunca vería
-    # la marca; la excepción sí lo despierta.
-    raise Parar()
+def abrir_copia_propia(fin):
+    """La copia de este home. Sale con error si la de S3 es de otro escritor."""
+    global ESCRITOR
+    indice = Indice()
+    ESCRITOR = indice.meta("escritor") or ESCRITOR  # el mismo dueño aunque se reinicie el contenedor
+    while True:
+        try:
+            m, etag = leer_manifiesto()
+            break
+        except RuntimeError as e:  # S3 caído: Orca sigue; lo que cambie entretanto lo dirá el índice
+            aviso(str(e))
+            if select.select([fin], [], [], ESPERA_RAFAGA)[0]:
+                sys.exit("estado: parada sin haber llegado a S3")
+    if m and m["escritor"] != ESCRITOR:
+        sys.exit("estado: la copia de S3 es de otro escritor ({}): este home no sube".format(m["escritor"]))
+    if not m:
+        indice = Indice(nuevo=True)  # en S3 no hay nada: lo que diga un índice anterior ya no vale
+    indice.poner_meta(escritor=ESCRITOR)
+    return Copia(indice, m, etag)
 
 
 def vigilar():
-    signal.signal(signal.SIGTERM, _parar)
-    ino = Inotify()
-    ino.vigilar_arbol(HOME)
-    replica = Replica() if LITESTREAM else None
-    try:
-        dbs = set(recorrer(HOME)[1])
-        if replica:
-            replica.arrancar()
-        pendiente = time.monotonic() - ESPERA_MAXIMA  # instante del primer cambio aún sin subir; ya: el arranque
-        while True:
-            espera = None
-            if pendiente is not None:
-                espera = max(0.0, min(ESPERA_RAFAGA, pendiente + ESPERA_MAXIMA - time.monotonic()))
-            fds = [ino.fd] + ([replica.pidfd] if replica else [])
-            listo, _, _ = select.select(fds, [], [], espera)
-            if replica and replica.pidfd in listo:
-                time.sleep(1)  # que un Litestream que muere al arrancar no gire en vacío
-                replica.relanzar("salió con código {}".format(replica.proc.wait()))
+    # La señal es un descriptor más del select(): una subida en marcha acaba, y nada queda a medias.
+    fin = os.eventfd(0)
+    signal.signal(signal.SIGTERM, lambda *_: os.eventfd_write(fin, 1))
+    copia, replica = abrir_copia_propia(fin), Replica()
+    cambios = copia.cambios
+    pendiente = None  # instante del primer cambio aún sin subir
+    while True:
+        espera = 0 if cambios.por_revisar else None
+        if espera is None and pendiente is not None:
+            espera = max(0.0, min(ESPERA_RAFAGA, pendiente + ESPERA_MAXIMA - time.monotonic()))
+        fds = [fin, cambios.fd] + [fd for fd in (replica.pidfd, copia.hijo and copia.hijo.fin) if fd is not None]
+        listo, _, _ = select.select(fds, [], [], espera)
+        if fin in listo:
+            break
+        if replica.pidfd in listo:
+            replica.revivir()
+        if copia.hijo and copia.hijo.fin in listo:
+            copia.recoger()
+        if cambios.fd in listo:
+            cambios.leer()
+        calma = not listo and not cambios.por_revisar
+        cambios.revisar()
+        if pendiente is None and copia.pendiente():
+            pendiente = time.monotonic()
+        elif pendiente is not None and (calma or time.monotonic() - pendiente >= ESPERA_MAXIMA):
+            pendiente = None
+            if not copia.pendiente():
                 continue
-            if listo and ino.eventos() and pendiente is None:
+            try:
+                tam = copia.publicar()
+                copia.renovar_base()
+            except RuntimeError as e:  # S3 caído o lease ajeno: reintenta tras ESPERA_RAFAGA
+                aviso(str(e))
                 pendiente = time.monotonic()
-            if pendiente is not None and (not listo or time.monotonic() - pendiente >= ESPERA_MAXIMA):
-                pendiente = None
-                try:
-                    nuevas = subir_ahora()
-                except RuntimeError as e:  # S3 caído o lease ajeno: reintenta tras ESPERA_RAFAGA
-                    print("estado: " + str(e), file=sys.stderr, flush=True)
-                    pendiente = time.monotonic()
-                    continue
-                if replica and nuevas != dbs:
-                    replica.relanzar("bases: {} → {}".format(len(dbs), len(nuevas)))
-                dbs = nuevas
-    except Parar:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        if replica:
-            replica.parar()
-        subir_ahora()
+                continue
+            if tam:
+                print("estado: {} bytes subidos a S3".format(tam), flush=True)
+            replica.poner(copia.m["dbs"])
+
+    if copia.hijo:
+        copia.hijo.matar()
+    replica.parar()
+    while True:  # hasta que esté todo o el kubelet corte al acabar el grace
+        while select.select([cambios.fd], [], [], 0)[0]:
+            cambios.leer()
         try:
-            tomar_lease(0)  # soltarlo: el pod siguiente sube sin esperar al TTL
+            if copia.pendiente():
+                copia.publicar()
+            if not cambios.por_revisar:
+                break
         except RuntimeError as e:
-            print("estado: " + str(e), file=sys.stderr, flush=True)
+            aviso(str(e))
+            time.sleep(1)
+        cambios.revisar(ESPERA_MAXIMA)
+    try:
+        tomar_lease(0)  # soltarlo: el pod siguiente sube sin esperar al TTL
+    except RuntimeError as e:
+        aviso(str(e))
 
 
 if __name__ == "__main__":
