@@ -50,6 +50,7 @@ daemon:
   pairingAddress: ""
   mobilePairing: false
   nodeSelector: {}
+  affinity: {}
   tolerations: []
   resources:
     requests:
@@ -66,7 +67,7 @@ daemon:
   pathPrefix: ""
   # Claves ssh desde un Secret (cada clave del Secret = un fichero): se instalan con 0600 en un
   # emptyDir montado en mountPath. OpenSSH lee el ~/.ssh del home de passwd (/home/orca en la imagen),
-  # no el de $HOME: por eso no sigue a homePath. Nunca entran en el tar (.ssh en state.exclude).
+  # no el de $HOME: por eso no sigue a homePath. Nunca entran en la copia (.ssh en state.exclude).
   # Vacío = sin claves.
   sshSecret:
     name: ""
@@ -94,12 +95,17 @@ daemon:
     localSize: 20Gi
     # PVC del modo pvc a usar como semilla la primera vez (S3 vacío); vacío = sin semilla.
     seedClaim: ""
-    # Patrones (nombre de fichero o directorio) que no se copian a S3, además de bases, sockets,
-    # locks y temporales, que nunca van en el tar. k8s, src, proyectos, workspaces y .cache son los
-    # repos y cachés regenerables: os.walk entra en los puntos de montaje, así que montarlos aparte
-    # no basta para sacarlos del tar. .ssh: las claves de sshSecret (credenciales, no estado). Un values
-    # que sobrescriba la lista debe repetirlos.
+    # Lo que no se copia a S3, además de sockets, temporales y los locks de Orca. Un patrón con `/` es una
+    # ruta desde el home (`/.netrc`, `.config/gh`); sin ella, el nombre de un fichero o carpeta en cualquier
+    # sitio. `*` también cruza `/`, y ninguno puede llevar comas. k8s, src, proyectos, workspaces y .cache
+    # son los repos y cachés regenerables: la copia entra en los puntos de montaje, así que montarlos aparte
+    # no basta para sacarlos. .ssh: las claves de sshSecret (credenciales, no estado). Un values que
+    # sobrescriba la lista debe repetirlos.
     exclude: [logs, k8s, src, proyectos, workspaces, .cache, .ssh]
+    # Bases SQLite que se escriben con el daemon en marcha, con la misma sintaxis: las replica Litestream, que
+    # abre cada una y le añade sus tablas. Las que no estén aquí se copian como cualquier otro fichero, lo que
+    # solo vale si nadie las está escribiendo (estado-vigilar avisa si ve una en uso).
+    databases: ["*.db"]
     s3:
       # Secret con LITESTREAM_ACCESS_KEY_ID y LITESTREAM_SECRET_ACCESS_KEY, solo para este bucket.
       secretName: ""
@@ -110,13 +116,13 @@ daemon:
       # Prefijo dentro del bucket; vacío = el nombre del release. Único por daemon: dos daemons con el
       # mismo prefijo (p. ej. el mismo nombre de release en dos namespaces) se pisan el estado.
       prefix: ""
-      # Techo del tar del home en bytes, OBLIGATORIO con mode=s3 y sin valor por defecto (ni «sin
-      # techo» ni un número que bloquee la copia de un home real): si el tar pasa de aquí no se sube
-      # y el vigilante sale con error (pod no listo). Ponerlo por encima del tar medido; nunca por
-      # debajo de localSize sin haberlo medido.
+      # Techo de la copia en bytes (la suma comprimida de sus partes, sin las bases), OBLIGATORIO con mode=s3
+      # y sin valor por defecto (ni «sin techo» ni un número que bloquee la copia de un home real): si la
+      # copia pasa de aquí no se publica y el vigilante sale con error (pod no listo). La copia llega a
+      # ocupar 1,25 veces la base medida antes de rehacerse; nunca por debajo de localSize sin haberlo medido.
       maxBytes: ""
-      # Segundos que puede durar un PUT del tar, OBLIGATORIO con mode=s3: holgado sobre la subida
-      # medida. El lease del tar (TTL 30 s) se renueva durante el PUT, así que puede pasar del TTL.
+      # Segundos que puede durar un PUT, OBLIGATORIO con mode=s3. Cada parte lleva como mucho 256 MiB sin
+      # comprimir. El lease de la copia (TTL 30 s) se renueva durante el PUT, así que puede pasar del TTL.
       putTimeout: ""
     resources:
       requests:

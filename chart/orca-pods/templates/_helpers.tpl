@@ -55,6 +55,8 @@ app.kubernetes.io/part-of: orca-pods
 {{- end }}
 - name: ESTADO_EXCLUIR
   value: {{ join "," .Values.daemon.state.exclude | quote }}
+- name: ESTADO_BASES
+  value: {{ join "," .Values.daemon.state.databases | quote }}
 {{- if .Values.daemon.state.seedClaim }}
 - name: ESTADO_SEMILLA
   value: /semilla

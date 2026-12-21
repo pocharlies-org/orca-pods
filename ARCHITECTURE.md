@@ -19,35 +19,44 @@ un pod por workspace»).
 - `chart/orca-pods/files/agentgateway-auth-proxy.js` — copia vendida del proxy de AgentGateway
   (patrón de la casa: cada consumidor guarda la suya; origen
   `k8s-agentgateway-pocharlies@20734a4647052ed5413be2a7d88286ae39d30270, clients/agentgateway-auth-proxy.js`).
-- `chart/orca-pods/files/estado/estado.py` — modo `daemon.state.mode=s3` (INFRA-1774): el home del
-  daemon vive en un `emptyDir` del nodo y se copia a S3. Litestream (binario de la imagen oficial
-  por digest) replica cada SQLite del home; corre como hijo de `estado.py vigilar` (sidecar nativo,
-  imagen del daemon, solo stdlib + curl con SigV4), que lo relanza cuando cambia el conjunto de
-  bases, porque el `watch` de directorio de Litestream 0.5.14 no da de alta bases nuevas dentro del
-  pod. `estado.py` lleva además el resto del home como un tar (`<prefijo>/ficheros.tar.gz`, con la
-  lista de bases dentro) y lo sube al arrancar, tras cada ráfaga de cambios que ve inotify (sin
-  reloj; como mucho cada 10 s si no paran) y al SIGTERM, después de parar Litestream; una subida
-  fallida se reintenta cada 2 s hasta que sale (reintento de un fallo, no sondeo). Al arrancar, dos initContainers restauran: primero el tar (o, con S3 vacío, la semilla
-  `seedClaim`), luego Litestream cada base. Sin volumen atado a un nodo: el pod arranca en cualquier
-  nodo. Un solo escritor: el StatefulSet de una réplica en el caso normal (el pod nuevo no se crea
-  hasta que el viejo termina) y, para el `--force` sobre un nodo vivo, un lease en el bucket por
-  clave: el `lock.json` de Litestream (0.5.14, TTL 30 s, `If-None-Match: *` para tomarlo, `If-Match`
-  para renovarlo) para cada base y el mismo mecanismo en `<prefijo>/ficheros.lock` para el tar:
-  `estado.py` lo renueva antes de cada PUT y cada 10 s mientras dura (hasta `putTimeout`; si una
-  renovación falla corta el PUT antes de que caduque), no sube sin él, lo deja caducar si está
-  ocioso y lo suelta tras la subida del SIGTERM. El prefijo (por defecto el nombre del release) es
-  único por daemon: dos daemons con el mismo se pisan aunque haya lease. Techo:
-  `daemon.state.s3.maxBytes` (obligatorio en modo s3, sin default); un tar mayor no se sube y el
-  vigilante sale con error. Retención:
-  Litestream con snapshot diario y 14 días de historial (explícito en `litestream.yml`); el tar
-  solo tiene la versión actual salvo que el bucket tenga versionado (README). Los repos y
-  worktrees nunca viven bajo el home del daemon: `k8s`, `src`, `proyectos`, `workspaces` y `.cache`
-  van en `daemon.state.exclude` (`os.walk` entra en los puntos de montaje, montarlos no basta).
-  Ventana de pérdida: lo que Litestream y el tar no hayan subido cuando el nodo muere de golpe
-  (medida en INFRA-1774).
+- `chart/orca-pods/files/estado/estado.py` — modo `daemon.state.mode=s3` (INFRA-1774, INFRA-1776): el home del
+  daemon vive en un `emptyDir` del nodo y se copia a S3, sin volumen atado a un nodo: el pod arranca en cualquiera.
+  - **Quién copia qué.** Litestream (binario de la imagen oficial, por digest) replica las SQLite de
+    `daemon.state.databases` en `<prefijo>/db/`; corre como hijo de `estado.py vigilar` (sidecar nativo, imagen del
+    daemon, solo stdlib + curl con SigV4), que le da la lista base a base y lo relanza cuando cambia. `estado.py`
+    lleva el resto del home. Lo de `daemon.state.exclude` no va por ninguno de los dos.
+  - **Formato.** Partes `tar.gz` inmutables en `<prefijo>/objetos/<generación>/` y un `<prefijo>/manifiesto.json`
+    que dice cuáles forman la copia y se escribe el último: una base (el home entero, en partes de hasta 256 MiB sin
+    comprimir) y los deltas en orden. Un delta lleva los ficheros cambiados enteros, solo el trozo nuevo de los que
+    solo crecen (transcripts de Claude y Codex, `*.log`) y la lista de lo borrado.
+  - **Cuándo sube.** Tras cada ráfaga de cambios que ve inotify (sin reloj; como mucho cada 10 s si no paran) y al
+    SIGTERM. Una subida fallida se reintenta cada 2 s hasta que sale (reintento de un fallo, no sondeo). Un índice
+    SQLite junto al home (`.orca-pods-estado/indice.db`) recuerda qué hay en S3: si el sidecar se reinicia o la cola
+    de inotify se desborda, se compara con él y sube solo la diferencia.
+  - **Base nueva.** Cuando los deltas pasan de 1 GiB y de un cuarto de la base, o son 10 000, otro proceso hace una
+    base nueva sin parar los deltas; al publicarla se borran las partes que ya no nombra el manifiesto.
+  - **Restaurar.** Dos initContainers: primero la base (partes en paralelo) y los deltas en orden (o, con S3 vacío, la
+    semilla `seedClaim`), luego Litestream cada base SQLite. Un prefijo con el formato anterior (un solo
+    `ficheros.tar.gz`) se restaura igual y pasa al nuevo con la primera copia. Lo que baja de S3 no es de fiar: no se
+    escribe a través de enlaces, y se ignoran las rutas y enlaces que salen del home y lo excluido.
+  - **Un solo escritor.** En el caso normal lo garantiza el StatefulSet de una réplica (el pod nuevo no se crea hasta
+    que el viejo termina). Para el `--force` sobre un nodo vivo: un lease por clave, el `lock.json` de Litestream
+    (0.5.14, TTL 30 s, `If-None-Match: *` para tomarlo, `If-Match` para renovarlo) para cada base y el mismo mecanismo
+    en `<prefijo>/ficheros.lock` para lo demás: `estado.py` no sube sin él, lo renueva cada 10 s mientras dura un PUT,
+    lo deja caducar si está ocioso y lo suelta tras la subida del SIGTERM. Además el manifiesto lleva el nombre de su
+    escritor y se cambia con `If-Match`: el pod nuevo lo firma antes de restaurar, y al viejo le falla la escritura
+    siguiente y sale con error. El prefijo (por defecto el nombre del release) es único por daemon.
+  - **Techo.** `daemon.state.s3.maxBytes` (obligatorio en modo s3, sin default) es el de la suma de las partes: una
+    copia mayor no se publica y el vigilante sale con error.
+  - **Retención.** Litestream guarda un snapshot diario y 14 días de historial; `estado.py`, solo la copia actual,
+    salvo que el bucket tenga versionado (README).
+  - Los repos y worktrees nunca viven bajo el home del daemon: `k8s`, `src`, `proyectos`, `workspaces` y `.cache` van
+    en `daemon.state.exclude` (la copia entra en los puntos de montaje, montarlos no basta).
+  - Ventana de pérdida: lo que Litestream y `estado.py` no hayan subido cuando el nodo muere de golpe (medida en
+    INFRA-1774).
 - Extensiones del pod del daemon (INFRA-1776), todas apagadas por defecto (render idéntico al de
-  antes): `daemon.homePath` (el home dentro del pod; llega al montaje, a `ESTADO_HOME` y al `dir` de
-  Litestream: migrar un home existente sin reescribir rutas absolutas); `daemon.sshSecret` (init
+  antes): `daemon.homePath` (el home dentro del pod; llega al montaje y a `ESTADO_HOME`:
+  migrar un home existente sin reescribir rutas absolutas); `daemon.sshSecret` (init
   `ssh-claves`: copia las claves de un Secret con 0600 a un `emptyDir` en el `~/.ssh` del home de
   passwd, fuera del estado; un volumen de Secret las deja 0440 y ssh las rechaza);
   `daemon.harnessSetup` (init `harness-alta`: el alta de `harness.setup` también en el daemon, como
@@ -132,9 +141,8 @@ subPath, así que un cambio de ConfigMap lo reinicia, y los pods de workspace si
 - `.github/workflows/ci.yml` (runner `arc-k8s`): `helm lint` + `helm template` con values mínimos
   sin cadenas de esta casa; template con `values-test.yaml`; guardia C1 (grep de cadenas de la casa
   sobre plantillas y `values.yaml`); `bash -n` de los scripts de la receta; `tests/test_estado.py`
-  (qué entra en el tar del estado, la lista de bases, que un tar hostil no escribe fuera del home,
-  y `vigilar` contra un S3 falso: lease del tar con dos vigilantes, reintento tras un fallo de S3,
-  techo, y que las rutas de repos del exclude del chart no entran en el tar).
+  (contra un S3 falso: el home vuelve igual, solo sube lo que cambia, dos vigilantes, S3 caído, techo, base nueva,
+  copia hostil, bases SQLite, workspaces y que las rutas de repos del exclude no entran en la copia).
   `tests/chart-daemon.sh`: las extensiones del daemon (por defecto ninguna aparece; con ellas, cada
   una llega a su sitio) y `helm lint` con todas. `tests/recipe-mac.sh` cubre además los Secrets por
   proyecto de la receta.

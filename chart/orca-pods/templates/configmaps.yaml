@@ -143,19 +143,4 @@ metadata:
 data:
   estado.py: |
 {{ .Files.Get "files/estado/estado.py" | indent 4 }}
-  litestream.yml: |
-    # Explícito: por defecto Litestream 0.5 guarda 24 h de historial y aquí está la única copia.
-    snapshot:
-      interval: 24h
-      retention: 336h
-    dbs:
-      - dir: {{ .Values.daemon.homePath }}
-        pattern: "*.db"
-        recursive: true
-        replica:
-          type: s3
-          bucket: {{ .Values.daemon.state.s3.bucket }}
-          path: {{ .Values.daemon.state.s3.prefix | default .Release.Name }}/db
-          endpoint: {{ .Values.daemon.state.s3.endpoint }}
-          region: {{ .Values.daemon.state.s3.region }}
 {{- end }}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # INFRA-1776 (P1): extensiones del daemon. Con los valores por defecto no aparece ninguna; con ellas, cada
-# una llega a su sitio (homePath a ESTADO_HOME, al montaje y al dir de Litestream; claves ssh; alta del
-# harness; extra*; env.sh). Sin clúster: solo `helm template`.
+# una llega a su sitio (homePath a ESTADO_HOME y al montaje; claves ssh; alta del harness; extra*; env.sh).
+# Sin clúster: solo `helm template`.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CHART="$HERE/../chart/orca-pods"
@@ -33,6 +33,8 @@ daemon:
   envSh: {ORCA_ACTIVADOR_URL: "http://activador:8080"}
   podAnnotations: {ejemplo.com/clave: v1}
   shareProcessNamespace: true
+  affinity: {nodeAffinity: {ejemplo: 1}}
+  state: {exclude: [logs, /.netrc], databases: [".config/orca/*.db", ".codex/*.sqlite"]}
   extraVolumes: [{name: extra-v, emptyDir: {}}, {name: extra-s, secret: {secretName: git-otro}}]
   extraVolumeMounts: [{name: extra-v, mountPath: /extra}]
   extraInitContainers: [{name: extra-init, image: busybox}]
@@ -49,7 +51,7 @@ n() { grep -cE "$1" "$2"; }
 check "por defecto: sin ESTADO_HOME (manda el home de la imagen)" "$(n 'name: ESTADO_HOME' "$T/def.out")" 0
 check "por defecto: home en /home/orca (montajes del daemon)" "$(n 'mountPath: "/home/orca"' "$T/def.out")" 4
 check "por defecto: sin HOME en orca (el de la imagen)" "$(n 'name: HOME$' "$T/def.out")" 0
-check "por defecto: .ssh fuera del tar" "$(helm template t "$CHART" -f "$T/base.yaml" -s templates/daemon.yaml 2>/dev/null | grep -c 'value: "logs,k8s,src,proyectos,workspaces,.cache,.ssh"')" 3
+check "por defecto: .ssh fuera de la copia" "$(helm template t "$CHART" -f "$T/base.yaml" -s templates/daemon.yaml 2>/dev/null | grep -c 'value: "logs,k8s,src,proyectos,workspaces,.cache,.ssh"')" 3
 check "por defecto: sin ssh-claves ni harness-alta" "$(n 'name: (ssh-claves|harness-alta)$' "$T/def.out")" 0
 check "por defecto: sin shareProcessNamespace" "$(n 'shareProcessNamespace' "$T/def.out")" 0
 
@@ -57,8 +59,11 @@ check "por defecto: sin shareProcessNamespace" "$(n 'shareProcessNamespace' "$T/
 check "homePath: ESTADO_HOME en los tres contenedores del estado" "$(grep -A1 'name: ESTADO_HOME$' "$T/ext.out" | grep -c 'value: "/home/otro"')" 3
 check "homePath: HOME del contenedor orca" "$(awk '/- name: orca$/{o=1} o&&/name: HOME$/{getline; print; exit}' "$T/ext.out" | grep -c '"/home/otro"')" 1
 check "homePath: home montado en /home/otro (3 de estado + orca + alta)" "$(n 'mountPath: "/home/otro"' "$T/ext.out")" 5
-check "homePath: dir de Litestream" "$(n '^ +- dir: /home/otro$' "$T/ext-cm.out")" 1
-check "homePath: restauración de bases en el home nuevo" "$(n '/home/otro/.orca-pods-estado/dbs.txt' "$T/ext.out")" 1
+check "homePath: restauración de bases en el home nuevo" "$(n 'lista=/home/otro/.orca-pods-estado/dbs.txt' "$T/ext.out")" 1
+check "por defecto: Litestream lleva los *.db" "$(grep -A1 'name: ESTADO_BASES$' "$T/def.out" | grep -c 'value: "\*.db"')" 3
+check "state.databases y state.exclude" "$(n 'value: "(.config/orca/\*.db,.codex/\*.sqlite|logs,/.netrc)"' "$T/ext.out")" 6
+check "por defecto: sin affinity" "$(n 'affinity:' "$T/def.out")" 0
+check "affinity" "$(n '^      affinity:$|^          ejemplo: 1$' "$T/ext.out")" 2
 check "sshSecret: init ssh-claves y su Secret" "$(n 'name: ssh-claves$|secretName: claves-ssh$' "$T/ext.out")" 2
 check "sshSecret: ~/.ssh de passwd montado en orca, escribible (known_hosts)" "$(awk '/- name: orca$/{o=1} o&&/name: ssh$/{getline; m=$0; getline; if (m ~ /mountPath: \/home\/orca\/.ssh/ && $0 !~ /readOnly/) print "si"; exit}' "$T/ext.out")" si
 check "harnessSetup: init harness-alta con el script compartido y el repo del harness" "$(n 'name: harness-alta$|recipes/harness-alta.sh|https://example.com/harness.git' "$T/ext.out")" 3
