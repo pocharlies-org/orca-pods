@@ -60,6 +60,7 @@ ESPERA_RAFAGA = 2.0  # segundos sin eventos antes de subir: agrupa una ráfaga d
 ESPERA_MAXIMA = 10.0  # con cambios seguidos, sube igual pasado este tiempo (si no, nunca subiría)
 PARTE_BYTES = 256 * 2 ** 20  # datos por parte, sin comprimir; un fichero mayor va en varias
 PARTE_FICHEROS = 20000
+RUTAS_POR_DELTA = 200000  # las demás, en el siguiente: acota la memoria
 DELTAS_MINIMO = 2 ** 30  # otra base cuando los deltas pasan de esto y de un cuarto de la base…
 DELTAS_NUMERO = 10000  # …o son tantos que alargan la restauración
 ESPERA_BASE = 600.0  # segundos hasta volver a intentar una base que ha fallado
@@ -122,7 +123,7 @@ def firma(st):
 
 
 def listar(d):
-    """{nombre: DirEntry} de un directorio del home, sin lo excluido; vacío si ya no está."""
+    """{nombre: DirEntry} de un directorio del home, sin lo excluido; vacío si ya no está, None si no se puede leer."""
     try:
         with os.scandir(os.path.join(HOME, d)) as entradas:
             return {e.name: e for e in entradas if not excluido(os.path.join(d, e.name))}
@@ -130,7 +131,26 @@ def listar(d):
         return {}
     except PermissionError as e:
         aviso("directorio ilegible, no se copia: {}".format(e))
-        return {}
+        return None
+
+
+def es_sqlite(rel):
+    try:
+        with open(os.path.join(HOME, rel), "rb") as f:
+            return f.read(16) == b"SQLite format 3\0"
+    except OSError:
+        return False
+
+
+def admitida(rel):
+    """Ni la ruta ni ninguna de las carpetas en que está son de las excluidas."""
+    partes = rel.split("/")
+    return not any(excluido("/".join(partes[:i])) for i in range(1, len(partes) + 1))
+
+
+def replicada(rel):
+    """Lo lleva Litestream: una base SQLite de ESTADO_BASES o uno de sus ficheros auxiliares."""
+    return es_db(base_de(rel)) and es_sqlite(base_de(rel))
 
 
 def recorrer():
@@ -138,7 +158,7 @@ def recorrer():
     pila = [""]
     while pila:
         d = pila.pop()
-        for nombre, e in listar(d).items():
+        for nombre, e in (listar(d) or {}).items():
             rel = os.path.join(d, nombre)
             try:
                 st = e.stat(follow_symlinks=False)
@@ -146,7 +166,7 @@ def recorrer():
                 continue  # borrado entre medias
             if stat.S_ISDIR(st.st_mode):
                 pila.append(rel)
-            if not es_db(base_de(rel)):
+            if not replicada(rel):
                 yield rel, st
 
 
@@ -302,11 +322,12 @@ def empaquetar(destino, lote, borrados=()):
                         tar.addfile(info, lector)
                         if solo_crece(rel):
                             nueva = huella(lector.cola)
-            except FileNotFoundError:
-                continue  # borrado entre medias: inotify lo ve
-            except PermissionError as e:
-                aviso("ilegible, no se copia: {}".format(e))
-                continue
+            except OSError as e:
+                if e.errno in (errno.EACCES, errno.EPERM):
+                    aviso("ilegible, no se copia: {}".format(e))
+                elif e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.EINVAL):
+                    raise
+                continue  # borrado o cambiado por otra cosa entre medias: inotify lo ve
             filas.append((rel, firma_, nueva))
     return filas
 
@@ -446,7 +467,7 @@ def guardar_lista(dbs):
     os.makedirs(os.path.dirname(LISTA_DB), exist_ok=True)
     with open(LISTA_DB, "w") as f:
         f.writelines(d + "\n" for d in dbs if d and not os.path.isabs(d) and "\n" not in d
-                     and not excluido(d) and _dentro(os.path.join(HOME, d)))
+                     and admitida(d) and _dentro(os.path.join(HOME, d)))
 
 
 # --- S3 con curl ----------------------------------------------------------------------------------
@@ -733,7 +754,7 @@ def restaurar():
         if not WORKSPACE:
             # El índice, de lo que ha quedado en disco. El dueño va el último: sin él, la restauración se repite.
             indice = Indice(nuevo=True)
-            indice.guardar((rel, firma(st), solo_crece(rel) and stat.S_ISREG(st.st_mode) and huella_de(rel, st.st_size))
+            indice.guardar((rel, firma(st), huella_de(rel, st.st_size) if solo_crece(rel) else None)
                            for rel, st in recorrer())
             indice.poner_meta(escritor=ESCRITOR)
         return print("estado: home restaurado desde S3 ({} partes, {} deltas, {} bytes)".format(
@@ -747,8 +768,15 @@ def restaurar():
             print("estado: home restaurado desde el tar del formato anterior", flush=True)
         elif SEMILLA and os.path.isdir(SEMILLA) and os.listdir(SEMILLA):
             # Primera vez: el home del modo PVC pasa entero (bases incluidas; el PVC ya no lo usa nadie).
-            shutil.copytree(SEMILLA, HOME, symlinks=True, dirs_exist_ok=True,
-                            ignore=shutil.ignore_patterns("lost+found", "*.sock", "*.pid", "*.lock", "*.db-shm"))
+            for n in os.listdir(SEMILLA):
+                if n == "lost+found":
+                    continue
+                o, d = os.path.join(SEMILLA, n), os.path.join(HOME, n)
+                if os.path.isdir(o) and not os.path.islink(o):
+                    shutil.copytree(o, d, symlinks=True, dirs_exist_ok=True,
+                                    ignore=shutil.ignore_patterns("*.sock", "*.pid", "*.lock", "*.db-shm"))
+                else:
+                    shutil.copy2(o, d, follow_symlinks=False)
             print("estado: S3 vacío, home sembrado desde " + SEMILLA, flush=True)
         else:
             print("estado: S3 vacío y sin semilla: arranque en limpio", flush=True)
@@ -801,18 +829,13 @@ class Cambios:
 
     def anotar(self, rel):
         base = base_de(rel)
-        if not es_db(base):
-            self.rutas.add(rel)
-        elif base in self.dbs:
-            self.quitar_db(base)
-        elif es_sqlite(base):
+        if replicada(base):
             self.dbs.add(base)
-
-    def quitar_db(self, rel):
-        """Si la base ya no está: la copia en frío que pueda haber en S3 tampoco debe volver."""
-        if not os.path.exists(os.path.join(HOME, rel)):
-            self.dbs.remove(rel)
-            self.rutas.add(rel)
+            return
+        self.rutas.add(rel)
+        if base in self.dbs:  # la base ya no está
+            self.dbs.remove(base)
+            self.rutas.add(base)
 
     def revisar(self, segundos=0.1):
         limite = time.monotonic() + segundos
@@ -827,8 +850,10 @@ class Cambios:
         elif ctypes.get_errno() not in (errno.ENOENT, errno.ENOTDIR, errno.EACCES):
             # ENOSPC: fs.inotify.max_user_watches, compartido por todo lo que corre con este uid en el nodo.
             raise OSError(ctypes.get_errno(), "inotify_add_watch (con {} puestos)".format(len(self.dirs)), d)
-        en_s3 = self.indice.hijos(d)
-        for nombre, e in listar(d).items():
+        entradas, en_s3 = listar(d), self.indice.hijos(d)
+        if entradas is None:
+            return  # sin poder leerlo no se sabe qué falta: lo que hay en S3 se queda
+        for nombre, e in entradas.items():
             rel = os.path.join(d, nombre)
             try:
                 st = e.stat(follow_symlinks=False)
@@ -841,63 +866,62 @@ class Cambios:
         self.rutas.update(os.path.join(d, n) for n in en_s3)  # lo que S3 tiene y aquí ya no está
 
     def leer(self):
-        datos, i = os.read(self.fd, 65536), 0
-        while i < len(datos):
-            wd, mascara, _, largo = EVENTO.unpack_from(datos, i)
-            nombre = os.fsdecode(datos[i + EVENTO.size:i + EVENTO.size + largo].rstrip(b"\0"))
-            i += EVENTO.size + largo
-            if mascara & IN_Q_OVERFLOW:
-                aviso("la cola de inotify se ha desbordado: reviso el home entero")
-                self.por_revisar = [""]
-            elif mascara & IN_IGNORED:
-                self.dirs.pop(wd, None)
-            elif nombre and wd in self.dirs:
-                rel = os.path.join(self.dirs[wd], nombre)
-                if not excluido(rel):
-                    self.anotar(rel)
-                    if mascara & IN_ISDIR and mascara & (IN_CREATE | IN_MOVED_TO):
-                        self.por_revisar.append(rel)
+        """Vacía la cola de eventos."""
+        while select.select([self.fd], [], [], 0)[0]:
+            datos, i = os.read(self.fd, 65536), 0
+            while i < len(datos):
+                wd, mascara, _, largo = EVENTO.unpack_from(datos, i)
+                nombre = os.fsdecode(datos[i + EVENTO.size:i + EVENTO.size + largo].rstrip(b"\0"))
+                i += EVENTO.size + largo
+                self.evento(wd, mascara, nombre)
 
-
-def es_sqlite(rel):
-    try:
-        with open(os.path.join(HOME, rel), "rb") as f:
-            return f.read(16) == b"SQLite format 3\0"
-    except OSError:
-        return False
+    def evento(self, wd, mascara, nombre):
+        if mascara & IN_Q_OVERFLOW:
+            aviso("la cola de inotify se ha desbordado: reviso el home entero")
+            self.por_revisar = [""]
+        elif mascara & IN_IGNORED:
+            self.dirs.pop(wd, None)
+        elif nombre and wd in self.dirs:
+            rel = os.path.join(self.dirs[wd], nombre)
+            if not excluido(rel):
+                self.anotar(rel)
+                if mascara & IN_ISDIR and mascara & (IN_CREATE | IN_MOVED_TO):
+                    self.por_revisar.append(rel)
 
 
 class Hijo:
-    """Una función en otro proceso, para no parar el bucle. `fin` se puede leer cuando acaba, bien o mal."""
+    """Una función en otro proceso, para no parar el bucle. Uno de `fds` se puede leer cuando acaba, bien o mal."""
 
     def __init__(self, funcion, *args):
-        self.fin, suyo = multiprocessing.Pipe(duplex=False)
+        self.tubo, suyo = multiprocessing.Pipe(duplex=False)
         self.proc = multiprocessing.get_context("fork").Process(target=self._correr, args=(suyo, funcion, args))
         self.proc.start()
+        self.fds = [os.pidfd_open(self.proc.pid), self.tubo.fileno()]
         suyo.close()
 
     @staticmethod
     def _correr(suyo, funcion, args):
-        os.setsid()  # `matar` se lleva también a los suyos
+        os.setsid()  # `acabar` se lleva también a los suyos
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         os.nice(10)
         suyo.send((funcion(*args),))
 
-    def resultado(self):
-        """(valor,), o None si ha fallado (el motivo está en stderr)."""
-        try:
-            return self.fin.recv()
-        except EOFError:
-            return None
-        finally:
-            self.proc.join()
-
-    def matar(self):
-        try:
-            os.killpg(self.proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            self.proc.kill()  # aún no había llegado a setsid, o ya ha acabado
+    def acabar(self):
+        """(valor,), o None si ha fallado (el motivo está en stderr) o aún no había terminado."""
+        resultado = None
+        if self.tubo.poll():
+            try:
+                resultado = self.tubo.recv()
+            except EOFError:
+                pass
+        for matar in (lambda: os.killpg(self.proc.pid, signal.SIGKILL), self.proc.kill):
+            try:
+                matar()
+            except ProcessLookupError:
+                pass
         self.proc.join()
+        os.close(self.fds[0])
+        return resultado
 
 
 class Copia:
@@ -906,6 +930,7 @@ class Copia:
     def __init__(self, indice, manifiesto, etag):
         self.indice, self.m, self.etag = indice, manifiesto, etag
         self.cambios = Cambios(indice)
+        self.cambios.dbs.update(d for d in (manifiesto or {}).get("dbs", ()) if admitida(d) and replicada(d))
         self.gen, self.numero = os.urandom(4).hex(), 0
         self.hijo = None  # la base nueva o la limpieza que sigue a su publicación: nunca las dos a la vez
         self.corte = None  # con una base nueva en marcha, cuántos deltas del manifiesto sustituye
@@ -927,6 +952,9 @@ class Copia:
                 st = os.lstat(os.path.join(HOME, rel))
             except (FileNotFoundError, NotADirectoryError):
                 st = None
+            except PermissionError as e:
+                aviso("ilegible, no se copia: {}".format(e))
+                continue
             en_s3, cola = self.indice.fila(rel)
             debajo = [] if st and stat.S_ISDIR(st.st_mode) else self.indice.subarbol(rel)
             # Con una base en marcha se anota todo lo que falta: la base puede haberlo visto antes de que se borrara.
@@ -949,8 +977,8 @@ class Copia:
     def publicar(self):
         """Sube lo pendiente como un delta y publica el manifiesto. RuntimeError: se reintenta sin perder nada."""
         for rel in list(self.cambios.dbs):  # las que se han ido con su carpeta no dan evento
-            self.cambios.quitar_db(rel)
-        rutas = sorted(self.cambios.rutas)  # una carpeta va antes que lo que cuelga de ella
+            self.cambios.anotar(rel)
+        rutas = sorted(self.cambios.rutas)[:RUTAS_POR_DELTA]  # una carpeta va antes que lo que cuelga de ella
         registros, borrados, sobran = self.planificar(rutas)
         m = self.m or {"version": 1, "base": [], "deltas": []}
         base, deltas = (self.base, m["deltas"][self.corte:]) if self.base else (m["base"], m["deltas"])
@@ -973,9 +1001,10 @@ class Copia:
             if self.base:
                 self.base = self.corte = None
                 self.hijo = Hijo(limpiar, {generacion(o) for o, _ in base} | {self.gen})
-        self.indice.guardar(filas, sobran)
+            print("estado: subidas {} rutas y {} borradas en {} bytes".format(len(filas), len(sobran), ocupan(nuevas)),
+                  flush=True)
+            self.indice.guardar(filas, sobran)
         self.cambios.rutas.difference_update(rutas)
-        return ocupan(nuevas)
 
     def escribir(self, m):
         comprobar_techo(ocupan(m["base"] + m["deltas"]))
@@ -1005,12 +1034,13 @@ class Copia:
 
     def recoger(self):
         """El hijo ha acabado."""
-        resultado, self.hijo = self.hijo.resultado(), None
+        resultado, self.hijo = self.hijo.acabar(), None
         if self.corte is None:
             if not resultado:
                 aviso("la limpieza de partes viejas ha fallado: las borra la siguiente")
         elif resultado:
             self.base = resultado[0]
+            self.cambios.leer()  # lo borrado mientras se hacía se apunta antes de publicarla
         else:
             aviso("la base nueva ha fallado: sigo con la anterior")
             self.corte, self.sin_base_hasta = None, time.monotonic() + ESPERA_BASE
@@ -1050,20 +1080,24 @@ class Replica:
     def revivir(self):
         aviso("Litestream salió con código {}: lo relanzo".format(self.proc.wait()))
         time.sleep(1)  # que uno que muere al arrancar no gire en vacío
-        self.parar()
+        self.esperar()
         self.arrancar()
 
     def parar(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()  # SIGTERM: Litestream sincroniza lo pendiente antes de salir
+        if self.proc:
+            self.proc.terminate()
+        self.esperar()
+
+    def esperar(self):
+        """Tras el SIGTERM Litestream sincroniza lo pendiente antes de salir."""
+        if self.proc:
             try:
                 self.proc.wait(timeout=20)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait()
-        if self.pidfd is not None:
             os.close(self.pidfd)
-            self.pidfd = None
+            self.proc = self.pidfd = None
 
 
 def abrir_copia_propia(fin):
@@ -1082,6 +1116,7 @@ def abrir_copia_propia(fin):
     if m and m["escritor"] != ESCRITOR:
         sys.exit("estado: la copia de S3 es de otro escritor ({}): este home no sube".format(m["escritor"]))
     if not m:
+        indice.con.close()
         indice = Indice(nuevo=True)  # en S3 no hay nada: lo que diga un índice anterior ya no vale
     indice.poner_meta(escritor=ESCRITOR)
     return Copia(indice, m, etag)
@@ -1092,19 +1127,37 @@ def vigilar():
     fin = os.eventfd(0)
     signal.signal(signal.SIGTERM, lambda *_: os.eventfd_write(fin, 1))
     copia, replica = abrir_copia_propia(fin), Replica()
-    cambios = copia.cambios
-    pendiente = None  # instante del primer cambio aún sin subir
+    try:
+        replica.poner(sorted(copia.cambios.dbs))
+        atender(fin, copia, replica)
+        if replica.proc:
+            replica.proc.terminate()  # a la vez que el último delta: el grace es uno para los dos
+        despedir(copia)
+        replica.esperar()
+        try:
+            tomar_lease(0)  # soltarlo: el pod siguiente sube sin esperar al TTL
+        except RuntimeError as e:
+            aviso(str(e))
+    finally:
+        if copia.hijo:
+            copia.hijo.acabar()
+
+
+def atender(fin, copia, replica):
+    """Sube lo que cambia hasta que llega el SIGTERM."""
+    cambios, pendiente = copia.cambios, None  # pendiente: instante del primer cambio aún sin subir
     while True:
         espera = 0 if cambios.por_revisar else None
         if espera is None and pendiente is not None:
             espera = max(0.0, min(ESPERA_RAFAGA, pendiente + ESPERA_MAXIMA - time.monotonic()))
-        fds = [fin, cambios.fd] + [fd for fd in (replica.pidfd, copia.hijo and copia.hijo.fin) if fd is not None]
+        hijo = copia.hijo.fds if copia.hijo else []
+        fds = [fin, cambios.fd] + hijo + ([replica.pidfd] if replica.proc else [])
         listo, _, _ = select.select(fds, [], [], espera)
         if fin in listo:
-            break
+            return
         if replica.pidfd in listo:
             replica.revivir()
-        if copia.hijo and copia.hijo.fin in listo:
+        if set(hijo) & set(listo):
             copia.recoger()
         if cambios.fd in listo:
             cambios.leer()
@@ -1114,38 +1167,28 @@ def vigilar():
             pendiente = time.monotonic()
         elif pendiente is not None and (calma or time.monotonic() - pendiente >= ESPERA_MAXIMA):
             pendiente = None
-            if not copia.pendiente():
-                continue
             try:
-                tam = copia.publicar()
+                copia.publicar()
                 copia.renovar_base()
+                replica.poner(copia.m["dbs"])
             except RuntimeError as e:  # S3 caído o lease ajeno: reintenta tras ESPERA_RAFAGA
                 aviso(str(e))
                 pendiente = time.monotonic()
-                continue
-            if tam:
-                print("estado: {} bytes subidos a S3".format(tam), flush=True)
-            replica.poner(copia.m["dbs"])
 
-    if copia.hijo:
-        copia.hijo.matar()
-    replica.parar()
-    while True:  # hasta que esté todo o el kubelet corte al acabar el grace
-        while select.select([cambios.fd], [], [], 0)[0]:
-            cambios.leer()
+
+def despedir(copia):
+    """Lo que quede por subir. Insiste hasta conseguirlo o hasta que el kubelet corte al acabar el grace."""
+    while True:
+        copia.cambios.leer()
+        copia.cambios.revisar(ESPERA_MAXIMA)
         try:
             if copia.pendiente():
                 copia.publicar()
-            if not cambios.por_revisar:
-                break
+            elif not copia.cambios.por_revisar:
+                return
         except RuntimeError as e:
             aviso(str(e))
             time.sleep(1)
-        cambios.revisar(ESPERA_MAXIMA)
-    try:
-        tomar_lease(0)  # soltarlo: el pod siguiente sube sin esperar al TTL
-    except RuntimeError as e:
-        aviso(str(e))
 
 
 if __name__ == "__main__":
