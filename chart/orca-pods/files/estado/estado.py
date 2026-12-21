@@ -97,22 +97,27 @@ def patrones(lista):
     return casa
 
 
-EXCLUIR_BASE = ["*.sock", "lost+found", PROPIO]
-if not WORKSPACE:
-    # Lo que escriben los procesos vivos del daemon. Los demás `*.lock` son de los repos (yarn.lock, bun.lock…).
-    EXCLUIR_BASE += ["*.tmp", "*-litestream", ".config/orca/*.lock", ".config/orca/*.pid"]
-excluido = patrones(EXCLUIR_BASE + os.environ.get("ESTADO_EXCLUIR", "").split(","))
-es_db = patrones(os.environ.get("ESTADO_BASES", "").split(","))
-# Lo que solo se escribe por el final: del que ya está en S3 se sube solo el trozo nuevo.
-solo_crece = patrones([".claude/projects/*.jsonl", ".codex/sessions/*.jsonl", "*.log"])
-
-
 SUFIJOS_DB = ("", "-wal", "-shm", "-journal")
 
 
 def base_de(rel):
     """La base SQLite a la que pertenece un fichero -wal, -shm o -journal; los demás, ellos mismos."""
     return re.sub(r"-(wal|shm|journal)$", "", rel)
+
+
+EXCLUIR_BASE = ["*.sock", "lost+found", PROPIO]
+if not WORKSPACE:
+    # Lo que escriben los procesos vivos del daemon. Los demás `*.lock` son de los repos (yarn.lock, bun.lock…).
+    EXCLUIR_BASE += ["*.tmp", "*-litestream", ".config/orca/*.lock", ".config/orca/*.pid"]
+_excluido = patrones(EXCLUIR_BASE + os.environ.get("ESTADO_EXCLUIR", "").split(","))
+es_db = patrones(os.environ.get("ESTADO_BASES", "").split(","))
+# Lo que solo se escribe por el final: del que ya está en S3 se sube solo el trozo nuevo.
+solo_crece = patrones([".claude/projects/*.jsonl", ".codex/sessions/*.jsonl", "*.log"])
+
+
+def excluido(rel):
+    """No va en la copia. Una SQLite excluida se lleva sus -wal, -shm y -journal: tienen sus datos."""
+    return _excluido(rel) or _excluido(base_de(rel))
 
 
 def firma(st):
@@ -123,7 +128,7 @@ def firma(st):
 
 
 def listar(d):
-    """{nombre: DirEntry} de un directorio del home, sin lo excluido; vacío si ya no está, None si no se puede leer."""
+    """{nombre: DirEntry} de un directorio del home, sin lo excluido; vacío si ya no está, None si es ilegible."""
     try:
         with os.scandir(os.path.join(HOME, d)) as entradas:
             return {e.name: e for e in entradas if not excluido(os.path.join(d, e.name))}
@@ -365,11 +370,18 @@ class Abridor:
         return self.carpetas[rel]
 
     def admite(self, rel):
-        """Ruta relativa sin `..`, no excluida, y su carpeta tampoco."""
+        """Ruta relativa sin `..`, no excluida, y su carpeta tampoco. Deja hecha su carpeta."""
         if os.path.isabs(rel) or os.path.normpath(rel) != rel or rel.split("/")[0] in ("..", ".") or excluido(rel):
             aviso("entrada ignorada (excluida o fuera del home): " + repr(rel))
             return False
         return self.carpeta(os.path.dirname(rel))
+
+    def borrar(self, rel):
+        carpeta = os.path.join(os.path.realpath(HOME), os.path.dirname(rel)).rstrip("/")
+        if os.path.isabs(rel) or os.path.basename(rel) in ("", ".", "..") or os.path.realpath(carpeta) != carpeta:
+            return  # ya no está, o se llegaría a través de un enlace
+        quitar(os.path.join(carpeta, os.path.basename(rel)))
+        self.olvidar(rel)
 
     def crear_carpeta(self, ruta):
         try:
@@ -399,9 +411,7 @@ class Abridor:
             for m in tar:
                 if m.name == BORRADOS:
                     for rel in json.loads(tar.extractfile(m).read()):
-                        if self.admite(rel):
-                            quitar(os.path.join(HOME, rel))
-                            self.olvidar(rel)
+                        self.borrar(rel)
                 elif m.name == PROPIO + "/dbs.txt":  # solo en el formato anterior
                     guardar_lista(tar.extractfile(m).read().decode().split("\n"))
                 elif m.isdir():

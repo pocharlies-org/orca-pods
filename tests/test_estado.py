@@ -1,79 +1,54 @@
-"""estado.py: qué entra en el tar, la lista de bases y que abrir() no deja salir del home; y vigilar
-contra un S3 falso: lease del tar, reintento de la subida fallida, techo y rutas de repos fuera."""
+"""estado.py contra un S3 falso (http, ETag, escrituras condicionales, listado por páginas): la copia de un home vuelve
+igual, solo sube lo que cambia, y ni un segundo escritor, ni un S3 caído, ni una copia hostil la estropean."""
+import atexit
+import hashlib
+import importlib.util
 import io
 import json
+import multiprocessing.util  # antes que nuestros atexit: el suyo espera a los hijos y tiene que ir después
 import os
+import re
+import shutil
+import signal
 import socket
+import sqlite3
+import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "chart", "orca-pods", "files", "estado"))
-import estado  # noqa: E402
+RAIZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "chart", "orca-pods")
+TMP = tempfile.mkdtemp()
+atexit.register(lambda: tirar(TMP))
+os.environ.update(ESTADO_BUCKET="b", ESTADO_REGION="r", ESTADO_ENDPOINT="no-se-usa", LITESTREAM_ACCESS_KEY_ID="x",
+                  LITESTREAM_SECRET_ACCESS_KEY="y")
 
-with tempfile.TemporaryDirectory() as tmp:
-    home = os.path.join(tmp, "home")
-    for rel, datos in {
-        ".config/orca/orca-e2ee-keypair.json": "k",
-        ".config/orca/agent-session-domain.db": "db",
-        ".config/orca/agent-session-domain.db-wal": "wal",
-        ".config/orca/agent-hooks/last-status.db": "db",
-        ".config/orca/daemon/x.json.63.1.tmp": "tmp",
-        ".config/orca/orcad.lock": "l",
-        "lost+found/basura": "b",
-    }.items():
-        ruta = os.path.join(home, rel)
-        os.makedirs(os.path.dirname(ruta), exist_ok=True)
-        with open(ruta, "w") as f:
-            f.write(datos)
-    os.symlink("orca-e2ee-keypair.json", os.path.join(home, ".config/orca/enlace"))
-    s = socket.socket(socket.AF_UNIX)
-    s.bind(os.path.join(home, ".config/orca/d.sock"))
 
-    tar = os.path.join(tmp, "f.tar.gz")
-    dbs = estado.empaquetar(home, tar)
-    assert dbs == [".config/orca/agent-hooks/last-status.db", ".config/orca/agent-session-domain.db"], dbs
-    with tarfile.open(tar) as t:
-        nombres = sorted(t.getnames())
-    assert nombres == [".config/orca/enlace", ".config/orca/orca-e2ee-keypair.json",
-                       ".orca-pods-estado/dbs.txt"], nombres
+def cargar(**entorno):
+    """Un estado.py con su propia configuración, que lee del entorno al importarse."""
+    os.environ.update(entorno)
+    spec = importlib.util.spec_from_file_location("estado_{}".format(len(sys.modules)),
+                                                  os.path.join(RAIZ, "files", "estado", "estado.py"))
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = m  # los procesos del pool reciben sus funciones por nombre
+    spec.loader.exec_module(m)
+    for k in entorno:
+        del os.environ[k]
+    m._bucket = lambda: "http://{}/b".format(open(ENDPOINT).read())
+    m.ESPERA_RAFAGA, m.ESPERA_MAXIMA = 0.3, 1.5
+    return m
 
-    destino = os.path.join(tmp, "nuevo")
-    os.makedirs(destino)
-    estado.abrir(tar, destino)
-    assert open(os.path.join(destino, ".config/orca/orca-e2ee-keypair.json")).read() == "k"
-    assert os.readlink(os.path.join(destino, ".config/orca/enlace")) == "orca-e2ee-keypair.json"
-    assert open(os.path.join(destino, ".orca-pods-estado/dbs.txt")).read().split() == dbs
 
-    # Un tar hostil: ruta con .., enlace absoluto hacia fuera. Se ignoran; lo válido se abre.
-    malo = os.path.join(tmp, "malo.tar.gz")
-    with tarfile.open(malo, "w:gz") as t:
-        for nombre in ("../fuera.txt", "bien.txt"):
-            info = tarfile.TarInfo(nombre)
-            info.size = 1
-            t.addfile(info, io.BytesIO(b"x"))
-        enlace = tarfile.TarInfo("enlace-fuera")
-        enlace.type, enlace.linkname = tarfile.SYMTYPE, "/etc/passwd"
-        t.addfile(enlace)
-    otro = os.path.join(tmp, "otro")
-    os.makedirs(otro)
-    estado.abrir(malo, otro)
-    assert sorted(os.listdir(otro)) == ["bien.txt"], os.listdir(otro)
-    assert not os.path.exists(os.path.join(tmp, "fuera.txt"))
+# --- S3 falso -------------------------------------------------------------------------------------
 
-print("test_estado: ok")
-
-# --- vigilar contra un S3 falso (http, ETag y escrituras condicionales como S3) ---------------------
-import hashlib  # noqa: E402
-import multiprocessing  # noqa: E402
-import re  # noqa: E402
-import subprocess  # noqa: E402
-import threading  # noqa: E402
-import time  # noqa: E402
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
-
-objetos, puts_tar, cerrojo = {}, [], threading.Lock()
-retraso_tar = [0]  # segundos que tarda un PUT del tar en el S3 falso
+objetos, puts, cerrojo = {}, [], threading.Lock()
+retraso = {}  # trozo de ruta → segundos que tarda su PUT
+averia = set()  # trozos de ruta cuyo PUT da 500
 
 
 class S3Falso(BaseHTTPRequestHandler):
@@ -91,25 +66,37 @@ class S3Falso(BaseHTTPRequestHandler):
         self.wfile.write(cuerpo)
 
     def do_GET(self):
+        ruta, _, consulta = self.path.partition("?")
+        if consulta:
+            return self._listar(ruta, dict(urllib.parse.parse_qsl(consulta)))
         with cerrojo:
-            obj = objetos.get(self.path)
+            obj = objetos.get(ruta)
         self._responder(200, *obj) if obj else self._responder(404)
+
+    def _listar(self, bucket, q):
+        with cerrojo:
+            claves = sorted(k[len(bucket) + 1:] for k in objetos if k.startswith(bucket + "/" + q["prefix"]))
+        desde = int(q.get("continuation-token", 0))
+        pagina = "".join("<Key>{}</Key>".format(k) for k in claves[desde:desde + 3])
+        if desde + 3 < len(claves):
+            pagina += "<NextContinuationToken>{}</NextContinuationToken>".format(desde + 3)
+        self._responder(200, "<ListBucketResult>{}</ListBucketResult>".format(pagina).encode())
 
     def do_PUT(self):
         cuerpo = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        if self.path.endswith("/ficheros.tar.gz"):
-            time.sleep(retraso_tar[0])
+        time.sleep(next((s for r, s in list(retraso.items()) if r in self.path), 0))
+        if any(r in self.path for r in averia):
+            return self._responder(500)
         with cerrojo:
             actual = objetos.get(self.path)
             if self.headers.get("If-None-Match") == "*" and actual:
                 return self._responder(412)
             if self.headers.get("If-Match") is not None and (not actual or actual[1] != self.headers["If-Match"]):
                 return self._responder(412)
-            objetos[self.path] = (cuerpo, '"{}"'.format(hashlib.md5(cuerpo).hexdigest()))
-            if self.path.endswith("/ficheros.tar.gz"):
-                puts_tar.append((self.path, cuerpo))
-        self._responder(200)
-
+            etag = '"{}"'.format(hashlib.md5(cuerpo).hexdigest())
+            objetos[self.path] = (cuerpo, etag)
+            puts.append((self.path, len(cuerpo)))
+        self._responder(200, etag=etag)
 
     def do_DELETE(self):
         with cerrojo:
@@ -118,18 +105,10 @@ class S3Falso(BaseHTTPRequestHandler):
 
 
 servidor = ThreadingHTTPServer(("127.0.0.1", 0), S3Falso)
+servidor.daemon_threads = True
 threading.Thread(target=servidor.serve_forever, daemon=True).start()
-BIEN = "127.0.0.1:{}".format(servidor.server_address[1])
-MAL = "127.0.0.1:1"  # nada escucha: curl falla al conectar
-
-TMP = tempfile.mkdtemp()
-ENDPOINT = os.path.join(TMP, "endpoint")  # el hijo lo relee en cada petición: se cambia en caliente
-os.environ.update(ESTADO_BUCKET="b", ESTADO_REGION="r", LITESTREAM_ACCESS_KEY_ID="x",
-                  LITESTREAM_SECRET_ACCESS_KEY="y")
-estado._url = lambda nombre="ficheros.tar.gz": "http://{}/b/{}/{}".format(
-    open(ENDPOINT).read(), os.environ["ESTADO_PREFIJO"], nombre)
-estado.EXCLUIR = estado.EXCLUIR_BASE
-estado.MAX_BYTES = 0
+BIEN, MAL = "127.0.0.1:{}".format(servidor.server_address[1]), "127.0.0.1:1"  # en el 1 no escucha nadie
+ENDPOINT = os.path.join(TMP, "endpoint")  # se relee en cada petición: se cambia en caliente, también en los hijos
 
 
 def endpoint(e):
@@ -137,196 +116,602 @@ def endpoint(e):
         f.write(e)
 
 
-def nombres(datos):
-    with tarfile.open(fileobj=io.BytesIO(datos)) as t:
-        return sorted(t.getnames())
+# --- ayudas ---------------------------------------------------------------------------------------
 
-
-def tar_en_s3(prefijo):
-    with cerrojo:
-        obj = objetos.get("/b/{}/ficheros.tar.gz".format(prefijo))
-    return nombres(obj[0]) if obj else None
-
-
-def esperar(cond, segundos=8):
-    fin = time.monotonic() + segundos
-    while time.monotonic() < fin:
-        if cond():
-            return True
-        time.sleep(0.2)
-    return False
-
-
-def escribir(ruta, datos):
+def escribir(home, rel, datos, modo="wb"):
+    ruta = os.path.join(home, rel)
     os.makedirs(os.path.dirname(ruta), exist_ok=True)
-    with open(ruta, "wb") as f:
+    with open(ruta, modo) as f:
         f.write(datos)
 
 
-def vigilante(nombre, prefijo, escritor):
-    home = os.path.join(TMP, nombre)
-    escribir(os.path.join(home, nombre + ".txt"), b"x")
-    estado.HOME, estado.ESCRITOR = home, escritor
+def arbol(home):
+    """{ruta: (tipo, permisos, contenido)} del home, sin la carpeta del propio script."""
+    r = {}
+    for d, dirs, nombres in os.walk(home):
+        if ".orca-pods-estado" in dirs:
+            dirs.remove(".orca-pods-estado")
+        for n in dirs + nombres:
+            ruta = os.path.join(d, n)
+            st, rel = os.lstat(ruta), os.path.relpath(ruta, home)
+            if stat.S_ISLNK(st.st_mode):
+                r[rel] = ("enlace", os.readlink(ruta))
+            elif stat.S_ISDIR(st.st_mode):
+                r[rel] = ("carpeta", oct(st.st_mode & 0o777))
+            elif stat.S_ISREG(st.st_mode):
+                r[rel] = ("fichero", oct(st.st_mode & 0o777), int(st.st_mtime), open(ruta, "rb").read())
+    return r
+
+
+def igual(home, copia, menos=()):
+    """`copia` tiene lo mismo que `home`, salvo las rutas de `menos`."""
+    esperado = {k: v for k, v in arbol(home).items() if not any(k == m or k.startswith(m + "/") for m in menos)}
+    tiene = arbol(copia)
+    distintas = [k for k in sorted(set(esperado) | set(tiene)) if esperado.get(k) != tiene.get(k)]
+    assert not distintas, distintas[:10]
+
+
+def tirar(home):
+    """Borra un home aunque tenga carpetas sin permiso de escritura."""
+    for d, _, _ in os.walk(home):
+        os.chmod(d, 0o700)
+    shutil.rmtree(home)
+
+
+def leer(prefijo, nombre="manifiesto.json"):
+    with cerrojo:
+        obj = objetos.get("/b/{}/{}".format(prefijo, nombre))
+    return json.loads(obj[0]) if obj else None
+
+
+def rutas(prefijo):
+    """Rutas de todas las partes del manifiesto (y `-ruta` de cada borrado)."""
+    r, m = [], leer(prefijo) or {"base": [], "deltas": []}
+    for objeto, tam in m["base"] + m["deltas"]:
+        with cerrojo:
+            datos = objetos["/b/{}/{}".format(prefijo, objeto)][0]
+        assert len(datos) == tam, objeto
+        with tarfile.open(fileobj=io.BytesIO(datos)) as t:
+            for e in t:
+                if e.name.endswith("/borrados.json"):
+                    r += ["-" + b for b in json.loads(t.extractfile(e).read())]
+                else:
+                    r.append(e.name)
+    return r
+
+
+def subido(prefijo, desde=0):
+    """Bytes de partes subidos al prefijo a partir del PUT número `desde`."""
+    return sum(n for ruta, n in puts[desde:] if ruta.startswith("/b/{}/objetos/".format(prefijo)))
+
+
+def esperar(cond, que, segundos=15):
+    fin = time.monotonic() + segundos
+    while not cond():
+        assert time.monotonic() < fin, "no ha pasado: " + que
+        time.sleep(0.05)
+
+
+def casa(m, nombre, prefijo):
+    m.HOME = os.path.join(TMP, nombre)
+    m.LISTA_DB = os.path.join(m.HOME, ".orca-pods-estado", "dbs.txt")
+    os.makedirs(m.HOME, exist_ok=True)
     os.environ["ESTADO_PREFIJO"] = prefijo
-    p = multiprocessing.get_context("fork").Process(target=estado.vigilar, daemon=True)
+    return m.HOME
+
+
+procesos = []
+
+
+def lanzar(m, funcion="vigilar"):
+    """Una orden en otro proceso, con la configuración que tenga `m` ahora y un escritor nuevo, como un pod."""
+    m.ESCRITOR = "pod-{}".format(len(procesos))
+    p = multiprocessing.get_context("fork").Process(target=getattr(m, funcion))
     p.start()
-    return p, home
+    procesos.append(p)
+    return p
 
 
-# A6: dos vigilantes contra el mismo prefijo: solo sube el dueño del lease, el otro no hace PUT.
-endpoint(BIEN)
-a, home_a = vigilante("a", "doble", "escritor-a")
-assert esperar(lambda: tar_en_s3("doble")), "A no subió al arrancar"
-b, home_b = vigilante("b", "doble", "escritor-b")
-escribir(os.path.join(home_b, "b2.txt"), b"x")
-escribir(os.path.join(home_a, "a2.txt"), b"x")
-assert esperar(lambda: "a2.txt" in tar_en_s3("doble")), "A no subió su cambio"
-time.sleep(3)  # B ha tenido arranque, un evento y un reintento para intentarlo
-de_b = [n for p_, c in puts_tar if p_ == "/b/doble/ficheros.tar.gz" for n in nombres(c) if n.startswith("b")]
-assert not de_b, "B subió el tar sin el lease: {}".format(de_b)
-b.kill()
-a.terminate()
-a.join(10)
-assert a.exitcode == 0, a.exitcode
-assert json.loads(objetos["/b/doble/ficheros.lock"][0])["caduca"] <= time.time(), "A no soltó el lease"
-
-# A8: S3 caído durante el único evento; vuelve S3 y la subida sale sin un segundo evento.
-endpoint(BIEN)
-v, home_v = vigilante("v", "reintento", "escritor-v")
-assert esperar(lambda: tar_en_s3("reintento")), "no subió al arrancar"
-endpoint(MAL)
-escribir(os.path.join(home_v, "nuevo.txt"), b"x")
-time.sleep(3)  # la subida del evento falla
-assert "nuevo.txt" not in tar_en_s3("reintento")
-endpoint(BIEN)
-assert esperar(lambda: "nuevo.txt" in tar_en_s3("reintento")), "no reintentó la subida fallida"
-v.terminate()
-v.join(10)
-
-# A11: techo pequeño y un fichero nuevo: el vigilante sale con error y el bucket no cambia.
-endpoint(BIEN)
-estado.MAX_BYTES = 4096
-t_, home_t = vigilante("t", "techo", "escritor-t")
-assert esperar(lambda: tar_en_s3("techo")), "no subió al arrancar"
-antes = objetos["/b/techo/ficheros.tar.gz"]
-escribir(os.path.join(home_t, "grande.bin"), os.urandom(64 * 1024))
-t_.join(10)
-assert t_.exitcode not in (None, 0), "el vigilante no reventó al pasar el techo: {}".format(t_.exitcode)
-assert objetos["/b/techo/ficheros.tar.gz"] == antes, "el bucket cambió por encima del techo"
-estado.MAX_BYTES = 0
-
-# A11: el techo vive en los values, sin default en el chart, y el de la instancia de prueba deja
-# pasar lo que el techo pequeño rechaza y no queda por debajo del disco local (no bloquea la copia).
-raiz = os.path.join(os.path.dirname(__file__), "..", "chart", "orca-pods")
+def parar(p, codigo=0):
+    p.terminate()
+    p.join(30)
+    assert p.exitcode == codigo, p.exitcode
 
 
-def valor(values, clave):
-    return re.search(r"^\s+{}: (.*)$".format(clave), open(os.path.join(raiz, values)).read(), re.M).group(1).strip()
+@atexit.register
+def _matar_todo():
+    for p in procesos:
+        if p.is_alive():
+            p.kill()
 
 
-assert valor("values.yaml", "maxBytes") == '""' and valor("values.yaml", "putTimeout") == '""', \
-    "values.yaml no trae techo ni tiempo de PUT por defecto: los pone cada instancia"
-local = int(valor("values.yaml", "localSize").rstrip("Gi")) * 2 ** 30
-holgado = int(valor("values-test.yaml", "maxBytes"))
-assert holgado >= local, "el techo de prueba ({}) por debajo del disco local ({}) puede bloquear la copia".format(holgado, local)
-assert int(valor("values-test.yaml", "putTimeout")) >= 60
-endpoint(BIEN)
-estado.MAX_BYTES = holgado
-h_, home_h = vigilante("h", "holgado", "escritor-h")
-escribir(os.path.join(home_h, "grande.bin"), os.urandom(64 * 1024))
-assert esperar(lambda: "grande.bin" in (tar_en_s3("holgado") or [])), "el techo de values-test.yaml bloqueó la copia"
-assert h_.is_alive()
-h_.terminate()
-h_.join(10)
-estado.MAX_BYTES = 0
+def restaurado(m, nombre, prefijo, orden="restaurar"):
+    """Home nuevo con la copia de `prefijo`, sin quitársela a quien la esté escribiendo."""
+    home, antes = casa(m, nombre, prefijo), m.WORKSPACE
+    m.WORKSPACE = True
+    m.restaurar()
+    m.WORKSPACE = antes
+    return home
 
-# A6: con un PUT más largo que el TTL, el lease se renueva mientras dura y no caduca a mitad.
-endpoint(BIEN)
-estado.LEASE_TTL, retraso_tar[0] = 3, 6
-l_, home_l = vigilante("l", "largo", "escritor-l")
-assert esperar(lambda: "/b/largo/ficheros.lock" in objetos), "no tomó el lease"
-vigente, fin = [], time.monotonic() + 5
-while time.monotonic() < fin:
-    vigente.append(json.loads(objetos["/b/largo/ficheros.lock"][0])["caduca"] > time.time())
-    time.sleep(0.2)
-assert all(vigente), "el lease caducó durante el PUT"
-assert esperar(lambda: tar_en_s3("largo"), 10), "el PUT largo no llegó"
-retraso_tar[0] = 0
-l_.terminate()
-l_.join(10)
-estado.LEASE_TTL = 30
 
-# A12: con el exclude del chart, ninguna ruta de repos entra en el tar (`tar -tzf`).
-REPOS = ["k8s", "src", "proyectos", "orca/workspaces", ".cache"]
-for values in ("values.yaml", "values-test.yaml"):
-    patrones = re.search(r"^\s+exclude: \[(.*)\]", open(os.path.join(raiz, values)).read(), re.M).group(1)
-    estado.EXCLUIR = estado.EXCLUIR_BASE + [p.strip() for p in patrones.split(",")]
-    home = os.path.join(TMP, "repos-" + values)
-    for r in REPOS:
-        escribir(os.path.join(home, r, "repo", ".git", "HEAD"), b"ref")
-    escribir(os.path.join(home, ".config/orca/k.json"), b"k")
-    tar = os.path.join(TMP, values + ".tar.gz")
-    estado.empaquetar(home, tar)
-    listado = subprocess.run(["tar", "-tzf", tar], capture_output=True, text=True, check=True).stdout.split()
-    fuera = [n for n in listado if any(n == r or n.startswith(r + "/") for r in REPOS)]
-    assert not fuera and ".config/orca/k.json" in listado, (values, fuera)
-estado.EXCLUIR = estado.EXCLUIR_BASE
+# --- pruebas --------------------------------------------------------------------------------------
 
-# INFRA-1794: copia de un workspace de Mac al suspenderlo (modo workspace, orden `subir`): con el pod
-# parado, el tar lleva las bases y los `*.lock` de los repos (solo fuera sockets), suelta el lease y
-# `restaurar` lo devuelve entero en otro home (el del nodo donde se reanuda).
-import importlib.util  # noqa: E402
-os.environ["ESTADO_MODO_WORKSPACE"] = "1"
-spec = importlib.util.spec_from_file_location("estado_ws", estado.__file__)
-ws = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ws)
-del os.environ["ESTADO_MODO_WORKSPACE"]
-ws._url, ws.MAX_BYTES = estado._url, 0
-endpoint(BIEN)
-os.environ["ESTADO_PREFIJO"] = "orca-pods-test/workspaces/orca-ws-mac"
-home_ws = os.path.join(TMP, "ws")
-for rel in ("repo/yarn.lock", "repo/.git/HEAD", ".orca/orca.db", ".orca/orca.db-wal", "tmp/x.tmp"):
-    escribir(os.path.join(home_ws, rel), b"x")
-sock = socket.socket(socket.AF_UNIX)
-sock.bind(os.path.join(home_ws, "s.sock"))
-ws.HOME = home_ws
-ws.subir_una_vez()
-assert tar_en_s3("orca-pods-test/workspaces/orca-ws-mac") == [
-    ".orca-pods-estado/dbs.txt", ".orca/orca.db", ".orca/orca.db-wal", "repo/.git/HEAD", "repo/yarn.lock",
-    "tmp/x.tmp"], tar_en_s3("orca-pods-test/workspaces/orca-ws-mac")
-lease = json.loads(objetos["/b/orca-pods-test/workspaces/orca-ws-mac/ficheros.lock"][0])
-assert lease["caduca"] <= time.time(), "subir no soltó el lease"
-otro_home = os.path.join(TMP, "ws-reanudado")
-os.makedirs(otro_home)
-ws.HOME, ws.LISTA_DB = otro_home, os.path.join(otro_home, ".orca-pods-estado", "dbs.txt")
-ws.restaurar()
-assert open(os.path.join(otro_home, "repo/yarn.lock")).read() == "x"
-assert os.path.exists(os.path.join(otro_home, ".orca/orca.db"))
-assert open(ws.LISTA_DB).read().split() == [], "las bases ya vienen en el tar: nada para Litestream"
-assert estado.EXCLUIR_BASE[0] == "*.db", "el modo del daemon no cambia"
+def prueba_ida_y_vuelta():
+    """`subir` y `restaurar`: el home vuelve igual, con lo que el tar único perdía, y lo excluido no sale."""
+    m = cargar(ESTADO_EXCLUIR="logs,k8s,.cache,/.ssh,.config/gh,.claude/.credentials.json*,/Mac/*/clave.env")
+    m.PARTE_BYTES = 64 * 1024
+    home = casa(m, "ida", "ida")
+    dentro = {
+        ".config/orca/orca-data.json": b"{}", "vacio": b"", "repo/yarn.lock": b"lock", "repo/x.pid": b"1",
+        "grande.bin": os.urandom(300 * 1024), "exacto.bin": os.urandom(64 * 1024),
+        "salto\nde linea": b"x", "tilde ñ ": b"x", os.fsdecode(b"no-utf8-\xff"): b"x",
+        "a/b/c/d/e/f/" + "largo" * 40: b"x", ".config/orca/frio.db": b"SQLite format 3\0frio",
+        ".config/orca/frio.db-wal": b"wal", "otro/.config/gh/hosts.yml": b"no es la de la raiz",
+        "solo-lectura/f": b"x",
+    }
+    fuera = [".config/orca/orcad.lock", ".config/orca/daemon/orcad.pid", "a/x.json.63.1.tmp", "lost+found/basura",
+             "logs/x", "proy/k8s/repo/.git/HEAD", ".cache/x", ".ssh/id", ".config/gh/hosts.yml",
+             ".claude/.credentials.json", ".claude/.credentials.json.bak", "Mac/uno/clave.env",
+             ".config/orca/.x.db-litestream/y"]
+    for rel, datos in dentro.items():
+        escribir(home, rel, datos)
+    for rel in fuera:
+        escribir(home, rel, b"SECRETO")
+    os.link(os.path.join(home, "grande.bin"), os.path.join(home, "a/enlace-duro.bin"))
+    os.symlink("repo", os.path.join(home, "enlace-a-carpeta"))
+    os.symlink(os.path.join(home, "vacio"), os.path.join(home, "enlace-absoluto"))
+    os.symlink("no-existe", os.path.join(home, "enlace-roto"))
+    os.makedirs(os.path.join(home, "carpeta-vacia/otra"))
+    os.chmod(os.path.join(home, "vacio"), 0o600)
+    os.chmod(os.path.join(home, "grande.bin"), 0o400)
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(os.path.join(home, "d.sock"))
+    os.chmod(os.path.join(home, "solo-lectura"), 0o500)
 
-# Destroy (Dani 15-12): borrar se lleva el tar y el lease; con otro escritor vivo no borra nada.
-ws.borrar()
-assert not [k for k in objetos if k.startswith("/b/orca-pods-test/workspaces/orca-ws-mac/")], objetos.keys()
-os.environ["ESTADO_PREFIJO"] = "ocupado"
-ws.subir_ahora()  # deja el lease tomado por este proceso
-ajeno = json.dumps({"escritor": "otro", "caduca": time.time() + 60}).encode()
-objetos["/b/ocupado/ficheros.lock"] = (ajeno, '"x"')
-try:
-    ws.borrar()
-    raise AssertionError("borró con el lease de otro")
-except RuntimeError:
-    pass
-assert "/b/ocupado/ficheros.tar.gz" in objetos, "con el lease de otro, el tar se queda"
+    m.subir_una_vez()
+    assert leer("ida", "ficheros.lock")["caduca"] <= time.time(), "subir no soltó el lease"
+    en_s3 = rutas("ida")
+    assert set(dentro) <= set(en_s3), set(dentro) - set(en_s3)
+    assert en_s3.count("grande.bin") == 5, "un fichero mayor que una parte va en trozos"
+    assert not set(fuera) & set(en_s3), set(fuera) & set(en_s3)
+    assert not any(b"SECRETO" in o[0] for k, o in objetos.items() if k.startswith("/b/ida/")), "secreto en claro"
 
-# INFRA-1794: el lease no manda `Expect:` vacío (el S3 falso no comprueba firmas; OVH sí, y con él da 403).
-visto = []
-real = estado._curl
-estado._curl = lambda args, renovar=None: visto.append(args) or real(args, renovar)
-os.environ["ESTADO_PREFIJO"] = "sin-expect"
-estado.tomar_lease()
-estado._curl = real
-assert visto and not any("Expect:" in a for a in visto), visto
+    copia = restaurado(m, "vuelta", "ida")
+    # El enlace absoluto apunta al home de origen: en el de verdad la ruta es la misma y se conserva.
+    igual(home, copia, menos=["logs", "proy/k8s", ".cache", ".ssh", ".config/gh", "lost+found", "enlace-absoluto",
+                              ".config/orca/.x.db-litestream"] + fuera)
+    assert os.path.exists(os.path.join(copia, "proy"))
+    # Volver a subir sustituye la copia entera y borra de S3 las partes viejas.
+    casa(m, "ida", "ida")
+    os.unlink(os.path.join(home, "exacto.bin"))
+    m.subir_una_vez()
+    assert "exacto.bin" not in rutas("ida")
+    vigentes = {"/b/ida/" + o for o, _ in leer("ida")["base"]}
+    assert {k for k in objetos if k.startswith("/b/ida/objetos/")} == vigentes, "quedan partes viejas"
+    os.chmod(os.path.join(home, "solo-lectura"), 0o700)
 
-servidor.shutdown()
-print("test_estado: vigilar ok")
+
+def prueba_incremental():
+    """El vigilante sube solo lo que cambia y la copia sigue al home en cada clase de cambio."""
+    m = cargar()
+    home = casa(m, "inc", "inc")
+    transcript = ".claude/projects/p/s.jsonl"
+    escribir(home, transcript, os.urandom(400 * 1024))
+    escribir(home, "peso.bin", os.urandom(400 * 1024))
+    for rel in ("a/uno", "a/dos", "b/sub/tres", "cambia/f", "muere"):
+        escribir(home, rel, rel.encode())
+    os.symlink("a", os.path.join(home, "era-enlace"))
+    p = lanzar(m)
+    esperar(lambda: leer("inc"), "primera copia")
+    n = [0]
+
+    def tras(que, tope=4096):
+        """Espera a que la copia tenga lo mismo que el home y mira cuánto ha costado."""
+        antes = len(puts)
+
+        def al_dia():
+            try:
+                igual(home, restaurado(m, "inc-{}".format(n[0]), "inc"))
+                return True
+            except AssertionError:
+                return False
+            finally:
+                n[0] += 1
+                tirar(m.HOME)
+        esperar(al_dia, que)
+        assert subido("inc", antes) <= tope, "{}: {} bytes".format(que, subido("inc", antes))
+
+    tras("la primera copia", 2 ** 20)
+    escribir(home, "a/uno", b"otro")
+    tras("un fichero cambiado")
+    for i in range(3):
+        escribir(home, transcript, b"linea nueva %d\n" % i, "ab")
+        tras("un transcript que crece")
+    escribir(home, transcript, os.urandom(500 * 1024))
+    tras("un transcript reescrito", 600 * 1024)
+    escribir(home, transcript, b"y sigue\n", "ab")
+    tras("un transcript que vuelve a crecer")
+    os.unlink(os.path.join(home, "muere"))
+    tras("un fichero borrado")
+    os.rename(os.path.join(home, "b"), os.path.join(home, "c"))
+    tras("una carpeta renombrada")
+    escribir(home, "c/sub/cuatro", b"4")
+    tras("un cambio en la carpeta renombrada")
+    shutil.rmtree(os.path.join(home, "cambia"))
+    os.symlink("a", os.path.join(home, "cambia"))
+    tras("una carpeta que pasa a enlace")
+    os.unlink(os.path.join(home, "era-enlace"))
+    escribir(home, "era-enlace/f", b"f")
+    tras("un enlace que pasa a carpeta")
+    os.chmod(os.path.join(home, "a"), 0o500)
+    os.chmod(os.path.join(home, "peso.bin"), 0o755)
+    tras("permisos", 600 * 1024)
+    os.chmod(os.path.join(home, "a"), 0o700)
+    os.makedirs(os.path.join(home, "n1/n2/n3"))
+    escribir(home, "n1/n2/n3/f", b"f")
+    tras("carpetas nuevas")
+    escribir(home, "n1/n2/n3/x.tmp", b"no sube")
+    os.replace(os.path.join(home, "n1/n2/n3/x.tmp"), os.path.join(home, "n1/n2/n3/f"))
+    tras("un reemplazo atómico")
+
+    # SIGTERM sin esperar a la ráfaga: el delta pendiente sale y el lease se suelta.
+    escribir(home, "ultimo", b"antes de morir")
+    parar(p)
+    igual(home, restaurado(m, "inc-fin", "inc"))
+    assert leer("inc", "ficheros.lock")["caduca"] <= time.time(), "no soltó el lease"
+    assert not [r for r in rutas("inc") if r.endswith(".tmp")]
+
+    # El mismo home, con el vigilante muerto de golpe: al volver sube solo lo que cambió entretanto.
+    casa(m, "inc", "inc")
+    p = lanzar(m)
+    time.sleep(1)
+    p.kill()
+    p.join()
+    escribir(home, "a/dos", b"con el vigilante caido")
+    os.unlink(os.path.join(home, "ultimo"))
+    antes = len(puts)
+    p = lanzar(m)
+    esperar(lambda: "-ultimo" in rutas("inc"), "lo cambiado con el vigilante caído")
+    assert subido("inc", antes) < 4096, subido("inc", antes)
+    parar(p)
+    igual(home, restaurado(m, "inc-fin2", "inc"))
+
+
+def prueba_dos_escritores():
+    """A6: con el lease de otro no se sube nada; y un home restaurado deja sin copia al vigilante que siga vivo."""
+    m = cargar()
+    m.LEASE_TTL = 4
+    casa(m, "doble-a", "doble")
+    escribir(m.HOME, "a1", b"x")
+    retraso["/doble/objetos/"] = 2.5  # la primera copia de A dura lo bastante para que B lo intente
+    a = lanzar(m)
+    esperar(lambda: leer("doble", "ficheros.lock"), "A toma el lease")
+    escribir(casa(m, "doble-b", "doble"), "b1", b"x")
+    b = lanzar(m)
+    esperar(lambda: leer("doble"), "primera copia")
+    del retraso["/doble/objetos/"]
+    b.join(20)
+    assert b.exitcode == 1, "B sigue vivo frente a una copia que no es suya: {}".format(b.exitcode)
+    assert set(rutas("doble")) == {"a1"}, rutas("doble")
+
+    # Pod nuevo con el viejo vivo (nodo que no responde, borrado forzado): restaura y firma la copia.
+    casa(m, "doble-c", "doble")
+    c = lanzar(m, "restaurar")
+    c.join(20)
+    assert c.exitcode == 0 and os.path.exists(os.path.join(m.HOME, "a1"))
+    firmada = leer("doble")
+    escribir(os.path.join(TMP, "doble-a"), "a2", b"tarde")
+    a.join(20)
+    assert a.exitcode == 1, "el vigilante viejo sigue subiendo: {}".format(a.exitcode)
+    assert leer("doble") == firmada, "el vigilante viejo ha pisado la copia"
+    escribir(m.HOME, "c1", b"x")
+    d = lanzar(m)
+    esperar(lambda: "c1" in rutas("doble"), "el nuevo sube")
+    parar(d)
+    # Si el kubelet repite el initContainer en el mismo pod, el home (más nuevo que S3) no se toca.
+    escribir(m.HOME, "a1", b"mas nuevo")
+    m.restaurar()
+    assert open(os.path.join(m.HOME, "a1"), "rb").read() == b"mas nuevo"
+
+
+def prueba_s3_caido():
+    """A8: lo que no se pudo subir sale cuando S3 vuelve, sin otro evento."""
+    m = cargar()
+    casa(m, "caido", "caido")
+    escribir(m.HOME, "uno", b"1")
+    endpoint(MAL)
+    p = lanzar(m)
+    time.sleep(1)
+    assert p.is_alive(), "sin S3 al arrancar, el vigilante debe esperar"
+    endpoint(BIEN)
+    esperar(lambda: leer("caido"), "la primera copia al volver S3")
+    for corta in (lambda: endpoint(MAL), lambda: averia.add("/caido/objetos/"), lambda: averia.add("/manifiesto.json")):
+        corta()
+        escribir(m.HOME, "dos", os.urandom(10))
+        time.sleep(1.5)
+        antes = arbol(m.HOME)
+        endpoint(BIEN)
+        averia.clear()
+        esperar(lambda: arbol(restaurado(m, "caido-copia", "caido")) == antes, "el reintento")
+        casa(m, "caido", "caido")
+    parar(p)
+
+
+def prueba_lease_en_subida_larga():
+    """A6: el lease se renueva mientras dura un PUT más largo que su TTL."""
+    m = cargar()
+    m.LEASE_TTL = 3
+    casa(m, "largo", "largo")
+    escribir(m.HOME, "f", b"x")
+    retraso["/largo/objetos/"] = 6
+    p = lanzar(m)
+    esperar(lambda: leer("largo", "ficheros.lock"), "toma el lease")
+    while not leer("largo"):
+        assert leer("largo", "ficheros.lock")["caduca"] > time.time(), "el lease caducó durante el PUT"
+        time.sleep(0.2)
+    del retraso["/largo/objetos/"]
+    parar(p)
+
+
+def prueba_techo():
+    """A11: por encima del techo no se sube nada y el vigilante sale con error."""
+    m = cargar(ESTADO_MAX_BYTES="8192")
+    casa(m, "techo", "techo")
+    escribir(m.HOME, "f", b"x")
+    p = lanzar(m)
+    esperar(lambda: leer("techo"), "la primera copia")
+    antes = {k: v for k, v in objetos.items() if k.startswith("/b/techo/") and "lock" not in k}
+    escribir(m.HOME, "grande.bin", os.urandom(64 * 1024))
+    p.join(20)
+    assert p.exitcode == 1, "el vigilante no reventó al pasar el techo: {}".format(p.exitcode)
+    assert {k: v for k, v in objetos.items() if k.startswith("/b/techo/") and "lock" not in k} == antes
+    try:
+        m.subir_una_vez()
+        raise AssertionError("`subir` publicó por encima del techo")
+    except SystemExit as e:
+        assert "techo" in str(e)
+    assert leer("techo") == json.loads(antes["/b/techo/manifiesto.json"][0])
+
+
+def prueba_base_nueva():
+    """Cuando los deltas pesan, otra base los sustituye sin parar los deltas, y se borran las partes viejas."""
+    m = cargar()
+    m.DELTAS_NUMERO, m.ESPERA_BASE, m.PARTE_BYTES = 3, 0.5, 32 * 1024
+    home = casa(m, "base", "base")
+    escribir(home, "fijo.bin", os.urandom(200 * 1024))
+    escribir(home, ".claude/projects/p/s.jsonl", b"0\n")
+    escribir(home, "se-va/f", b"x")
+    p = lanzar(m)
+    esperar(lambda: leer("base"), "la primera copia")
+    primera = leer("base")["base"]
+    averia.add("/b00001.tar.gz")  # la primera base nueva falla: se sigue con la anterior y se repite
+    retraso["/b00002.tar.gz"] = 2  # y mientras se hace la segunda siguen llegando cambios
+    i = 0
+    while leer("base")["base"] == primera:
+        i += 1
+        if len({k.split("/")[4] for k in list(objetos) if "/b/base/" in k and "/b00000" in k}) == 2:
+            averia.clear()
+        escribir(home, ".claude/projects/p/s.jsonl", b"%d\n" % i, "ab")
+        escribir(home, "efimero-%d" % i, b"x")
+        if i > 1:
+            os.unlink(os.path.join(home, "efimero-%d" % (i - 1)))
+        if i == 12:
+            shutil.rmtree(os.path.join(home, "se-va"))
+        time.sleep(0.4)
+        assert i < 100, "no hubo base nueva"
+    retraso.clear()
+    escribir(home, "despues", b"x")
+    # La última base que haya empezado también tiene que haber limpiado lo suyo.
+    esperar(lambda: "despues" in rutas("base") and
+            {k for k in objetos if k.startswith("/b/base/objetos/")} ==
+            {"/b/base/" + o for o, _ in leer("base")["base"] + leer("base")["deltas"]}, "partes viejas borradas")
+    parar(p)
+    igual(home, restaurado(m, "base-copia", "base"))
+
+
+
+
+def prueba_copia_hostil():
+    """Nada de lo que diga S3 escribe ni borra fuera del home, ni mete lo excluido."""
+    m = cargar(ESTADO_EXCLUIR="/.ssh")
+    ajeno = os.path.join(TMP, "ajeno")
+    escribir(ajeno, "f", b"intacto")
+    escribir(TMP, "vecino.txt", b"intacto")
+    casa(m, "hostil", "hostil")
+
+    def parte(*entradas):
+        b = io.BytesIO()
+        with tarfile.open(fileobj=b, mode="w:gz") as t:
+            for nombre, tipo, dato in entradas:
+                info = tarfile.TarInfo(nombre)
+                info.type, info.mode = tipo, 0o700
+                if tipo == tarfile.REGTYPE:
+                    info.size = len(dato)
+                    t.addfile(info, io.BytesIO(dato))
+                else:
+                    info.linkname = dato
+                    t.addfile(info)
+        return b.getvalue()
+
+    F, D, S, H = tarfile.REGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE, tarfile.LNKTYPE
+    borrados = json.dumps(["../vecino.txt", TMP + "/vecino.txt", "salida/f", "a/../../vecino.txt", "..", ".", ""]).encode()
+    base = parte(("../vecino.txt", F, b"X"), (TMP + "/vecino.txt", F, b"X"), ("a/../../vecino.txt", F, b"X"),
+                 ("salida", S, ajeno), ("salida/f", F, b"X"), ("arriba", S, ".."), ("duro", H, "bien"),
+                 ("tubo", tarfile.FIFOTYPE, ""), (".ssh/id", F, b"X"), ("bien", F, b"bien"), ("dir", S, "carpeta"),
+                 ("carpeta", D, ""))
+    delta = parte((".orca-pods-estado/borrados.json", F, borrados), ("dir/f", F, b"a traves del enlace"),
+                  (".orca-pods-estado/indice.db", F, b"X"))
+    for n, datos in (("b", base), ("d", delta)):
+        objetos["/b/hostil/objetos/g/" + n] = (datos, '"x"')
+    for m.WORKSPACE in (True, False):
+        objetos["/b/hostil/manifiesto.json"] = (json.dumps({
+            "version": 1, "escritor": "otro", "base": [["objetos/g/b", 1]], "deltas": [["objetos/g/d", 1]],
+            "dbs": ["bien.db", "../fuera.db", "/etc/fuera.db", "salto\nfuera.db", ".ssh/x.db", ""]}).encode(), '"y"')
+        m.restaurar()
+        tiene = arbol(m.HOME)
+        # `salida` y `dir` eran enlaces: escribir bajo ellos los convierte en carpetas de verdad.
+        assert set(tiene) == {"bien", "carpeta", "dir", "dir/f", "salida"}, sorted(tiene)
+        assert open(m.LISTA_DB).read() == "bien.db\n", open(m.LISTA_DB).read()
+        assert open(os.path.join(ajeno, "f"), "rb").read() == b"intacto"
+        assert open(os.path.join(TMP, "vecino.txt"), "rb").read() == b"intacto"
+        shutil.rmtree(m.HOME)
+
+
+def prueba_formato_anterior():
+    """Un prefijo con el tar único se restaura, y la primera copia pasa al formato nuevo sin borrarlo."""
+    m = cargar()
+    home = casa(m, "viejo", "viejo")
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w:gz") as t:
+        for nombre, dato in ((".config/orca/k.json", b"k"), (".orca-pods-estado/dbs.txt", b".config/orca/o.db\n../x.db\n")):
+            info = tarfile.TarInfo(nombre)
+            info.size = len(dato)
+            t.addfile(info, io.BytesIO(dato))
+    objetos["/b/viejo/ficheros.tar.gz"] = (b.getvalue(), '"x"')
+    m.restaurar()
+    assert open(os.path.join(home, ".config/orca/k.json")).read() == "k"
+    assert open(m.LISTA_DB).read() == ".config/orca/o.db\n"
+    p = lanzar(m)
+    esperar(lambda: leer("viejo"), "la copia en el formato nuevo")
+    parar(p)
+    igual(home, restaurado(m, "viejo-copia", "viejo"))
+    assert "/b/viejo/ficheros.tar.gz" in objetos
+
+
+def prueba_bases():
+    """Las SQLite de ESTADO_BASES van por Litestream, no en las partes; las excluidas, por ninguno de los dos."""
+    falso = os.path.join(TMP, "litestream")
+    escribir(TMP, "litestream", b"#!/bin/sh\ncp \"$3\" \"$REGISTRO.nuevo\" && mv \"$REGISTRO.nuevo\" \"$REGISTRO\"\n"
+             b"trap 'echo fin >> \"$REGISTRO.fin\"; exit 0' TERM\nwhile kill -0 $PPID; do sleep 0.1; done\n")
+    os.chmod(falso, 0o755)
+    registro = os.environ["REGISTRO"] = os.path.join(TMP, "litestream.json")
+    m = cargar(ESTADO_BASES=".config/orca/*.db,.config/orca/*.sqlite", ESTADO_LITESTREAM=falso,
+               ESTADO_EXCLUIR=".config/orca/daemon/secreta.db,privado")
+    home = casa(m, "bases", "bases")
+
+    def base(rel):
+        os.makedirs(os.path.dirname(os.path.join(home, rel)), exist_ok=True)
+        con = sqlite3.connect(os.path.join(home, rel))
+        con.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t (x); INSERT INTO t VALUES (1)")
+        return con
+
+    def replicadas():
+        if os.path.exists(registro):
+            return sorted(d["replica"]["path"] for d in json.load(open(registro))["dbs"])
+
+    abiertas = {rel: base(rel) for rel in (".config/orca/uno.db", ".config/orca/perfil/dos.sqlite", "docs/prueba.db",
+                                           ".config/orca/daemon/secreta.db", ".config/orca/privado/tres.db")}
+    escribir(home, ".config/orca/no-es.db", b"no es SQLite")
+    p = lanzar(m)
+    esperar(lambda: replicadas() == ["bases/db/.config/orca/perfil/dos.sqlite", "bases/db/.config/orca/uno.db"],
+            "Litestream con las dos bases")
+    assert leer("bases")["dbs"] == [".config/orca/perfil/dos.sqlite", ".config/orca/uno.db"]
+    en_s3 = [r for r in rutas("bases") if ".db" in r or ".sqlite" in r]
+    assert en_s3 == [".config/orca/no-es.db", "docs/prueba.db", "docs/prueba.db-shm", "docs/prueba.db-wal"], en_s3
+
+    abiertas["nueva"] = base(".config/orca/nueva.db")
+    esperar(lambda: "bases/db/.config/orca/nueva.db" in replicadas(), "la base nueva")
+    antes = len(puts)
+    abiertas["nueva"].execute("INSERT INTO t VALUES (2)")
+    abiertas["nueva"].commit()
+    time.sleep(1.5)
+    assert len(puts) == antes, "escribir en una base replicada no es cosa de las partes: {}".format(puts[antes:])
+    abiertas.pop("nueva").close()
+    shutil.rmtree(os.path.join(home, ".config/orca/perfil"))
+    os.unlink(os.path.join(home, ".config/orca/nueva.db"))
+    esperar(lambda: leer("bases")["dbs"] == [".config/orca/uno.db"], "las bases borradas")
+    esperar(lambda: replicadas() == ["bases/db/.config/orca/uno.db"], "Litestream sin las borradas")
+    vivos = open(registro + ".fin").read().count("fin")
+    parar(p)
+    assert open(registro + ".fin").read().count("fin") == vivos + 1, "Litestream no recibió el SIGTERM"
+
+    # Un home parado se copia con sus bases dentro (traslado, workspace). El vigilante las pasa a Litestream y la copia
+    # en frío se queda de reserva hasta la base siguiente.
+    w = cargar(ESTADO_MODO_WORKSPACE="1", ESTADO_EXCLUIR=".config/orca/daemon/secreta.db,privado")
+    casa(w, "bases", "bases-traslado")
+    w.subir_una_vez()
+    assert {".config/orca/uno.db", ".config/orca/uno.db-wal"} <= set(rutas("bases-traslado"))
+    assert not [r for r in rutas("bases-traslado") if "secreta" in r or "privado" in r]
+    home2 = casa(m, "bases2", "bases-traslado")
+    m.restaurar()
+    con = sqlite3.connect(os.path.join(home2, ".config/orca/uno.db"))
+    assert con.execute("SELECT x FROM t").fetchall() == [(1,)]
+    p = lanzar(m)
+    esperar(lambda: leer("bases-traslado")["dbs"] == [".config/orca/uno.db"], "las bases del traslado")
+    assert not [r for r in rutas("bases-traslado") if r.startswith("-")], "la copia en frío es la reserva"
+    parar(p)
+
+
+def prueba_workspace():
+    """INFRA-1794: copia de un workspace de Mac al suspenderlo, su vuelta en otro nodo y su borrado."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1")
+    prefijo = "pods/workspaces/orca-ws-mac"
+    home = casa(m, "ws", prefijo)
+    for rel in ("repo/yarn.lock", "repo/.git/HEAD", ".orca/orca.db", ".orca/orca.db-wal", "tmp/x.tmp"):
+        escribir(home, rel, b"x")
+    antes = arbol(home)
+    os.chmod(home, 0o500)  # el pod de `subir` monta el home en solo lectura
+    m.subir_una_vez()
+    os.chmod(home, 0o700)
+    assert arbol(home) == antes and not os.path.exists(os.path.join(home, ".orca-pods-estado"))
+    casa(m, "ws-reanudado", prefijo)
+    m.restaurar()
+    igual(home, m.HOME)
+    assert open(m.LISTA_DB).read() == "", "las bases ya vienen en la copia: nada para Litestream"
+
+    escribir(TMP, "vecino", b"")
+    objetos["/b/pods/workspaces/orca-ws-mac-2/manifiesto.json"] = (b"{}", '"x"')  # otro que empieza igual
+    objetos["/b/{}/ficheros.lock".format(prefijo)] = (
+        json.dumps({"escritor": "otro", "caduca": time.time() + 60}).encode(), '"x"')
+    try:
+        m.borrar()
+        raise AssertionError("borró con el lease de otro")
+    except RuntimeError:
+        assert leer(prefijo)
+    objetos["/b/{}/ficheros.lock".format(prefijo)] = (b"{}", '"x"')
+    objetos["/b/{}/ficheros.tar.gz".format(prefijo)] = (b"", '"x"')
+    m.borrar()
+    assert not [k for k in objetos if k.startswith("/b/{}/".format(prefijo))], objetos.keys()
+    assert "/b/pods/workspaces/orca-ws-mac-2/manifiesto.json" in objetos
+
+
+def prueba_firma_de_ovh():
+    """Lo que el S3 falso no comprueba y OVH sí: sin `Expect:` vacío (403, 15-12) ni consulta desordenada."""
+    m = cargar()
+    casa(m, "firma", "firma")
+    escribir(m.HOME, "f", b"x")
+    visto, real = [], m._curl
+    m._curl = lambda args, renovar=None: visto.append(args) or real(args, renovar)
+    m.subir_una_vez()
+    m.borrar()
+    assert visto and not any("Expect:" in a for args in visto for a in args), visto
+    consultas = [a.partition("?")[2].split("&") for args in visto for a in args if "list-type" in a]
+    assert consultas and all(q == sorted(q) for q in consultas), consultas
+
+
+def prueba_chart():
+    """A11 y A12: el techo no trae valor por defecto, y los repos y las claves están excluidos en los values."""
+    def values(fichero):
+        return open(os.path.join(RAIZ, fichero)).read()
+
+    def valor(fichero, clave):
+        return re.search(r"^\s+{}: (.*)$".format(clave), values(fichero), re.M).group(1).strip()
+
+    assert valor("values.yaml", "maxBytes") == '""' and valor("values.yaml", "putTimeout") == '""'
+    local = int(valor("values.yaml", "localSize").rstrip("Gi")) * 2 ** 30
+    assert int(valor("values-test.yaml", "maxBytes")) >= local, "el techo de prueba puede bloquear la copia"
+    assert int(valor("values-test.yaml", "putTimeout")) >= 60
+    for fichero in ("values.yaml", "values-test.yaml"):
+        m = cargar(ESTADO_EXCLUIR=",".join(p.strip() for p in valor(fichero, "exclude").strip("[]").split(",")))
+        for rel in ("k8s", "src", "proyectos", "orca/workspaces", ".cache", "logs"):
+            assert m.excluido(rel), (fichero, rel)
+        assert not m.excluido(".config/orca/k.json")
+
+
+if __name__ == "__main__":
+    endpoint(BIEN)
+    for nombre, prueba in list(globals().items()):
+        if nombre.startswith("prueba_") and (len(sys.argv) < 2 or nombre in sys.argv[1:]):
+            inicio = time.monotonic()
+            prueba()
+            print("{}: ok ({:.1f} s)".format(nombre, time.monotonic() - inicio), flush=True)
