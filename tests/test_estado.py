@@ -2,6 +2,7 @@
 igual, solo sube lo que cambia, y ni un segundo escritor, ni un S3 caído, ni una copia hostil la estropean."""
 import atexit
 import hashlib
+import html
 import importlib.util
 import io
 import json
@@ -75,7 +76,8 @@ class S3Falso(BaseHTTPRequestHandler):
 
     def _listar(self, bucket, q):
         with cerrojo:
-            claves = sorted(k[len(bucket) + 1:] for k in objetos if k.startswith(bucket + "/" + q["prefix"]))
+            claves = sorted(urllib.parse.unquote(k[len(bucket) + 1:]) for k in objetos)
+        claves = [html.escape(k) for k in claves if k.startswith(q["prefix"])]
         desde = int(q.get("continuation-token", 0))
         pagina = "".join("<Key>{}</Key>".format(k) for k in claves[desde:desde + 3])
         if desde + 3 < len(claves):
@@ -669,7 +671,8 @@ def prueba_workspace():
     except RuntimeError:
         assert leer(prefijo)
     objetos["/b/{}/ficheros.lock".format(prefijo)] = (b"{}", '"x"')
-    objetos["/b/{}/ficheros.tar.gz".format(prefijo)] = (b"", '"x"')
+    for nombre in ("ficheros.tar.gz", "db/con%20espacio%20%26.db/0001"):
+        objetos["/b/{}/{}".format(prefijo, nombre)] = (b"", '"x"')
     m.borrar()
     assert not [k for k in objetos if k.startswith("/b/{}/".format(prefijo))], objetos.keys()
     assert "/b/pods/workspaces/orca-ws-mac-2/manifiesto.json" in objetos

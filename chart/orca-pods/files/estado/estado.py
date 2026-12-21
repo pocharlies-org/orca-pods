@@ -31,6 +31,7 @@ import ctypes
 import errno
 import fnmatch
 import hashlib
+import html
 import io
 import json
 import multiprocessing
@@ -490,7 +491,7 @@ def _bucket():
 
 
 def _url(nombre):
-    return "{}/{}/{}".format(_bucket(), os.environ["ESTADO_PREFIJO"], nombre)
+    return "{}/{}/{}".format(_bucket(), os.environ["ESTADO_PREFIJO"], urllib.parse.quote(nombre))
 
 
 def _curl(args, renovar=None):
@@ -622,16 +623,16 @@ def escribir_manifiesto(m, etag):
     return nuevo
 
 
-def listar_objetos():
-    """Nombres, relativos al prefijo, de todas las partes que hay en S3."""
+def listar_objetos(bajo=""):
+    """Nombres, relativos al prefijo, de los objetos de S3 que empiezan por `bajo`."""
     raiz, nombres, testigo = os.environ["ESTADO_PREFIJO"] + "/", [], ""
     while True:
         # Parámetros en orden alfabético: el curl 7.88 de la imagen no los ordena al firmar.
         codigo, _, xml = _pedir("{}?{}list-type=2&prefix={}".format(
-            _bucket(), testigo, urllib.parse.quote(raiz + "objetos/", safe="")), ["--max-time", "60"])
+            _bucket(), testigo, urllib.parse.quote(raiz + bajo, safe="")), ["--max-time", "60"])
         if codigo != 200:
             raise RuntimeError("listado de S3 con HTTP {}".format(codigo))
-        nombres += [k[len(raiz):] for k in re.findall("<Key>(.*?)</Key>", xml.decode())]
+        nombres += [html.unescape(k)[len(raiz):] for k in re.findall("<Key>(.*?)</Key>", xml.decode())]
         siguiente = re.search("<NextContinuationToken>(.*?)</NextContinuationToken>", xml.decode())
         if not siguiente:
             return nombres
@@ -696,7 +697,7 @@ def generacion(objeto):
 
 def limpiar(vigentes):
     """Borra de S3 las generaciones que no están en `vigentes`: ningún manifiesto las nombra ya."""
-    borrar_objetos([n for n in listar_objetos() if generacion(n) not in vigentes])
+    borrar_objetos([n for n in listar_objetos("objetos/") if generacion(n) not in vigentes])
 
 
 # --- órdenes de una vez ---------------------------------------------------------------------------
@@ -806,10 +807,11 @@ def subir_una_vez():
 
 
 def borrar():
-    """Destroy de un workspace (Dani 15-12): borra su copia (partes, manifiesto y lease). Toma antes el lease: con
-    otro escritor vivo no borra."""
+    """Destroy de un workspace (Dani 15-12): borra todo lo que hay bajo el prefijo. Toma antes el lease: con otro
+    escritor vivo no borra."""
     tomar_lease()
-    borrar_objetos([MANIFIESTO, ANTERIOR] + listar_objetos() + [LEASE])
+    borrar_objetos([n for n in listar_objetos() if n != LEASE])
+    borrar_objetos([LEASE])
     print("estado: copia de S3 borrada ({})".format(os.environ["ESTADO_PREFIJO"]), flush=True)
 
 
