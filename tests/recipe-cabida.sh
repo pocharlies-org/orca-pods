@@ -24,6 +24,7 @@ case "$*" in
 esac
 case "$*" in
   *configmap*) printf '%s' "${FAKE_DESIRED:-}";;
+  *"get node "*) printf True;;
   *"get pods"*) if [ -n "${FAKE_PODS:-}" ]; then printf '%s' "$FAKE_PODS"; else printf '{"items":[]}'; fi;;
   *"get svc"*) printf '%s' "${FAKE_SVC:-}";;
   *"get pvc"*metadata.name*) if [ -n "${FAKE_PVC_CLASS:-}" ] || [ -n "${FAKE_PVC_NODE:-}" ] || [ -n "${FAKE_PVC_ROL:-}" ] || [ -n "${FAKE_PVC_CUENTA:-}" ]; then printf 'n1'; fi;;
@@ -99,9 +100,9 @@ V
   check "C1 values-test: reserva de memoria 1Gi" "$(envval ORCA_PODS_WS_MEMORY)" 1Gi
   check "C1 values-test: límite de memoria 4Gi sin cambiar" "$(envval ORCA_PODS_WS_MEMORY_LIMIT)" 4Gi
   check "C1 values-test: request de CPU 250m sin cambiar" "$(envval ORCA_PODS_WS_CPU)" 250m
-  check "C1 values-test: priorityClassName preemptible" "$(envval ORCA_PODS_PRIORITY_CLASS)" preemptible
+  check "C1 values-test: sin priorityClassName (Dani, 22-12)" "$(envval ORCA_PODS_PRIORITY_CLASS)" ""
   check "C1 values-test: limits.cpu de los values" "$(envval ORCA_PODS_WS_CPU_LIMIT)" 4
-  check "C1 values-test: nodo local sauvage (local-path, role=edge)" "$(envval ORCA_PODS_LOCAL_NODES)" "sauvage|local-path|role=edge:NoSchedule"
+  check "C1 values-test: nodos locales atlantic y ubuntu" "$(envval ORCA_PODS_LOCAL_NODES | tr ' ' '\n' | cut -d'|' -f1,2 | tr '\n' ' ')" "atlantic|local-path ubuntu|local-path "
   check "C1 values-test: tope por nodo" "$(envval ORCA_PODS_MAX_PODS_PER_NODE)" 16
   check "C1 values-test: copia de workspace con 1 proceso" "$(envval ORCA_PODS_WS_S3_THREADS)" 1
   check "C1 values-test: copia de workspace limitada a 20 MB/s" "$(envval ORCA_PODS_WS_S3_RATE_LIMIT)" 20M

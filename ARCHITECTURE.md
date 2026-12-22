@@ -68,6 +68,20 @@ un pod por workspace»).
     van en `daemon.state.exclude` (la copia entra en los puntos de montaje, montarlos no basta).
   - Ventana de pérdida: lo que Litestream y `estado.py` no hayan subido cuando el nodo muere de golpe (medida en
     INFRA-1774).
+  - **Modo workspace** (`ESTADO_MODO_WORKSPACE=1`; INFRA-1794, INFRA-1903): la copia de una sesión con volumen local, en
+    `<prefijo>/workspaces/<nombre>`, con el mismo formato, escritor, índice y lease. Cambia esto:
+    - Sin Litestream. Cada SQLite va en las partes como una foto coherente (API de backup de SQLite) y la copia borra sus
+      `-wal`, `-shm` y `-journal`, aunque Orca la esté escribiendo.
+    - `restaurar` deja la marca `.orca-pods-estado/restaurado` lo último. Con ella no restaura; sin ella `vigilar` y `subir`
+      salen con error: un home a medias nunca pisa la copia buena.
+    - `subir` compara el volumen con el índice, sube la diferencia y comprueba la copia: que cada parte del manifiesto está
+      en S3 con su tamaño. `reclamar` la comprueba igual, sale con error si no está entera y, si lo está, la firma.
+    - `vigilar` no publica si la marca ya no está: el volumen se está borrando.
+    - No van `workspace.s3Exclude` (lo que se regenera solo) ni los `*.lock` y temporales de `.git`.
+    - Los ficheros se abren sin seguir enlaces en ningún tramo de la ruta: la sesión escribe en el mismo volumen y podría
+      cambiar una carpeta por un enlace a `/proc/self` para que el sidecar copiara su propia credencial.
+    - Ventana de pérdida: los cambios de los últimos 10 s como mucho, más lo que tarde su subida (20 MB/s). Un cambio de más
+      de 1 GB de golpe la alarga. Si el nodo muere a mitad de un commit, la copia puede tener la rama sin su último objeto.
 - Extensiones del pod del daemon (INFRA-1776), todas apagadas por defecto: `daemon.homePath` (el home
   dentro del pod; llega al montaje y a `ESTADO_HOME`: migrar un home existente sin reescribir rutas
   absolutas); `daemon.sshSecret` (init
@@ -119,10 +133,18 @@ un pod por workspace»).
 3. El script lo lee por `kubectl exec`, añade `userData` (`resourceId`, `namespace`, `pvcName`) y lo
    devuelve a Orca. El emparejamiento va por el Service interno del pod
    (`ws://<pod>.<ns>.svc.cluster.local:<puerto>`).
-4. `suspend` borra el pod (el PVC es el estado; el de un nodo local —Mac o nodo de
-   `workspace.localNodes`— se copia a S3 y se borra); `resume` lo recrea (en otro nodo si lo hay; el
-   de un nodo local, sobre un PVC nuevo restaurado de S3) y re-emite el JSON; `destroy` borra pod,
-   PVC, Service y la copia en S3.
+4. Con volumen local (Mac o nodo de `workspace.localNodes`), el pod lleva detrás de `restaurar` el sidecar nativo `copiar`
+   (`estado.py vigilar`, INFRA-1903): sube cada cambio mientras la sesión trabaja y, al parar Orca, lo último (el pod tiene
+   120 s para acabar). Si el sidecar falla, el pod pierde el Ready pero su Service sigue sirviendo la sesión.
+5. `suspend` borra el pod (el PVC es el estado; del de un nodo local se sube lo que falte, se comprueba la copia y se
+   borra); `resume` lo recrea (en otro nodo si lo hay; el de un nodo local, sobre un PVC nuevo restaurado de S3) y re-emite
+   el JSON; `destroy` borra pod, PVC, Service y la copia en S3. Un repo que ya está en el volumen sigue en su rama y con sus
+   cambios: al arrancar solo se hace `fetch`.
+6. Si el nodo del volumen no está Ready, `resume` y `create` comprueban y firman la copia (pod `<nombre>-reclamar`, sin
+   volumen: el sidecar viejo, si vuelve, ya no puede publicar), borran el pod y el PVC viejos y abren la sesión en otro nodo de `workspace.localNodes` que esté Ready. Sin una copia entera, o sin
+   otro nodo, fallan sin crear ni borrar nada; `resume` sin PVC también exige la copia. La sesión se queda donde esté su volumen
+   aunque el nodo de siempre vuelva. Leer el nodo es el único permiso de clúster de la receta: un ClusterRole de solo
+   `get` sobre los nodos de `workspace.localNodes`.
 
 ## Dependencias
 
@@ -135,9 +157,9 @@ un pod por workspace»).
   `workspace.nodeSelector` fijando `kubernetes.io/hostname`; si es local, el volumen es de su clase
   local (`local-path`, reclaim Delete) y la receta tolera su taint. Al suspenderlo, un pod de una vez
   (`<nombre>-subir`, en el nodo del volumen: tolera `role=edge` y nunca la toleración ni la label de
-  Mac en un nodo local; en un Mac, `dedicated=mac` y la label `orca-pods/mac-workspace=true`) sube el
-  home entero a S3 con `estado.py subir` (modo workspace: bases y `*.lock` de los repos dentro, mismo
-  bucket y credencial que el estado del daemon, `<prefijo>/workspaces/<nombre>`) y el PVC se borra solo
+  Mac en un nodo local; en un Mac, `dedicated=mac` y la label `orca-pods/mac-workspace=true`) sube a S3 lo
+  que el sidecar no llegó a subir con `estado.py subir` (mismo bucket y credencial que el estado del
+  daemon, `<prefijo>/workspaces/<nombre>`) y el PVC se borra solo
   si la subida sale; si falla, no se borra (con `local-path` borrarlo destruiría los datos), el error
   dice que la copia no salió y que el volumen se queda en el nodo, y `resume` solo vale allí. Al
   reanudarlo, el pod lleva un initContainer `estado.py restaurar` y el workspace vuelve donde caiga
@@ -148,7 +170,7 @@ un pod por workspace»).
   el clúster (Longhorn) no. `destroy` borra la copia con otro pod de una vez (`<nombre>-borrar`,
   `estado.py borrar`, sin volumen y sin toleración ni label de Mac). Un workspace del clúster no se
   lleva a un nodo local. Un `nodeSite` que no está en `workspace.localNodes` ni en el panel de Macs es
-  un nodo del clúster declarado (p. ej. `atlantic`): clase replicada y sin copia a S3. Requiere
+  un nodo del clúster declarado: clase replicada y sin copia a S3. Requiere
   `daemon.state.mode=s3` para los nodos locales. En un Mac la receta solo lo crea si
   `desired.orca_macs[<nodo>]` del ConfigMap del panel (`macs.configNamespace`/`macs.configMap`, leído
   con un Role de solo `get` sobre ese ConfigMap) está encendido y con menos workspaces vivos que su
@@ -158,7 +180,7 @@ un pod por workspace»).
   nodeSelector): al alcanzarlo falla con cuántos hay y qué hacer, sin dejar pod Pending ni PVC.
   `wait_ready` espera `PodScheduled` 300 s, y en volumen local `Initialized` hasta 3600 s y después Ready 300 s;
   `correr_estado` espera la copia hasta 3600 s. Los pods de workspace llevan la reserva de memoria de 1Gi,
-  `priorityClassName` y `limits.cpu` de los values; la copia a S3 (`ws_s3_env`: workspace en `restaurar` y pods `<nombre>-subir`) lleva
+  `priorityClassName` y `limits.cpu` de los values; la copia a S3 (`ws_s3_env`: `restaurar`, `copiar` y los pods de una vez) lleva
   `ESTADO_HILOS` (`workspace.s3Threads`, 1 por defecto) y `ESTADO_LIMITE` (`workspace.s3RateLimit`,
   20M por defecto, `curl --limit-rate`), que el daemon no usa. (`workspace.priorityClassName`, `workspace.resources.limits.cpu`, vacíos = no se ponen);
   LiteLLM o cualquier puerta compatible con Anthropic (`litellm.baseUrl`); AgentGateway + Keycloak
@@ -196,6 +218,10 @@ Service el último. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`
 `GIT_TOKEN_FILE` o `GIT_WRITE_TOKEN_FILE` en cada uso y se lo pasa solo al proceso hijo (`pr create` y
 `pr ready` con el de escritura; la puerta con el de lectura).
 
+La credencial de S3 vale para todo el bucket (el estado del daemon y las copias de todas las sesiones): la tienen `restaurar`,
+`copiar` y los pods de una vez, nunca el contenedor de la sesión, que no comparte procesos con ellos ni ve
+`.orca-pods-estado` (la tapa un `emptyDir` de solo lectura). Un proyecto no puede pedir ese Secret (`ORCA_PODS_RESERVED_SECRETS`).
+
 ## CI y tests
 
 - `.github/workflows/ci.yml` (runner `arc-k8s`): `helm lint` + `helm template` con values mínimos
@@ -206,7 +232,8 @@ Service el último. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`
   `tests/chart-daemon.sh`: las extensiones del daemon (por defecto ninguna aparece; con ellas, cada
   una llega a su sitio) y `helm lint` con todas. `tests/recipe-mac.sh` cubre además los Secrets por
   proyecto de la receta y `tests/recipe-panel.sh`, el exportador de sesiones con un panel de mentira.
-  `tests/pod-credenciales.sh` cubre la credencial Jira por rol y el envoltorio de gh.
+  `tests/pod-credenciales.sh` cubre la credencial Jira por rol y el envoltorio de gh. `tests/recipe-copia.sh`, el sidecar de
+  copia, reanudar sin el volumen o con su nodo caído y que la rama de una sesión no se mueve.
   `tests/recipe-cabida.sh` cubre la cabida (INFRA-1871): 1Gi, prioridad y límite de CPU de los
   values, nodo local no Mac con copia a S3, fallo de la copia sin borrar el PVC, `nodeSite` de
   clúster (Longhorn) y tope por nodo antes de crear.

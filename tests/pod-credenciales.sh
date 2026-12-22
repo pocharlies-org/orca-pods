@@ -190,7 +190,7 @@ case "$cmd" in
       pod)
         f="$FAKE_STATE/pod-$name.yaml"; [ -f "$f" ] || exit 1
         case "$*" in
-          *status.phase*) case "$name" in *-subir|*-borrar) printf 'Succeeded';; *) printf 'Running';; esac;;
+          *status.phase*) case "$name" in *-subir|*-reclamar|*-borrar) printf 'Succeeded';; *) printf 'Running';; esac;;
         esac;;
     esac
     ;;

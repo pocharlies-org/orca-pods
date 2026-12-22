@@ -176,6 +176,17 @@ workspace:
   # no saturar discos HDD compartidos con local-path y containerd (sauvage). El daemon no los usa.
   s3Threads: 1
   s3RateLimit: "20M"
+  # INFRA-1903: lo que no se copia de una sesión en un nodo local, con la sintaxis de daemon.state.exclude: lo que se
+  # regenera solo. Tampoco gasta watches de inotify. Tras reanudar desde S3 no está: hay que reinstalarlo. Nunca una
+  # carpeta que un repo pueda versionar (dist, build, target): volvería borrada.
+  s3Exclude: [node_modules, .venv, __pycache__, .pytest_cache, .mypy_cache, .ruff_cache, .turbo, .pnpm-store, /.cache, /.npm, /.cargo/registry, /go/pkg, /.gradle, /.m2/repository, /.config/orca/logs, /.orca/serve.log]
+  # Recursos del sidecar que copia cada sesión mientras trabaja.
+  s3Resources:
+    requests:
+      cpu: 5m
+      memory: 64Mi
+    limits:
+      memory: 512Mi
   # INFRA-1868: lista fija de Secrets de LiteLLM y /orca/turno por repo (nombre del repo de repoUrl).
   # La receta (k8s-lib.sh, guarda_secrets_proyecto) solo deja que un proyecto pida los suyos; vacío =
   # ninguno. gitSecret, gitWriteSecret y gitWriteRepo salen del nombre del repo del propio proyecto.

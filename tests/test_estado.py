@@ -78,7 +78,10 @@ class S3Falso(BaseHTTPRequestHandler):
             claves = sorted(urllib.parse.unquote(k[len(bucket) + 1:]) for k in objetos)
         claves = [html.escape(k) for k in claves if k.startswith(q["prefix"])]
         desde = int(q.get("continuation-token", 0))
-        pagina = "".join("<Key>{}</Key>".format(k) for k in claves[desde:desde + 3])
+        with cerrojo:
+            pagina = "".join("<Contents><Key>{}</Key><LastModified>2026-12-22T20:00:00.000Z</LastModified><Size>{}</Size>"
+                             "</Contents>".format(k, len(objetos["{}/{}".format(bucket, urllib.parse.quote(
+                                 html.unescape(k)))][0])) for k in claves[desde:desde + 3])
         if desde + 3 < len(claves):
             pagina += "<NextContinuationToken>{}</NextContinuationToken>".format(desde + 3)
         self._responder(200, "<ListBucketResult>{}</ListBucketResult>".format(pagina).encode())
@@ -227,15 +230,9 @@ def _matar_todo():
 
 
 def restaurado(m, nombre, prefijo):
-    """Home nuevo con la copia de `prefijo`, sin quitársela a quien la esté escribiendo. Si reutiliza un home
-    de otra prueba, quita la marca de restaurado para que restaure de verdad."""
-    home, antes = casa(m, nombre, prefijo), m.WORKSPACE
-    marca = os.path.join(home, ".orca-pods-estado", "restaurado")
-    if os.path.exists(marca):
-        os.unlink(marca)
-    m.WORKSPACE = True
-    m.restaurar()
-    m.WORKSPACE = antes
+    """Home nuevo con la copia de `prefijo`, sin quitársela a quien la esté escribiendo."""
+    home = casa(m, nombre, prefijo)
+    m.abrir_copia(leer(prefijo))
     return home
 
 
@@ -702,7 +699,7 @@ def prueba_bases():
     casa(w, "bases", "bases-traslado")
     w.marcar_restaurado()
     w.subir_una_vez()
-    assert {".config/orca/uno.db", ".config/orca/uno.db-wal"} <= set(rutas("bases-traslado"))
+    assert ".config/orca/uno.db" in rutas("bases-traslado")
     assert not [r for r in rutas("bases-traslado") if "secreta" in r or "privado" in r]
     home2 = casa(m, "bases2", "bases-traslado")
     m.restaurar()
@@ -717,14 +714,14 @@ def prueba_bases():
 def prueba_workspace():
     """INFRA-1794: copia de un workspace de Mac al suspenderlo, su vuelta en otro nodo y su borrado."""
     m = cargar(ESTADO_MODO_WORKSPACE="1")
+    m.LEASE_TTL = 1
     prefijo = "pods/workspaces/orca-ws-mac"
     home = casa(m, "ws", prefijo)
+    m.restaurar()  # el initContainer de una sesión nueva
     for rel in ("repo/yarn.lock", "repo/.git/HEAD", ".orca/orca.db", ".orca/orca.db-wal", "tmp/x.tmp"):
         escribir(home, rel, b"x")
-    m.marcar_restaurado()  # lo deja el initContainer `restaurar` al arrancar el home
     antes = arbol(home)
-    assert os.path.isfile(os.path.join(home, ".orca-pods-estado", "restaurado"))
-    os.chmod(home, 0o500)  # el pod de `subir` monta el home en solo lectura
+    os.chmod(home, 0o500)  # `subir` solo escribe en su carpeta
     m.subir_una_vez()
     os.chmod(home, 0o700)
     assert arbol(home) == antes and os.path.isfile(os.path.join(home, ".orca-pods-estado", "restaurado"))
@@ -748,6 +745,215 @@ def prueba_workspace():
     m.borrar()
     assert not [k for k in objetos if k.startswith("/b/{}/".format(prefijo))], objetos.keys()
     assert "/b/pods/workspaces/orca-ws-mac-2/manifiesto.json" in objetos
+
+
+def sqlite(home, rel):
+    """Una SQLite en modo WAL, con un escritor que la deja abierta."""
+    os.makedirs(os.path.dirname(os.path.join(home, rel)), exist_ok=True)
+    con = sqlite3.connect(os.path.join(home, rel))
+    con.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t (x); INSERT INTO t VALUES (1)")
+    return con
+
+
+def filas(home, rel):
+    con = sqlite3.connect(os.path.join(home, rel))
+    try:
+        assert con.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        return [x for x, in con.execute("SELECT x FROM t ORDER BY x")]
+    finally:
+        con.close()
+
+
+def prueba_workspace_continuo():
+    """INFRA-1903: una sesión en marcha se copia sola; perder su nodo no pierde ni el repo ni la conversación."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1", ESTADO_EXCLUIR="node_modules,/.npm")
+    m.LEASE_TTL = 4  # el lease del nodo muerto caduca solo
+    prefijo, chat = "pods/workspaces/continuo", ".claude/projects/p/s.jsonl"
+    home = casa(m, "continuo", prefijo)
+    p = lanzar(m)
+    p.join(10)
+    assert p.exitcode == 1 and not leer(prefijo), "un home sin la marca de restaurado no se copia"
+    m.restaurar()
+    p = lanzar(m)
+    escribir(home, "repo/sin-commit.txt", b"trabajo")
+    escribir(home, chat, b"uno\n")
+    for rel in ("repo/node_modules/a/i.js", ".npm/x", "repo/.git/index.lock", "repo/.git/objects/pack/tmp_pack_1"):
+        escribir(home, rel, b"x")
+    escribir(home, "repo/yarn.lock", b"lock")
+    db = sqlite(home, ".config/orca/uno.db")
+    esperar(lambda: {"repo/sin-commit.txt", chat, "repo/yarn.lock", ".config/orca/uno.db"} <= set(rutas(prefijo)),
+            "la sesión en S3 sin suspenderla")
+    antes = len(rutas(prefijo))
+    escribir(home, chat, b"dos\n", "ab")
+    db.execute("INSERT INTO t VALUES (2)")
+    db.commit()  # solo cambia el -wal
+    esperar(lambda: {chat, ".config/orca/uno.db"} <= set(rutas(prefijo)[antes:]), "lo nuevo de la conversación")
+    time.sleep(1)
+    quieto = len(puts)
+    time.sleep(1.5)
+    assert len(puts) == quieto, "hacer la foto de una SQLite no es un cambio: {}".format(puts[quieto:])
+    assert not [r for r in rutas(prefijo) if "node_modules" in r or ".npm" in r or ".git/" in r and "." in r[-6:]
+                or not r.startswith("-") and r.endswith(("-wal", "-shm", "_1"))], rutas(prefijo)
+
+    # El nodo muere: sin SIGTERM, sin suspender y sin su volumen.
+    p.kill()
+    p.join()
+    m.comprobar()
+    otro = casa(m, "continuo-otro-nodo", prefijo)
+    m.ESCRITOR = "pod-otro-nodo"
+    m.restaurar()
+    assert filas(otro, ".config/orca/uno.db") == [1, 2]
+    assert open(os.path.join(otro, chat), "rb").read() == b"uno\ndos\n"
+    assert open(os.path.join(otro, "repo/sin-commit.txt"), "rb").read() == b"trabajo"
+    assert not os.path.exists(os.path.join(otro, "repo/node_modules"))
+    # El nodo viejo vuelve con su sesión: su copia ya no es suya.
+    firmada = leer(prefijo)
+    casa(m, "continuo", prefijo)
+    escribir(home, "repo/tarde.txt", b"x")
+    p = lanzar(m)
+    p.join(20)
+    assert p.exitcode == 1 and leer(prefijo) == firmada, "el vigilante viejo ha pisado la copia"
+
+    # La sesión sigue en el otro nodo. Al suspender, `subir` lleva solo lo que el sidecar no llegó a subir.
+    casa(m, "continuo-otro-nodo", prefijo)
+    p = lanzar(m)
+    escribir(otro, "repo/grande.bin", os.urandom(200 * 1024))
+    esperar(lambda: "repo/grande.bin" in rutas(prefijo), "la sesión reanudada en S3")
+    p.kill()
+    p.join()
+    escribir(otro, "repo/ultimo.txt", b"ultimo")
+    endpoint(MAL)
+    try:
+        m.subir_una_vez()
+        raise AssertionError("`subir` sale bien con S3 caído: se borraría el volumen")
+    except RuntimeError:
+        pass
+    finally:
+        endpoint(BIEN)
+    antes = len(puts)
+    m.subir_una_vez()
+    assert "repo/ultimo.txt" in rutas(prefijo) and subido(prefijo, antes) < 20 * 1024, puts[antes:]
+    assert leer(prefijo, "ficheros.lock")["caduca"] <= time.time(), "subir no soltó el lease"
+    antes = len(puts)
+    m.subir_una_vez()
+    assert not subido(prefijo, antes), "nada nuevo: no sube nada"
+    db.close()
+
+    # Borrar el volumen con el sidecar aún vivo no es un cambio de la sesión: la copia se queda como estaba.
+    p = lanzar(m)
+    time.sleep(1)
+    buena = leer(prefijo)
+    tirar(otro)
+    p.join(20)
+    assert p.exitcode == 1 and leer(prefijo) == buena, "ha publicado un volumen que se estaba borrando"
+    # `reclamar` la firma: ningún vigilante anterior puede volver a publicar en ella.
+    m.ESCRITOR = "pod-reclamar"
+    m.reclamar_entera()
+    assert dict(buena, escritor="pod-reclamar") == leer(prefijo)
+
+
+def prueba_comprobar():
+    """INFRA-1903: sin una copia entera no se descarta un volumen."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1")
+
+    def falla(texto):
+        try:
+            m.comprobar()
+        except SystemExit as e:
+            assert texto in str(e), e
+        else:
+            raise AssertionError("da por buena una copia que no vale")
+
+    home = casa(m, "comprobar", "comprobar")
+    falla("no hay copia")
+    m.restaurar()
+    falla("no hay copia")  # recién abierta: el manifiesto está vacío
+    for i in range(5):
+        escribir(home, "f", str(i).encode() * 100)
+        m.subir_una_vez()
+    ruta = "/b/comprobar/" + leer("comprobar")["deltas"][2][0]
+    entera = objetos[ruta]
+    objetos[ruta] = (entera[0][:-1], entera[1])
+    falla("faltan 1 de 5 partes")
+    del objetos[ruta]
+    falla("faltan 1 de 5 partes")
+    objetos[ruta] = entera
+    m.comprobar()
+
+
+def prueba_enlace_hostil():
+    """INFRA-1903: la sesión cambia una carpeta por un enlace entre el plan y la lectura: lo de fuera no se copia."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1")
+    home, tar = casa(m, "hostil", "hostil"), os.path.join(TMP, "hostil.tar.gz")
+    escribir(TMP, "fuera/environ", b"CREDENCIAL")
+    escribir(TMP, "fuera/x.db", b"SQLite format 3\0CREDENCIAL")
+    for rel in ("a/environ", "a/x.db", "b"):
+        escribir(home, rel, b"x" * 10)
+    planes = [r for rel, st in m.recorrer() for r in m.trozos(rel, st)]
+    shutil.rmtree(os.path.join(home, "a"))
+    os.symlink(os.path.join(TMP, "fuera"), os.path.join(home, "a"))
+    os.unlink(os.path.join(home, "b"))
+    os.symlink(os.path.join(TMP, "fuera/environ"), os.path.join(home, "b"))
+    assert not m.es_sqlite("a/x.db") and m.huella_de("a/environ", 5) is None
+    m.empaquetar(tar, planes)
+    with tarfile.open(tar) as t:
+        assert not [e.name for e in t if e.isreg()], "ha leído a través de un enlace"
+    m.empaquetar(tar, [("a/environ", "1:10:1:1", 0, 10, 10, None)])
+    assert not tarfile.open(tar).getnames()
+
+
+def prueba_fotos():
+    """INFRA-1903: casos de una SQLite en un workspace que la copia no puede estropear."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1")
+    home = casa(m, "fotos", "fotos")
+    m.restaurar()
+
+    def vuelta():
+        m.subir_una_vez()
+        destino = os.path.join(TMP, "fotos-vuelta")
+        if os.path.exists(destino):
+            tirar(destino)
+        restaurado(m, "fotos-vuelta", "fotos")
+        casa(m, "fotos", "fotos")
+        return destino
+
+    # Un -wal que subió como fichero antes de que la base tuviera cabecera no queda junto a la foto.
+    escribir(home, "x.db", b"")
+    escribir(home, "x.db-wal", b"wal de otra vida")
+    assert set(arbol(vuelta())) == {"x.db", "x.db-wal"}
+    os.unlink(os.path.join(home, "x.db"))
+    os.unlink(os.path.join(home, "x.db-wal"))
+    con = sqlite(home, "x.db")
+    copia = vuelta()
+    assert set(arbol(copia)) == {"x.db"} and filas(copia, "x.db") == [1]
+    # Con otro proceso escribiendo sin parar, la foto siempre es coherente.
+    con.close()
+    escritor = subprocess.Popen([sys.executable, "-c", "import sqlite3, sys\ncon = sqlite3.connect(sys.argv[1], timeout=30)"
+                                 "\nfor i in range(2, 10**9):\n con.execute('INSERT INTO t VALUES (?)', (i,)); con.commit()",
+                                 os.path.join(home, "x.db")])
+    try:
+        for _ in range(3):
+            time.sleep(0.2)
+            with m.foto_sqlite("x.db") as f:
+                shutil.copyfile(f.name, os.path.join(TMP, "foto.db"))
+            tiene = filas(TMP, "foto.db")
+            assert tiene == list(range(1, len(tiene) + 1)) and len(tiene) > 1, "faltan escrituras de en medio"
+    finally:
+        escritor.kill()
+        escritor.wait()
+    # Una bloqueada o ilegible para SQLite va tal cual, sin parar la copia.
+    escribir(home, "rota.db", b"SQLite format 3\0" + b"basura" * 100)
+    con = sqlite3.connect(os.path.join(home, "bloqueada.db"), isolation_level=None)
+    con.executescript("CREATE TABLE t (x); INSERT INTO t VALUES (1); PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE")
+    copia = vuelta()
+    assert open(os.path.join(copia, "rota.db"), "rb").read() == open(os.path.join(home, "rota.db"), "rb").read()
+    assert os.path.exists(os.path.join(copia, "bloqueada.db"))
+    con.close()
+    # Borrada aquí, borrada en la copia.
+    for n in ("x.db", "x.db-wal", "x.db-shm"):
+        if os.path.exists(os.path.join(home, n)):
+            os.unlink(os.path.join(home, n))
+    assert set(arbol(vuelta())) == {"rota.db", "bloqueada.db"}
 
 
 def prueba_marca_restauracion():

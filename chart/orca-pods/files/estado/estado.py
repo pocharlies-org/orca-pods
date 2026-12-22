@@ -14,13 +14,20 @@ cuenta. Cuando los deltas pesan demasiado, un proceso aparte hace otra base sin 
              (`ficheros.tar.gz`) y, con S3 vacío, copia la semilla (ESTADO_SEMILLA). Deja en ESTADO_LISTA_DB las
              bases que restaura después Litestream. En modo workspace escribe al final la marca
              `.orca-pods-estado/restaurado` dentro del volumen y, si ya está, no restaura: así una restauración
-             cortada se repite entera y un home ya bueno no se pisa con una copia vieja de S3. `subir` en modo
-             workspace sin la marca sale con error y no toca S3. La marca no va en la copia (PROPIO se excluye).
+             cortada se repite entera y un home ya bueno no se pisa con una copia vieja de S3. `vigilar` y `subir`
+             en modo workspace sin la marca salen con error y no tocan S3. La marca no va en la copia (PROPIO se
+             excluye).
   vigilar    sidecar: sube un delta con lo que inotify ve cambiar (sin reloj: espera eventos) y al recibir SIGTERM;
              una subida fallida se reintenta. Lanza Litestream y lo relanza cuando cambian las bases.
   subir      copia de un home parado (un workspace que se suspende, INFRA-1794; el traslado de un home): una base
-             con todo, SQLite incluidas, y suelta el lease. El volumen de un workspace se borra solo si sale.
+             con todo, SQLite incluidas, y suelta el lease. En un workspace con índice (INFRA-1903) sube solo lo que
+             `vigilar` no llegó a subir y comprueba la copia. Su volumen se borra solo si sale.
+  reclamar   antes de descartar un volumen (INFRA-1903): sale con error si la copia de S3 no está entera y, si lo está, la
+             firma: el vigilante de ese volumen, si sigue vivo, ya no puede publicar que se está borrando.
   borrar     destroy de un workspace (INFRA-1794): con su lease, borra su copia.
+
+En modo workspace (INFRA-1903) no hay Litestream: cada SQLite va en las partes como una foto coherente (API de backup de
+SQLite), sin sus -wal, -shm y -journal.
 
 Un solo escritor: se publica con el lease `<prefijo>/ficheros.lock` (If-None-Match / If-Match, como el
 `lock.json` de Litestream), renovado mientras dura cada subida. El manifiesto se escribe además con If-Match, y
@@ -116,6 +123,10 @@ EXCLUIR_BASE = ["*.sock", "lost+found", PROPIO]
 if not WORKSPACE:
     # Lo que escriben los procesos vivos del daemon. Los demás `*.lock` son de los repos (yarn.lock, bun.lock…).
     EXCLUIR_BASE += ["*.tmp", "*-litestream", ".config/orca/*.lock", ".config/orca/*.pid"]
+else:
+    # De un git en marcha: restaurado, un lock sin dueño deja el repo bloqueado, y un pack a medias se subiría entero en
+    # cada ráfaga de un clone.
+    EXCLUIR_BASE += ["*/.git/*.lock", "*/.git/objects/*tmp*"]
 _excluido = patrones(EXCLUIR_BASE + os.environ.get("ESTADO_EXCLUIR", "").split(","))
 es_db = patrones(os.environ.get("ESTADO_BASES", "").split(","))
 # Lo que solo se escribe por el final: del que ya está en S3 se sube solo el trozo nuevo.
@@ -146,12 +157,76 @@ def listar(d):
         return None
 
 
+def abrir_fichero(rel):
+    """Un fichero del home, para leerlo, sin seguir enlaces en ningún tramo de la ruta: quien escribe en el home puede
+    cambiar una carpeta por un enlace a /proc/self entre que se planifica y se lee, y la copia se llevaría la credencial
+    de S3 de este proceso."""
+    *carpetas, nombre = rel.split("/")
+    d = os.open(HOME, os.O_PATH | os.O_DIRECTORY)
+    try:
+        for carpeta in carpetas:
+            siguiente = os.open(carpeta, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=d)
+            os.close(d)
+            d = siguiente
+        return open(nombre, "rb", opener=lambda n, _: os.open(
+            n, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d))
+    finally:
+        os.close(d)
+
+
 def es_sqlite(rel):
     try:
-        with open(os.path.join(HOME, rel), "rb") as f:
+        with abrir_fichero(rel) as f:
             return f.read(16) == b"SQLite format 3\0"
     except OSError:
         return False
+
+
+def con_foto(rel):
+    """En un workspace, una SQLite: sube como foto coherente y no como un fichero más, que podría ir a medias."""
+    return WORKSPACE and es_sqlite(rel)
+
+
+def auxiliar(rel):
+    """El -wal, -shm o -journal de una SQLite que va como foto: lo que tenga ya va en ella."""
+    return base_de(rel) != rel and con_foto(base_de(rel))
+
+
+FIRMA_FOTO = "sqlite:"
+
+
+def firma_foto(rel, st):
+    """La de una SQLite: también cambia con lo que haya en su -wal."""
+    try:
+        wal = os.lstat(os.path.join(HOME, rel + "-wal"))
+    except OSError:
+        wal = None
+    return FIRMA_FOTO + firma(st) + ("+" + firma(wal) if wal and wal.st_size else "")
+
+
+def foto_sqlite(rel):
+    """Fichero temporal con una copia coherente de una SQLite, aunque otro proceso la esté escribiendo. La que SQLite no
+    puede leer va tal cual."""
+    foto, conexiones = tempfile.NamedTemporaryFile(), []
+
+    def ocupada(estado, *_):
+        if estado in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):  # sin esto, backup() reintenta para siempre
+            raise sqlite3.OperationalError("database is locked")
+
+    try:
+        uri = "file:{}?mode=rw".format(urllib.parse.quote(os.fsencode(os.path.join(HOME, rel))))
+        conexiones.append(sqlite3.connect(uri, uri=True))
+        conexiones.append(sqlite3.connect(foto.name))
+        conexiones[1].execute("PRAGMA synchronous=OFF")
+        conexiones[0].backup(conexiones[1], progress=ocupada)
+    except sqlite3.Error as e:
+        aviso("SQLite que no se puede leer, va tal cual: {!r}: {}".format(rel, e))
+        foto.close()
+        foto = abrir_fichero(rel)
+    finally:
+        for con in conexiones:
+            con.close()
+    return foto
 
 
 def admitida(rel):
@@ -178,7 +253,7 @@ def recorrer():
                 continue  # borrado entre medias
             if stat.S_ISDIR(st.st_mode):
                 pila.append(rel)
-            if not replicada(rel):
+            if not replicada(rel) and not auxiliar(rel):
                 yield rel, st
 
 
@@ -252,7 +327,7 @@ def leer_cola(f, hasta):
 def huella_de(rel, hasta):
     """La huella de la cola de los `hasta` primeros bytes de un fichero; None si no se puede leer."""
     try:
-        with open(os.path.join(HOME, rel), "rb") as f:
+        with abrir_fichero(rel) as f:
             return huella(leer_cola(f, hasta))
     except OSError:
         return None
@@ -277,6 +352,9 @@ def trozos(rel, st, desde=0, cola=None):
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)):
         return  # sockets, fifos
     total = st.st_size if stat.S_ISREG(st.st_mode) else 0
+    if con_foto(rel):
+        yield rel, firma_foto(rel, st), 0, total, total, None
+        return
     while True:
         hasta = min(total, desde + PARTE_BYTES)
         yield rel, firma(st), desde, hasta, total, cola
@@ -320,8 +398,12 @@ def empaquetar(destino, lote, borrados=()):
                 elif stat.S_ISDIR(st.st_mode):
                     info.type = tarfile.DIRTYPE
                     tar.addfile(info)
+                elif firma_.startswith(FIRMA_FOTO):
+                    with foto_sqlite(rel) as f:
+                        info.size = os.fstat(f.fileno()).st_size
+                        tar.addfile(info, Lector(f, b""))
                 else:
-                    with open(ruta, "rb") as f:
+                    with abrir_fichero(rel) as f:
                         lector = Lector(f, leer_cola(f, desde))
                         if cola and huella(lector.cola) != cola:
                             continue  # reescrito después de planificarlo: el delta siguiente lo lleva entero
@@ -337,7 +419,7 @@ def empaquetar(destino, lote, borrados=()):
             except OSError as e:
                 if e.errno in (errno.EACCES, errno.EPERM):
                     aviso("ilegible, no se copia: {}".format(e))
-                elif e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.EINVAL):
+                elif e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.EINVAL, errno.ELOOP):
                     raise
                 continue  # borrado o cambiado por otra cosa entre medias: inotify lo ve
             filas.append((rel, firma_, nueva))
@@ -635,18 +717,21 @@ def escribir_manifiesto(m, etag):
 
 
 def listar_objetos(bajo=""):
-    """Nombres, relativos al prefijo, de los objetos de S3 que empiezan por `bajo`."""
-    raiz, nombres, testigo = os.environ["ESTADO_PREFIJO"] + "/", [], ""
+    """{nombre relativo al prefijo: (bytes, fecha)} de los objetos de S3 que empiezan por `bajo`."""
+    raiz, objetos, testigo = os.environ["ESTADO_PREFIJO"] + "/", {}, ""
     while True:
         # Parámetros en orden alfabético: el curl 7.88 de la imagen no los ordena al firmar.
         codigo, _, xml = _pedir("{}?{}list-type=2&prefix={}".format(
             _bucket(), testigo, urllib.parse.quote(raiz + bajo, safe="")), ["--max-time", "60"])
         if codigo != 200:
             raise RuntimeError("listado de S3 con HTTP {}".format(codigo))
-        nombres += [html.unescape(k)[len(raiz):] for k in re.findall("<Key>(.*?)</Key>", xml.decode())]
+        for objeto in re.findall("<Contents>(.*?)</Contents>", xml.decode(), re.S):
+            nombre, tam, fecha = (re.search("<{0}>(.*?)</{0}>".format(campo), objeto).group(1)
+                                  for campo in ("Key", "Size", "LastModified"))
+            objetos[html.unescape(nombre)[len(raiz):]] = int(tam), fecha
         siguiente = re.search("<NextContinuationToken>(.*?)</NextContinuationToken>", xml.decode())
         if not siguiente:
-            return nombres
+            return objetos
         testigo = "continuation-token={}&".format(urllib.parse.quote(siguiente.group(1), safe=""))
 
 
@@ -790,18 +875,19 @@ def restaurar():
     if not WORKSPACE and Indice().meta("escritor"):
         return print("estado: este pod ya tiene su home (más nuevo que S3): no restauro", flush=True)
     guardar_lista([])
-    m = leer_manifiesto()[0] if WORKSPACE else reclamar()
+    m = reclamar()
     if m:
         abrir_copia(m)
         guardar_lista(m["dbs"])
+        # El índice, de lo que ha quedado en disco, que con una copia vacía no viene de ella. El dueño va el último: sin
+        # él, la restauración se repite.
+        indice = Indice(nuevo=True)
+        indice.guardar((rel, firma_foto(rel, st) if con_foto(rel) else firma(st),
+                        huella_de(rel, st.st_size) if solo_crece(rel) else None)
+                       for rel, st in (recorrer() if m["base"] else ()))
+        indice.poner_meta(escritor=ESCRITOR)
         if WORKSPACE:
             marcar_restaurado()
-        else:
-            # El índice, de lo que ha quedado en disco. El dueño va el último: sin él, la restauración se repite.
-            indice = Indice(nuevo=True)
-            indice.guardar((rel, firma(st), huella_de(rel, st.st_size) if solo_crece(rel) else None)
-                           for rel, st in recorrer())
-            indice.poner_meta(escritor=ESCRITOR)
         return print("estado: home restaurado desde S3 ({} partes, {} deltas, {} bytes)".format(
             len(m["base"]), len(m["deltas"]), ocupan(m["base"] + m["deltas"])), flush=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -826,12 +912,21 @@ def restaurar():
         else:
             print("estado: S3 vacío y sin semilla: arranque en limpio", flush=True)
     if WORKSPACE:
+        # La copia nace vacía y con dueño: si este nodo se cae y la sesión se abre en otro, este ya no puede publicar.
+        if not escribir_manifiesto({"version": 1, "escritor": ESCRITOR, "base": [], "deltas": [], "dbs": []}, None):
+            raise RuntimeError("otro escritor ha publicado su copia a la vez: repito la restauración")
+        Indice(nuevo=True).poner_meta(escritor=ESCRITOR)
         marcar_restaurado()
 
 
 def subir_una_vez():
     if WORKSPACE and not marcado():
         sys.exit("estado: el home no terminó de restaurarse: no lo subo")
+    if WORKSPACE and Indice().meta("escritor"):
+        copia = abrir_copia_propia()
+        poner_al_dia(copia)
+        tomar_lease(0)
+        return comprobar()
     tomar_lease()
     etag = leer_manifiesto()[1]
     base = hacer_base(mientras=mantener_lease)
@@ -844,10 +939,34 @@ def subir_una_vez():
     tomar_lease(0)
 
 
+def comprobar():
+    """Sale con error si no hay copia o le falta alguna parte: con ella se decide descartar un volumen."""
+    m, hay = leer_manifiesto()[0], listar_objetos()
+    partes = m["base"] + m["deltas"] if m else []
+    if not partes:
+        sys.exit("estado: no hay copia en S3 ({})".format(os.environ["ESTADO_PREFIJO"]))
+    faltan = [objeto for objeto, tam in partes if hay.get(objeto, (None,))[0] != tam]
+    if faltan:
+        sys.exit("estado: la copia de S3 no está entera: faltan {} de {} partes ({}…)".format(
+            len(faltan), len(partes), faltan[0]))
+    print("estado: copia de S3 entera: {} partes, {} bytes, última subida {}".format(
+        len(partes), ocupan(partes), hay[MANIFIESTO][1]), flush=True)
+
+
+def reclamar_entera():
+    comprobar()
+    reclamar()
+
+
 def borrar():
     """Destroy de un workspace (Dani 15-12): borra todo lo que hay bajo el prefijo. Toma antes el lease: con otro
-    escritor vivo no borra."""
-    tomar_lease()
+    escritor vivo no borra; el de un vigilante que murió sin soltarlo caduca en LEASE_TTL."""
+    try:
+        tomar_lease()
+    except RuntimeError as e:
+        aviso("{}; lo intento otra vez en {} s".format(e, LEASE_TTL))
+        time.sleep(LEASE_TTL)
+        tomar_lease()
     borrar_objetos([n for n in listar_objetos() if n != LEASE])
     borrar_objetos([LEASE])
     print("estado: copia de S3 borrada ({})".format(os.environ["ESTADO_PREFIJO"]), flush=True)
@@ -882,7 +1001,7 @@ class Cambios:
         if replicada(base):
             self.dbs.add(base)
             return
-        self.rutas.add(rel)
+        self.rutas.add(base if auxiliar(rel) else rel)
         if base in self.dbs:  # la base ya no está
             self.dbs.remove(base)
             self.rutas.add(base)
@@ -911,7 +1030,8 @@ class Cambios:
                 continue
             if stat.S_ISDIR(st.st_mode):
                 self.por_revisar.append(rel)
-            if en_s3.pop(nombre, None) != firma(st):
+            subida = en_s3.pop(nombre, None)
+            if subida != (firma_foto(rel, st) if (subida or "").startswith(FIRMA_FOTO) else firma(st)):
                 self.anotar(rel)
         self.rutas.update(os.path.join(d, n) for n in en_s3)  # lo que S3 tiene y aquí ya no está
 
@@ -1005,16 +1125,21 @@ class Copia:
             except PermissionError as e:
                 aviso("ilegible, no se copia: {}".format(e))
                 continue
-            if st and replicada(rel):
+            if st and (replicada(rel) or auxiliar(rel)):
                 continue  # se anotó antes de tener cabecera de SQLite
             en_s3, cola = self.indice.fila(rel)
+            es_base = es_db(rel) or (en_s3 or "").startswith(FIRMA_FOTO)
             debajo = [] if st and stat.S_ISDIR(st.st_mode) else self.indice.subarbol(rel)
             # Con una base en marcha se anota todo lo que falta: la base puede haberlo visto antes de que se borrara.
-            if debajo or (st is None and (en_s3 or self.corte is not None or es_db(rel))):
-                borrados += [rel + s for s in SUFIJOS_DB] if es_db(rel) else [rel]
+            if debajo or (st is None and (en_s3 or self.corte is not None or es_base)):
+                borrados += [rel + s for s in SUFIJOS_DB] if es_base else [rel]
                 sobran += [rel] + debajo
-            if st is None or firma(st) == en_s3:
+            foto = st is not None and con_foto(rel)
+            if st is None or (firma_foto(rel, st) if foto else firma(st)) == en_s3:
                 continue
+            if foto:  # un -wal que subió antes no puede quedar junto a la foto: SQLite lo aplicaría encima
+                borrados += [rel + s for s in SUFIJOS_DB[1:]]
+                sobran += [rel + s for s in SUFIJOS_DB[1:] if self.indice.fila(rel + s)[0]]
             desde = 0
             if cola and stat.S_ISREG(st.st_mode):
                 inodo, tam = map(int, en_s3.split(":")[:2])
@@ -1036,6 +1161,8 @@ class Copia:
         m = self.m or {"version": 1, "base": [], "deltas": []}
         base, deltas = (self.base, m["deltas"][self.corte:]) if self.base else (m["base"], m["deltas"])
         dbs, nuevas, filas = sorted(self.cambios.dbs), [], []
+        if not base:
+            borrados = []  # la primera copia no tiene nada debajo
         if registros or borrados or self.base or not self.m or dbs != m["dbs"]:
             tomar_lease()
             with tempfile.TemporaryDirectory() as tmp:
@@ -1049,6 +1176,8 @@ class Copia:
                     mantener_lease()
                     subir(tar, nuevas[-1][0], renovar=tomar_lease)
             mantener_lease()
+            if WORKSPACE and not marcado():
+                sys.exit("estado: el volumen se está borrando (ya no tiene su marca): no lo publico")
             self.escribir(dict(version=1, escritor=ESCRITOR, dbs=dbs, base=base or nuevas,
                                deltas=deltas + nuevas if base else []))
             if self.base:
@@ -1153,16 +1282,23 @@ class Replica:
             self.proc = self.pidfd = None
 
 
-def abrir_copia_propia(fin):
-    """La copia de este home. Sale con error si la de S3 es de otro escritor."""
+def abrir_copia_propia(fin=None):
+    """La copia de este home. Sale con error si la de S3 es de otro escritor. Con S3 caído espera hasta que `fin` se
+    pueda leer; sin `fin`, falla."""
     global ESCRITOR
+    if WORKSPACE and not marcado():
+        sys.exit("estado: el home no terminó de restaurarse: no lo subo")
     indice = Indice()
+    if WORKSPACE and not indice.meta("escritor"):
+        sys.exit("estado: este home es de una versión anterior, sin índice: suspende la sesión y reanúdala")
     ESCRITOR = indice.meta("escritor") or ESCRITOR  # el mismo dueño aunque se reinicie el contenedor
     while True:
         try:
             m, etag = leer_manifiesto()
             break
         except RuntimeError as e:  # S3 caído: Orca sigue; lo que cambie entretanto lo dirá el índice
+            if fin is None:
+                raise
             aviso(str(e))
             if select.select([fin], [], [], ESPERA_RAFAGA)[0]:
                 sys.exit("estado: parada sin haber llegado a S3")
@@ -1229,20 +1365,27 @@ def atender(fin, copia, replica):
                 pendiente = time.monotonic()
 
 
+def poner_al_dia(copia):
+    """Sube todo lo que quede por subir de un home que ya nadie escribe."""
+    while copia.cambios.por_revisar or copia.pendiente():
+        copia.cambios.leer()
+        copia.cambios.revisar(ESPERA_MAXIMA)
+        if copia.pendiente():
+            copia.publicar()
+            copia.cambios.leer()
+
+
 def despedir(copia):
     """Lo que quede por subir. Insiste hasta conseguirlo o hasta que el kubelet corte al acabar el grace."""
     while True:
-        copia.cambios.leer()
-        copia.cambios.revisar(ESPERA_MAXIMA)
         try:
-            if copia.pendiente():
-                copia.publicar()
-            elif not copia.cambios.por_revisar:
-                return
+            copia.cambios.leer()
+            return poner_al_dia(copia)
         except RuntimeError as e:
             aviso(str(e))
             time.sleep(1)
 
 
 if __name__ == "__main__":
-    {"restaurar": restaurar, "vigilar": vigilar, "subir": subir_una_vez, "borrar": borrar}[sys.argv[1]]()
+    {"restaurar": restaurar, "vigilar": vigilar, "subir": subir_una_vez, "reclamar": reclamar_entera,
+     "borrar": borrar}[sys.argv[1]]()

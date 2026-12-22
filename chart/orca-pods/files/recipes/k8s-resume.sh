@@ -19,6 +19,7 @@ port="$(cfg port "${ORCA_PODS_PORT:-6767}")"
 pairing="ws://${name}.${NS}.svc.cluster.local:${port}"
 # INFRA-1871: resuelve el sitio del pod (nodeSite o hostname del nodeSelector): nodo local, Mac o clúster.
 sitio_resolver
+elegir_nodo "$name"
 case "$SITIO_TIPO" in
   mac) mac_permite "$SITIO" "$name" ;;
   local)
@@ -50,8 +51,15 @@ jira_exigir
 tope_nodo "$NODO_OBJETIVO" "$name"
 
 echo "resume: pod $name en $NS" >&2
-# INFRA-1794: si se suspendió en un Mac, su volumen se borró tras copiarlo a S3: se crea donde caiga
-# ahora y estado.py restaurar deja el home si el volumen no tiene la marca de restaurado.
+# INFRA-1794: si se suspendió en un nodo local, su volumen se borró tras copiarlo a S3: se crea donde caiga
+# ahora y estado.py restaurar deja el home si el volumen no tiene la marca de restaurado. INFRA-1903: también si el
+# volumen se perdió o su nodo está caído. Sin una copia entera, reanudar sería empezar de cero: falla.
+if [ -n "$VOLUMEN_CAIDO" ]; then
+  descartar_volumen_caido "$name"
+elif volumen_local; then
+  pvc="$(kubectl -n "$NS" get pvc "$name" --ignore-not-found -o name 2>&1)" || die "no se pudo leer el PVC $name: $pvc"
+  [ -n "$pvc" ] || exigir_copia "$name"
+fi
 pvc_preparar "$name"
 kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
 pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" | kubectl -n "$NS" apply -f -

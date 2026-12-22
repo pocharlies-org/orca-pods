@@ -38,6 +38,45 @@ subjects:
     namespace: {{ .namespace }}
 {{- end }}
 
+{{- if .Values.workspace.localNodes }}
+---
+{{/*
+  INFRA-1903: saber si el nodo local de una sesión está caído, para abrirla en otro desde su copia. Un nodo no es de ningún
+  namespace: ClusterRole de solo `get`, y solo sobre los nodos de workspace.localNodes.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-local-nodes-reader
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    resourceNames: {{ keys .Values.workspace.localNodes | sortAlpha | toJson }}
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-local-nodes-reader
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-local-nodes-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-daemon
+    namespace: {{ .Release.Namespace }}
+{{- with .Values.recipeClient }}
+  - kind: ServiceAccount
+    name: {{ .serviceAccount }}
+    namespace: {{ .namespace }}
+{{- end }}
+{{- end }}
+
 {{- if .Values.macs.configNamespace }}
 ---
 {{/*

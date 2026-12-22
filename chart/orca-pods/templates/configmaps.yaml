@@ -76,6 +76,11 @@ data:
     # INFRA-1871: procesos y techo de velocidad de la copia de workspaces (el daemon no los usa).
     ORCA_PODS_WS_S3_THREADS={{ .Values.workspace.s3Threads | default 1 | quote }}
     ORCA_PODS_WS_S3_RATE_LIMIT={{ .Values.workspace.s3RateLimit | default "20M" | quote }}
+    # INFRA-1903: la copia continua de cada sesión: lo que no se copia y los recursos del sidecar.
+    ORCA_PODS_WS_S3_EXCLUDE={{ join "," .Values.workspace.s3Exclude | quote }}
+    ORCA_PODS_WS_S3_CPU={{ .Values.workspace.s3Resources.requests.cpu | quote }}
+    ORCA_PODS_WS_S3_MEMORY={{ .Values.workspace.s3Resources.requests.memory | quote }}
+    ORCA_PODS_WS_S3_MEMORY_LIMIT={{ .Values.workspace.s3Resources.limits.memory | quote }}
     ORCA_PODS_ESTADO_CM={{ .Release.Name }}-estado
 {{- end }}
     ORCA_PODS_WORKSPACE_SA={{ .Release.Name }}-workspace
