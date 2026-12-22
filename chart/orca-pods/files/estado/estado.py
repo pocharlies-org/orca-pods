@@ -447,7 +447,7 @@ class Abridor:
             shutil.copyfileobj(tar.extractfile(m), f, 2 ** 20)
             f.truncate(total)
             # Los demás trozos se escriben después o a la vez: hasta el final no se queda sin permiso de escritura.
-            os.fchmod(f.fileno(), self.modo(m.name, m.mode, 0o600) if en_trozos else m.mode)
+            os.fchmod(f.fileno(), self.modo(m.name, m.mode, 0o600 if en_trozos else 0))
         os.utime(ruta, (m.mtime, m.mtime))
 
     def enlace(self, rel, destino):
@@ -967,6 +967,8 @@ class Copia:
             except PermissionError as e:
                 aviso("ilegible, no se copia: {}".format(e))
                 continue
+            if st and replicada(rel):
+                continue  # se anotó antes de tener cabecera de SQLite
             en_s3, cola = self.indice.fila(rel)
             debajo = [] if st and stat.S_ISDIR(st.st_mode) else self.indice.subarbol(rel)
             # Con una base en marcha se anota todo lo que falta: la base puede haberlo visto antes de que se borrara.
@@ -978,7 +980,8 @@ class Copia:
             desde = 0
             if cola and stat.S_ISREG(st.st_mode):
                 inodo, tam = map(int, en_s3.split(":")[:2])
-                if inodo == st.st_ino and tam < st.st_size and huella_de(rel, tam) == cola:
+                # Solo si cabe en una parte: si no encaja se queda fuera entero, nunca un trozo sin el anterior.
+                if inodo == st.st_ino and tam < st.st_size <= tam + PARTE_BYTES and huella_de(rel, tam) == cola:
                     desde = tam
             if rel.endswith("-wal") and rel not in self.avisadas:
                 self.avisadas.add(rel)

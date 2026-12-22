@@ -28,7 +28,9 @@ un pod por workspace»).
   - **Formato.** Partes `tar.gz` inmutables en `<prefijo>/objetos/<generación>/` y un `<prefijo>/manifiesto.json`
     que dice cuáles forman la copia y se escribe el último: una base (el home entero, en partes de hasta 256 MiB sin
     comprimir) y los deltas en orden. Un delta lleva los ficheros cambiados enteros, solo el trozo nuevo de los que
-    solo crecen (transcripts de Claude y Codex, `*.log`) y la lista de lo borrado.
+    solo crecen (transcripts de Claude y Codex, `*.log`) y la lista de lo borrado. Que uno de estos solo ha crecido se
+    mira en los últimos 4 KiB de lo ya copiado: reescribirlo más arriba y añadirle algo antes de la misma subida deja
+    en S3 lo viejo de arriba.
   - **Cuándo sube.** Tras cada ráfaga de cambios que ve inotify (sin reloj; como mucho cada 10 s si no paran) y al
     SIGTERM. Una subida fallida se reintenta cada 2 s hasta que sale (reintento de un fallo, no sondeo). Un índice
     SQLite junto al home (`.orca-pods-estado/indice.db`) recuerda qué hay en S3: si el sidecar se reinicia o la cola

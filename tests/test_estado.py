@@ -414,6 +414,56 @@ def prueba_dos_escritores():
     assert open(os.path.join(m.HOME, "a1"), "rb").read() == b"mas nuevo"
 
 
+def prueba_lease_ajeno():
+    """A6: no se pisa un lease vigente de otro, ni uno que aparece o cambia entre la lectura y la escritura."""
+    m = cargar()
+    casa(m, "ajeno", "ajeno")
+    suyo = objetos["/b/ajeno/ficheros.lock"] = (
+        json.dumps({"escritor": "otro", "caduca": time.time() + 60}).encode(), '"suyo"')
+    pedir = m._pedir
+    for lectura in (None, (404, None, b""), (200, '"anterior"', b"{}")):
+        m._pedir = lambda url, args=(): lectura if lectura and "PUT" not in args else pedir(url, args)
+        try:
+            m.tomar_lease()
+        except RuntimeError:
+            assert objetos["/b/ajeno/ficheros.lock"] == suyo
+        else:
+            raise AssertionError("ha pisado el lease de otro: {}".format(lectura))
+
+
+def prueba_anexado():
+    """Lo que se añade a un fichero que solo crece va si lo anterior no ha cambiado, y se avisa si no encaja al volver."""
+    m = cargar()
+    m.PARTE_BYTES = 1024
+    home, tar = casa(m, "anexo", "anexo"), os.path.join(TMP, "anexo.tar.gz")
+    escribir(home, "a.log", b"uno\n")
+    copia = m.Copia(m.Indice(nuevo=True), None, None)
+
+    def plan():
+        """Los trozos (desde, hasta) que tocan ahora, y el plan."""
+        registros = copia.planificar(["a.log"])[0]
+        return [r[2:4] for r in registros], registros
+
+    trozos, registros = plan()
+    assert trozos == [(0, 4)]
+    copia.indice.guardar(m.empaquetar(tar, registros))
+    escribir(home, "a.log", b"dos\n", "ab")
+    trozos, registros = plan()
+    assert trozos == [(4, 8)], "solo lo nuevo"
+    assert m.empaquetar(tar, registros)
+    # En otro home, con otra cosa delante, ese trozo no encaja.
+    casa(m, "anexo-copia", "anexo")
+    escribir(m.HOME, "a.log", b"UNO\n")
+    abridor = m.Abridor()
+    abridor.abrir(tar)
+    assert abridor.rotos == {"a.log"}
+    casa(m, "anexo", "anexo")
+    escribir(home, "a.log", b"UNO\ndos\n", "r+b")  # reescrito después de planificar
+    assert not m.empaquetar(tar, registros) and not tarfile.open(tar).getnames()
+    escribir(home, "a.log", b"uno\n" + b"x" * 1025)
+    assert plan()[0] == [(0, 1024), (1024, 1029)], "lo nuevo no cabe en una parte: el fichero entero"
+
+
 def prueba_s3_caido():
     """A8: lo que no se pudo subir sale cuando S3 vuelve, sin otro evento."""
     m = cargar()
@@ -434,6 +484,18 @@ def prueba_s3_caido():
         averia.clear()
         esperar(lambda: arbol(restaurado(m, "caido-copia", "caido")) == antes, "el reintento")
         casa(m, "caido", "caido")
+
+    # Muerto con los datos en S3 y el manifiesto sin publicar: el índice no los da por copiados.
+    averia.add("/manifiesto.json")
+    antes = len(puts)
+    escribir(m.HOME, "tres", b"3")
+    esperar(lambda: subido("caido", antes), "el delta sin su manifiesto")
+    time.sleep(0.5)
+    p.kill()
+    p.join()
+    averia.clear()
+    p = lanzar(m)
+    esperar(lambda: "tres" in rutas("caido"), "lo que quedó sin publicar")
     parar(p)
 
 
@@ -609,8 +671,12 @@ def prueba_bases():
     en_s3 = [r for r in rutas("bases") if ".db" in r or ".sqlite" in r]
     assert en_s3 == [".config/orca/no-es.db", "docs/prueba.db", "docs/prueba.db-shm", "docs/prueba.db-wal"], en_s3
 
+    escribir(home, ".config/orca/nueva.db", b"")  # SQLite crea el fichero vacío y escribe la cabecera después
+    time.sleep(0.1)
     abiertas["nueva"] = base(".config/orca/nueva.db")
     esperar(lambda: "bases/db/.config/orca/nueva.db" in replicadas(), "la base nueva")
+    esperar(lambda: ".config/orca/nueva.db" in leer("bases")["dbs"], "la base nueva en el manifiesto")
+    assert not [r for r in rutas("bases") if "nueva.db" in r], "una base a medias en las partes"
     antes = len(puts)
     abiertas["nueva"].execute("INSERT INTO t VALUES (2)")
     abiertas["nueva"].commit()
