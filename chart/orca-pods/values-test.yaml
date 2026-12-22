@@ -92,8 +92,7 @@ hindsight:
 
 # Tokens de git de los pods de workspace, renovados cada 30 min por External Secrets (caducan a 1 h).
 # Lectura: la GitHub App de solo lectura del cto (3818825), charlies-harness (alta del harness) y
-# orca-pods (PRs, checks, actions y statuses para la puerta; INFRA-1836/INFRA-1867; statuses: read
-# aprobado por security en la ampliación del dictamen de INFRA-1867 para commits/<sha>/status).
+# orca-pods (PRs, checks y actions para la puerta; INFRA-1836/INFRA-1867).
 # Escritura: la App sc-pocharlies-developer (4654106), reducida en el generador a orca-pods con
 # contents:write y pull_requests:write (sin workflows; INFRA-1836). El helper y gh eligen por uso.
 git:
@@ -206,7 +205,6 @@ secretGenerators:
         pull_requests: read
         checks: read
         actions: read
-        statuses: read
       auth:
         privateKey:
           secretRef:
