@@ -7,8 +7,8 @@ image:
     # Imagen del servidor Orca que construye k8s-orca-pocharlies (su build.yml).
     repository: harbor.lan.e-dani.com/homelab/orca@sha256:7ad6610ea68c703379543df910e6d60afc4b891f5b2e19fe7e47ee42e1bc53e2
   workspace:
-    # Imagen de este repo (su build.yml): run 49541560899 sobre 1c5d65f4 (tag keep-dd62b7bf24db), amd64+arm64.
-    repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:dd62b7bf24dbe992a1354c80809ce6c94fe9cffea0f7d53ce079fdc86a4b28bf
+    # Imagen de este repo (su build.yml): run 51003928510 sobre 965f4ee (tag keep-3116f3bec5ef), amd64+arm64.
+    repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:3116f3bec5ef251cf611d147cb5a724ed13caad8901796caeac41a7d2d5b0787
   kubectl:
     downloadUrl: https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
   # Imagen oficial de Litestream 0.5.14 (digest leído con crane el 14-12).
