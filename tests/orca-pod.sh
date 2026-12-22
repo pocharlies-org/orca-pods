@@ -50,6 +50,7 @@ check "abrir: environment y projectRoot" "$(abrir --id SC-1-devops --env JIRA_RO
 check "abrir: empareja el environment" "$(grep -c '^orca-ide environment add --name orca-k8s-pod-sc-1-devops ' "$FAKE_LOG")" 1
 check "abrir: registra el proyecto en el pod" "$(grep -c "^orca-ide repo add --path $T/repo --environment orca-k8s-pod-sc-1-devops" "$FAKE_LOG")" 1
 check "el rol queda como entorno en el pod" "$(jq -r '.env.COMPANY_AGENT + " " + .env.JIRA_ROL' "$T/repo/.claude/settings.local.json")" "company-devops devops"
+check "el settings del rol es 0600" "$(stat -c %a "$T/repo/.claude/settings.local.json")" 600
 check "el settings no ensucia el repo del pod" "$(git -C "$T/repo" status --porcelain)" ""
 check "sin poder escribir el rol: falla sin salida" "$(FAKE_EXEC_FAIL=1 abrir --env COMPANY_AGENT=company-devops || echo error)" error
 check "--env sin CLAVE=VALOR: falla" "$(abrir --env rol || echo error)" error

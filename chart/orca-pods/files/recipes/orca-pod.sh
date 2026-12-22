@@ -47,7 +47,7 @@ case "${1:-}" in
     if [ ${#envs[@]} -gt 0 ]; then
       env_json="$(jq -cn '[$ARGS.positional[] | capture("^(?<key>[^=]+)=(?<value>.*)$")] | from_entries' --args "${envs[@]}")"
       kubectl -n "$NS" exec -i "$pod" -c orca -- python3 -I - "$root" "$env_json" <<'PY'
-import json, os, subprocess, sys
+import json, os, subprocess, sys, tempfile
 root, env = sys.argv[1], json.loads(sys.argv[2])
 rel = ".claude/settings.local.json"
 git = lambda *a: subprocess.run(["git", "-C", root, *a], capture_output=True, text=True)
@@ -59,9 +59,10 @@ if os.path.islink(os.path.dirname(path)) or os.path.islink(path):
 os.makedirs(os.path.dirname(path), exist_ok=True)
 data = json.load(open(path)) if os.path.exists(path) else {}
 data.setdefault("env", {}).update(env)
-with open(path + ".tmp", "w") as out:
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))   # 0600, y no sigue un enlace puesto de antemano
+with os.fdopen(fd, "w") as out:
     json.dump(data, out, indent=2)
-os.replace(path + ".tmp", path)
+os.replace(tmp, path)
 exclude = os.path.join(root, git("rev-parse", "--git-path", "info/exclude").stdout.strip())
 os.makedirs(os.path.dirname(exclude), exist_ok=True)
 with open(exclude, "a+") as out:

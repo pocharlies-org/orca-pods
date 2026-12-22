@@ -34,6 +34,16 @@ claude_json="$HOME/.claude.json"
 jq --arg d "$HOME/repo" '.hasCompletedOnboarding = true | .projects[$d].hasTrustDialogAccepted = true' \
   "$claude_json" >"$claude_json.tmp"
 mv "$claude_json.tmp" "$claude_json"
+# Los workers arrancan con --dangerously-skip-permissions y el aviso los pararía. Solo con harness (dictamen de
+# security, INFRA-1835): su guarda PreToolUse es el freno en ese modo y ya está instalada aquí arriba.
+if [ -n "${HARNESS_SETUP_REPO:-}" ]; then
+  settings="$HOME/.claude/settings.json"
+  mkdir -p "$HOME/.claude"
+  [ -s "$settings" ] || echo '{}' >"$settings"
+  tmp="$(mktemp "$settings.XXXXXX")"   # mktemp: 0600
+  jq '.skipDangerousModePermissionPrompt = true' "$settings" >"$tmp"
+  mv "$tmp" "$settings"
+fi
 # Con --recipe-json el lanzador deja orcad-server desligado (lo adopta tini, PID 1) y sale con 0
 # (medido en orca-pods-test, 13-12). El contenedor vive lo que viva orcad: tail --pid lo sigue y
 # de paso saca serve.log a los logs del contenedor; un TERM del kubelet se le pasa a orcad.
