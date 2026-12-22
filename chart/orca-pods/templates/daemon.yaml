@@ -247,8 +247,8 @@ spec:
             - name: recipes
               mountPath: /opt/orca-pods/recipes
               readOnly: true
-            # La carpeta entera, sin subPath: el kubelet la refresca y un cambio de los workspaces (imagen, ref del
-            # harness, nodos) vale para el siguiente pod sin recrear el daemon, que cortaría las mesas (INFRA-1874).
+            # La carpeta entera y no fichero a fichero: así el kubelet la refresca y un cambio de los workspaces (imagen,
+            # ref del harness, nodos) vale para el siguiente pod sin recrear el daemon, que cortaría las mesas (INFRA-1874).
             - name: pod-env
               mountPath: /opt/orca-pods/conf
               readOnly: true
