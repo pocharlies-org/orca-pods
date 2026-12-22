@@ -58,22 +58,22 @@ litellm:
 
 workspace:
   pvcSize: 20Gi
-  # INFRA-1871: sauvage como nodo por defecto (mismo camino que producción, #271): por nodeSelector a un
-  # nodo de workspace.localNodes, sin nodeSite; local-path + copia a S3. Antes ubuntu (Longhorn), que con
-  # preemptible (-1000) desalojaba un runner de CI con memoria reservada al 99 %.
+  # INFRA-1871: atlantic como nodo por defecto (mismo camino que producción, #271): por nodeSelector a un
+  # nodo de workspace.localNodes, sin nodeSite; disco local-path + copia a S3. Decisión de Dani (22-12): las
+  # sesiones van a atlantic con disco local y sin preemptible.
   nodeSelector:
-    kubernetes.io/hostname: sauvage
-  # INFRA-1871: prioridad y techo de CPU de los pods de workspace (C1); los mismos de producción.
-  priorityClassName: preemptible
+    kubernetes.io/hostname: atlantic
+  # INFRA-1871: techo de CPU de los pods de workspace (C1); el mismo de producción. Sin priorityClassName:
+  # atlantic no lleva preemptible.
   resources:
     limits:
       cpu: "4"
-  # INFRA-1871: sauvage es nodo local (taint role=edge:NoSchedule, volumen local-path y copia a S3 al
-  # suspender); el proyecto lo elige con `nodeSite: sauvage`. Tope de producción por nodo.
+  # INFRA-1871: atlantic es nodo local (volumen local-path y copia a S3 al suspender/restaurar al reanudar),
+  # sin taint declarado: la receta no escribe toleración. El proyecto lo elige con `nodeSite: atlantic` o por
+  # el nodeSelector. Tope de producción por nodo.
   localNodes:
-    sauvage:
+    atlantic:
       storageClass: local-path
-      taint: role=edge:NoSchedule
   maxPodsPerNode: 16
   # INFRA-1868: la misma lista fija que fija k8s-orca-pocharlies (tests/test_render.py) y que va en
   # los values de producción; la receta la recibe por env.sh (ORCA_PODS_FIXED_*_SECRETS).

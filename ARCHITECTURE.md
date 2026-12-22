@@ -130,10 +130,11 @@ un pod por workspace»).
   digest en values); un registro de imágenes (Harbor, la CI); una StorageClass de volúmenes
   REPLICADOS (nunca local: ataría los pods al nodo y rompería la reanudación en otro nodo), con una
   excepción declarada: los nodos locales que no son Mac (`workspace.localNodes`, INFRA-1871: p. ej.
-  un nodo edge con taint `role=edge:NoSchedule`) y los MacBook (`nodeSite` de INFRA-1794, nodos k3s con
-  taint `dedicated=mac`). Un proyecto elige el nodo con `nodeSite` en su state file o con
+  un nodo con disco local, con o sin taint; `taint` es opcional y sin él no se tolera nada) y los MacBook
+  (`nodeSite` de INFRA-1794, nodos k3s con taint `dedicated=mac`). Un proyecto elige el nodo con `nodeSite` en su state file o con
   `workspace.nodeSelector` fijando `kubernetes.io/hostname`; si es local, el volumen es de su clase
-  local (`local-path`, reclaim Delete) y la receta tolera su taint. Al suspenderlo, un pod de una vez
+  local (`local-path`, reclaim Delete) y la receta tolera su taint si lo declara (sin taint, ninguna
+  toleración, tampoco en el pod de copia). Al suspenderlo, un pod de una vez
   (`<nombre>-subir`, en el nodo del volumen: tolera `role=edge` y nunca la toleración ni la label de
   Mac en un nodo local; en un Mac, `dedicated=mac` y la label `orca-pods/mac-workspace=true`) sube el
   home entero a S3 con `estado.py subir` (modo workspace: bases y `*.lock` de los repos dentro, mismo

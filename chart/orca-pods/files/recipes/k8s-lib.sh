@@ -2,7 +2,7 @@
 # Compartido por los scripts de la receta k8s de orca-pods (INFRA-1748).
 # La receta es de Orca: stdout reservado al JSON del resultado; todo lo demás va a stderr.
 # Los valores del clúster vienen de env.sh (ConfigMap del chart) y del state file, salvo los de los nodos
-# locales y los Macs: StorageClass local, taint (role=edge en un nodo local; dedicated=mac en un Mac),
+# locales y los Macs: StorageClass local, taint (opcional en un nodo local; dedicated=mac en un Mac),
 # label orca-pods/mac-workspace (INFRA-1794) y copia a S3 al suspender (INFRA-1871).
 
 ORCA_PODS_ENV="${ORCA_PODS_ENV:-/opt/orca-pods/conf/env.sh}"
@@ -165,7 +165,7 @@ instance_name() {
 # INFRA-1794/INFRA-1871: `nodeSite` (state file del proyecto de Orca, o ORCA_PODS_NODESITE) nombra el nodo
 # donde va el workspace. Tres clases de sitio:
 #  - local (workspace.localNodes, p. ej. sauvage): volumen de la clase local de ese nodo (local-path),
-#    toleración de su taint (role=edge:NoSchedule), copia a S3 al suspender y restauración al reanudar.
+#    toleración de su taint si lo declara, copia a S3 al suspender y restauración al reanudar.
 #  - Mac (INFRA-1794): nodos con taint dedicated=mac; el panel (desired.orca_macs) decide si está encendido y
 #    con hueco, la ClusterPolicy mac-dedicated-only exige la label orca-pods/mac-workspace=true, y el volumen
 #    es local-path con copia a S3.
@@ -175,8 +175,9 @@ instance_name() {
 # aplica el camino local.
 node_site() { cfg nodeSite; }
 
-# local_node_entry <nodo>: "clase|taint" si el nodo está en ORCA_PODS_LOCAL_NODES (entradas "nodo|clase|taint"
-# separadas por espacios, de workspace.localNodes); el taint es clave=valor:efecto.
+# local_node_entry <nodo>: "clase" o "clase|taint" si el nodo está en ORCA_PODS_LOCAL_NODES (entradas
+# "nodo|clase[|taint]" separadas por espacios, de workspace.localNodes); el taint es clave=valor:efecto y es
+# opcional: sin él no hay toleración.
 local_node_entry() {
   local n="${1:-}" e
   [ -n "$n" ] || return 1
@@ -305,7 +306,7 @@ tope_nodo() {
 }
 
 node_selector_yaml() {
-  local site tipo e key val eff
+  local site tipo e key val eff taint
   site="$(node_site)"
   tipo="$(sitio_tipo)"
   if [ -n "$site" ]; then
@@ -320,13 +321,19 @@ node_selector_yaml() {
   case "$tipo" in
     local)
       e="$(local_node_entry "$(objetivo_nodo)")"
-      key="${e#*|}"
-      val="${key#*=}"; eff="${val#*:}"; val="${val%%:*}"; key="${key%%=*}"
-      echo "  tolerations:"
-      echo "    - key: ${key}"
-      echo "      operator: Equal"
-      echo "      value: ${val}"
-      echo "      effect: ${eff}"
+      case "$e" in
+        *'|'*)
+          taint="${e#*|}"
+          if [ -n "$taint" ]; then
+            val="${taint#*=}"; eff="${val#*:}"; val="${val%%:*}"; key="${taint%%=*}"
+            echo "  tolerations:"
+            echo "    - key: ${key}"
+            echo "      operator: Equal"
+            echo "      value: ${val}"
+            echo "      effect: ${eff}"
+          fi
+          ;;
+      esac
       ;;
     mac)
       echo "  tolerations:"
@@ -452,9 +459,9 @@ EOF
 
 # estado_pod_manifest <nombre> <subir|borrar> [nodo]: pod de una vez con estado.py sobre la copia del
 # workspace en S3. `subir` monta el home (solo lectura) de un workspace ya parado (sus bases cerradas) y
-# corre en el nodo del volumen (lo fija el PV local): en un nodo local como sauvage tolera su taint y NO
-# lleva la toleración ni la label de Mac (la ClusterPolicy mac-dedicated-only las rechaza); en un Mac, al
-# revés. `borrar` no monta nada, borra la copia y corre en cualquier nodo del clúster.
+# corre en el nodo del volumen (lo fija el PV local): en un nodo local como sauvage tolera su taint si lo
+# tiene (sin taint, ninguna toleración) y NO lleva la toleración ni la label de Mac (la ClusterPolicy
+# mac-dedicated-only las rechaza); en un Mac, al revés. `borrar` no monta nada, borra la copia y corre en cualquier nodo del clúster.
 estado_pod_manifest() {
   local name="$1" orden="$2" nodo="${3:-}" e="" taint key val eff home_mount="" home_vol="" mac_label="" tolera=""
   if [ "$orden" = subir ]; then
@@ -463,10 +470,16 @@ estado_pod_manifest() {
       persistentVolumeClaim:
         claimName: ${name}"
     if [ -n "$nodo" ] && e="$(local_node_entry "$nodo")"; then
-      taint="${e#*|}"
-      val="${taint#*=}"; eff="${val#*:}"; val="${val%%:*}"; key="${taint%%=*}"
-      tolera="  tolerations:
+      case "$e" in
+        *'|'*)
+          taint="${e#*|}"
+          if [ -n "$taint" ]; then
+            val="${taint#*=}"; eff="${val#*:}"; val="${val%%:*}"; key="${taint%%=*}"
+            tolera="  tolerations:
     - {key: ${key}, operator: Equal, value: ${val}, effect: ${eff}}"
+          fi
+          ;;
+      esac
     else
       mac_label='    orca-pods/mac-workspace: "true"'
       tolera="  tolerations:
