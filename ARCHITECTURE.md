@@ -54,11 +54,15 @@ un pod por workspace»).
     `ficheros.tar.gz`) se restaura igual y pasa al nuevo con la primera copia. Lo que baja de S3 no es de fiar: no se
     escribe a través de enlaces, y se ignoran las rutas y enlaces que salen del home y lo excluido.
     La restauración va acotada (INFRA-1899): `ESTADO_RESTAURAR_HILOS` fija su propio paralelismo
-    (`HILOS_RESTAURAR`, nunca más de `HILOS`; procesos base, hilos y tandas de deltas de `2 * HILOS_RESTAURAR`), sin
-    tocar el de la subida; cada fichero restaurado hace `fdatasync` antes de cerrarlo; y los init
-    `estado-restaurar` y `estado-restaurar-db` llevan `daemon.state.restoreResources` (límite de 512 Mi por defecto)
-    y `ESTADO_RESTAURAR_HILOS` (`daemon.state.restoreThreads`, 1 por defecto). La receta pasa los mismos límites
-    (`ESTADO_RESTAURAR_HILOS=1` y 512 Mi) al init `restaurar` de un workspace.
+    (`HILOS_RESTAURAR`, nunca más de `HILOS`): procesos base, hilos de descarga de deltas
+    `max(8, 4 * HILOS_RESTAURAR)` y tandas de deltas consecutivos agrupadas por bytes comprimidos
+    (`DELTAS_TANDA_BYTES` = 32 MiB, como mucho 1.000 objetos y al menos uno, en orden), sin tocar el de la subida;
+    `Abridor.fichero` hace `flush` y `fdatasync` solo en ficheros de 4 MiB o más (`FDATASYNC_MIN`, también en cada
+    trozo), y los pequeños quedan al límite de memoria del init, con un único `syncfs` de `HOME` al final de
+    `abrir_copia` antes de devolver (para que la marca de restaurado o el índice no se escriban antes que los datos);
+    los init `estado-restaurar` y `estado-restaurar-db` llevan `daemon.state.restoreResources` (límite de 512 Mi
+    por defecto) y `ESTADO_RESTAURAR_HILOS` (`daemon.state.restoreThreads`, 1 por defecto). La receta pasa los
+    mismos límites (`ESTADO_RESTAURAR_HILOS=1` y 512 Mi) al init `restaurar` de un workspace.
   - **Un solo escritor.** En el caso normal lo garantiza el StatefulSet de una réplica (el pod nuevo no se crea hasta
     que el viejo termina). Para el `--force` sobre un nodo vivo: un lease por clave, el `lock.json` de Litestream
     (0.5.14, TTL 30 s, `If-None-Match: *` para tomarlo, `If-Match` para renovarlo) para cada base y el mismo mecanismo

@@ -69,6 +69,11 @@ HILOS = min(8, os.cpu_count() or 1)
 # INFRA-1899: la restauración tiene su propio paralelismo, aparte del de la subida (HILOS), para que un home
 # grande no llene el disco del nodo de páginas sucias. No pasa de HILOS y nunca es menos de 1.
 HILOS_RESTAURAR = max(1, min(HILOS, int(os.environ.get("ESTADO_RESTAURAR_HILOS") or HILOS)))
+# INFRA-1899: solo los ficheros grandes hacen fdatasync al restaurarse; los pequeños quedan al límite de memoria
+# del init y a un único syncfs al final. Las tandas de deltas se acotan por bytes comprimidos, no por número.
+FDATASYNC_MIN = 4 * 2 ** 20
+DELTAS_TANDA_BYTES = 32 * 2 ** 20
+DELTAS_TANDA_MAX = 1000
 LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")  # binario; vacío = este proceso no lo lleva (los tests)
 MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo de la copia; 0 = sin techo (solo tests)
 PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT; 0 = sin límite
@@ -451,8 +456,11 @@ class Abridor:
             f.truncate(total)
             # Los demás trozos se escriben después o a la vez: hasta el final no se queda sin permiso de escritura.
             os.fchmod(f.fileno(), self.modo(m.name, m.mode, 0o600 if en_trozos else 0))
-            # INFRA-1899: cada fichero restaurado sale a disco antes de cerrarlo, para que las sucias no se acumulen.
-            os.fdatasync(f.fileno())
+            # INFRA-1899: los ficheros grandes salen a disco (cada trozo) antes de cerrarse; los pequeños no hacen
+            # fdatasync por fichero: sus páginas sucias las acota el límite de memoria del init y el syncfs final.
+            if total >= FDATASYNC_MIN:
+                f.flush()
+                os.fdatasync(f.fileno())
         os.utime(ruta, (m.mtime, m.mtime))
 
     def enlace(self, rel, destino):
@@ -722,6 +730,35 @@ def _bajar_y_abrir(abridor, objeto, tmp):
     abridor.abrir(tar)
 
 
+def syncfs(ruta):
+    """Vuelca a disco el sistema de ficheros de `ruta` (INFRA-1899): una sola barrera al final de la restauración,
+    antes de que el llamador escriba la marca de restaurado o el índice."""
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    libc.syncfs.argtypes = [ctypes.c_int]
+    libc.syncfs.restype = ctypes.c_int
+    fd = os.open(ruta, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        if libc.syncfs(fd) != 0:
+            e = ctypes.get_errno()
+            raise OSError(e, os.strerror(e))
+    finally:
+        os.close(fd)
+
+
+def tandas_deltas(deltas):
+    """Tandas de deltas consecutivos que caben en DELTAS_TANDA_BYTES comprimidos y DELTAS_TANDA_MAX objetos; siempre
+    al menos uno (un delta mayor que el tope va solo). Conserva el orden."""
+    tanda, bytes_ = [], 0
+    for objeto, tam in deltas:
+        if tanda and (bytes_ + tam > DELTAS_TANDA_BYTES or len(tanda) >= DELTAS_TANDA_MAX):
+            yield tanda
+            tanda, bytes_ = [], 0
+        tanda.append((objeto, tam))
+        bytes_ += tam
+    if tanda:
+        yield tanda
+
+
 def abrir_copia(m):
     """Base (partes en paralelo) y deltas (en orden) sobre el home."""
     abridor, enlaces, repetir = Abridor(), [], []
@@ -739,17 +776,16 @@ def abrir_copia(m):
         for objeto in repetir:
             _bajar_y_abrir(abridor, objeto, tmp)
         abridor.poner_enlaces(enlaces)
-        with concurrent.futures.ThreadPoolExecutor(4 * HILOS_RESTAURAR) as pool:
-            tanda_deltas = max(1, 2 * HILOS_RESTAURAR)
-            for i in range(0, len(m["deltas"]), tanda_deltas):  # se bajan en paralelo, se aplican en orden
-                tanda = [(os.path.join(tmp, str(n)), objeto)
-                         for n, (objeto, _) in enumerate(m["deltas"][i:i + tanda_deltas])]
-                for (tar, objeto), hay in zip(tanda, pool.map(lambda t: bajar(t[1], t[0]), tanda)):
+        with concurrent.futures.ThreadPoolExecutor(max(8, 4 * HILOS_RESTAURAR)) as pool:
+            for tanda in tandas_deltas(m["deltas"]):  # se bajan en paralelo, se aplican en orden
+                bajadas = [(os.path.join(tmp, str(n)), objeto) for n, (objeto, _) in enumerate(tanda)]
+                for (tar, objeto), hay in zip(bajadas, pool.map(lambda t: bajar(t[1], t[0]), bajadas)):
                     if not hay:
                         raise RuntimeError("falta en S3 una parte del manifiesto: " + objeto)
                     abridor.abrir(tar)
                     os.unlink(tar)
     abridor.terminar()
+    syncfs(HOME)
 
 
 def reclamar():
