@@ -24,7 +24,8 @@ case "$*" in
   *"get pod"*jira-cuenta*) printf '%s' "${FAKE_POD_CUENTA:-}";;
   *"get pod "*) [ "${FAKE_POD_EXISTE:-}" = 1 ] || exit 1;;
   *"get svc "*)
-    [ "${FAKE_SVC_EXISTE:-}" = 1 ] || exit 1
+    if [ "${FAKE_SVC_API_ERR:-}" = 1 ]; then printf 'Unable to connect to the server: fake\n' >&2; exit 1; fi
+    [ "${FAKE_SVC_EXISTE:-}" = 1 ] || exit 0
     if [ "${FAKE_SVC_SIN_ANOT:-}" = 1 ]; then
       printf '%s\n' '{"metadata":{"annotations":{}}}'
     else
@@ -91,13 +92,18 @@ check "Service sin rol: anota la pareja vacía" \
   "$(svcman '' '' | grep -c 'orca-pods/jira-role: ""') $(svcman '' '' | grep -c 'orca-pods/jira-cuenta: ""')" "1 1"
 
 echo '{"repoUrl":"https://g/r.git"}' > "$T/proyecto/scripts/orca-vm/k8s-state.json"
-crea() { : > "$FAKE_LOG"; ( cd "$T/proyecto"; export ORCA_RECIPE_ID=k8s ORCA_VM_INSTANCE_ID=n1 ORCA_PODS_JIRA_ROLE="$1" ORCA_PODS_JIRA_CUENTA="$2" FAKE_SVC_EXISTE="${3:-0}" FAKE_SVC_SIN_ANOT="${4:-0}" FAKE_SVC_ROL="$5" FAKE_SVC_CUENTA="$6" FAKE_PVC_EXISTE=0 FAKE_POD_EXISTE=0; bash "$R/k8s-create.sh" ) 2>&1; }
+crea() { : > "$FAKE_LOG"; ( cd "$T/proyecto"; export ORCA_RECIPE_ID=k8s ORCA_VM_INSTANCE_ID=n1 ORCA_PODS_JIRA_ROLE="$1" ORCA_PODS_JIRA_CUENTA="$2" FAKE_SVC_EXISTE="${3:-0}" FAKE_SVC_SIN_ANOT="${4:-0}" FAKE_SVC_API_ERR="${FAKE_SVC_API_ERR:-0}" FAKE_SVC_ROL="$5" FAKE_SVC_CUENTA="$6" FAKE_PVC_EXISTE=0 FAKE_POD_EXISTE=0; bash "$R/k8s-create.sh" ) 2>&1; }
 check "create: Service de otro rol falla con qué hacer" \
   "$(crea qa qa 1 0 devops maker | grep -c 'el Service orca-k8s-n1 es del rol devops (cuenta maker), no de qa (cuenta qa): ciérralo antes de abrirlo con otro rol')" 1
 check "create: Service de otro rol no crea PVC ni pod" \
   "$(crea qa qa 1 0 devops maker >/dev/null; grep -cE 'PersistentVolumeClaim|kind: Pod|kind: Service' "$FAKE_LOG")" 0
 check "create: Service sin anotaciones falla" \
   "$(crea qa qa 1 1 '' '' | grep -c 'no lleva las anotaciones orca-pods/jira-role y orca-pods/jira-cuenta')" 1
+err="$(FAKE_SVC_API_ERR=1 crea qa qa 0 0 '' '')"
+check "create: error de la API al leer el Service falla" \
+  "$(printf '%s' "$err" | grep -c 'no se pudo leer el Service orca-k8s-n1: Unable to connect to the server: fake')" 1
+check "create: error de la API no crea PVC, Service ni pod" \
+  "$(grep -cE 'apply -f -|kind: (PersistentVolumeClaim|Service|Pod)' "$FAKE_LOG")" 0
 
 # El rol y la cuenta quedan fijados al crear: PVC o pod de otro rol no se reutilizan.
 prep() { ( export ORCA_PODS_JIRA_ROLE="$1" ORCA_PODS_JIRA_CUENTA="$2" FAKE_PVC_EXISTE=1 FAKE_PVC_CLASS=replicada FAKE_PVC_ROL="$3" FAKE_PVC_CUENTA="$4"; . "$R/k8s-lib.sh"; r="$(pvc_preparar n1)" && echo "$r" >&3 ) 2>&1; }
@@ -162,7 +168,7 @@ case "$cmd" in
   get)
     case "$sub" in
       svc)
-        f="$FAKE_STATE/svc-$name.yaml"; [ -f "$f" ] || exit 1
+        f="$FAKE_STATE/svc-$name.yaml"; [ -f "$f" ] || exit 0
         if [[ "$*" == *"-o json"* ]]; then
           if grep -q 'orca-pods/jira-role:' "$f" && grep -q 'orca-pods/jira-cuenta:' "$f"; then
             rol="$(awk -F'"' '/orca-pods\/jira-role:/{print $2; exit}' "$f")"

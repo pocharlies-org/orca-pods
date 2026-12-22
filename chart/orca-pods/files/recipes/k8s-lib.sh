@@ -384,9 +384,13 @@ borrar_copia() {
 
 # svc_jira_anotaciones <nombre>: la pareja rol/cuenta que el Service guarda (sobrevive al suspender en
 # local-path). 0 = existe con las dos claves (aunque estén vacías), 1 = no existe, 2 = existe sin ambas.
+# Un error de la API no es «no existe»: muere para que create/resume no sigan a ciegas.
 svc_jira_anotaciones() {
   local name="$1" json
-  json="$(kubectl -n "$NS" get svc "$name" -o json 2>/dev/null)" || return 1
+  if ! json="$(kubectl -n "$NS" get svc "$name" --ignore-not-found -o json 2>&1)"; then
+    die "no se pudo leer el Service $name: $json"
+  fi
+  [ -n "$json" ] || return 1
   jq -e '(.metadata.annotations // {}) | (has("orca-pods/jira-role") and has("orca-pods/jira-cuenta"))' >/dev/null <<<"$json" || return 2
   SVC_JIRA_ROL="$(jq -r '.metadata.annotations["orca-pods/jira-role"]' <<<"$json")"
   SVC_JIRA_CUENTA="$(jq -r '.metadata.annotations["orca-pods/jira-cuenta"]' <<<"$json")"
