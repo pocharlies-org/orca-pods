@@ -430,9 +430,9 @@ EOF
 # workspace en S3. `subir` monta el home (solo lectura) de un workspace ya parado (sus bases cerradas) y
 # corre en el nodo del volumen (lo fija el PV local): en un nodo local como sauvage tolera su taint y NO
 # lleva la toleración ni la label de Mac (la ClusterPolicy mac-dedicated-only las rechaza); en un Mac, al
-# revés. `borrar` no monta nada y no lleva toleración ni label de Mac.
+# revés. `borrar` no monta nada, borra la copia y corre en cualquier nodo del clúster.
 estado_pod_manifest() {
-  local name="$1" orden="$2" nodo="${3:-}" e="" taint key val eff home_mount="" home_vol="" tolerations="" mac_label=""
+  local name="$1" orden="$2" nodo="${3:-}" e="" taint key val eff home_mount="" home_vol="" mac_label="" tolera=""
   if [ "$orden" = subir ]; then
     home_mount="        - {name: home, mountPath: /home/orca, readOnly: true}"
     home_vol="    - name: home
@@ -441,15 +441,12 @@ estado_pod_manifest() {
     if [ -n "$nodo" ] && e="$(local_node_entry "$nodo")"; then
       taint="${e#*|}"
       val="${taint#*=}"; eff="${val#*:}"; val="${val%%:*}"; key="${taint%%=*}"
-      tolerations="  tolerations:
-    - {key: ${key}, operator: Equal, value: ${val}, effect: ${eff}}
-"
+      tolera="  tolerations:
+    - {key: ${key}, operator: Equal, value: ${val}, effect: ${eff}}"
     else
-      mac_label='    orca-pods/mac-workspace: "true"
-'
-      tolerations="  tolerations:
-    - {key: dedicated, operator: Equal, value: mac, effect: NoSchedule}
-"
+      mac_label='    orca-pods/mac-workspace: "true"'
+      tolera="  tolerations:
+    - {key: dedicated, operator: Equal, value: mac, effect: NoSchedule}"
     fi
   fi
   cat <<EOF
@@ -459,13 +456,15 @@ metadata:
   name: ${name}-${orden}
   labels:
     app.kubernetes.io/name: orca-pods-workspace
-${mac_label}    orca-pods/copia-de: "${name}"
+${mac_label}
+    orca-pods/copia-de: "${name}"
 spec:
   serviceAccountName: ${ORCA_PODS_WORKSPACE_SA}
   automountServiceAccountToken: false
   enableServiceLinks: false
   restartPolicy: Never
-${tolerations}  securityContext:
+${tolera}
+  securityContext:
     runAsNonRoot: true
     runAsUser: 1000
     runAsGroup: 1000
@@ -716,6 +715,11 @@ pod_manifest() {
           - {key: api_token, path: api.token}"
     [ "$J_URL" = 0 ] || git_vol="${git_vol}
           - {key: jira_url, path: jira_url}"
+  fi
+  if [ -n "${ORCA_PODS_ACTIVADOR_URL:-}" ]; then
+    env_extra="${env_extra}
+        - name: ACTIVADOR_URL
+          value: \"${ORCA_PODS_ACTIVADOR_URL}\""
   fi
   if [ -n "${ORCA_PODS_LITELLM_URL:-}" ]; then
     env_extra="${env_extra}

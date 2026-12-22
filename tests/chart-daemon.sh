@@ -112,5 +112,29 @@ check "Hindsight: la credencial no va en el chart" "$(grep -ci 'HINDSIGHT_TOKEN=
 check "panel: env.sh con su URL y el fichero del token (INFRA-1873)" \
   "$(r -f "$T/base.yaml" --set panel.url=http://p:1 --set panel.tokenFile=/t -s templates/configmaps.yaml | grep -cE 'ORCA_PODS_PANEL_(URL="http://p:1"|TOKEN_FILE="/t")')" 2
 
+# INFRA-1886: otro daemon, en otro namespace, abre workspaces aquí con la misma receta.
+r -n suyo -f "$T/base.yaml" > "$T/solo.out"
+r -n suyo -f "$T/base.yaml" --set recipeClient.namespace=otro --set recipeClient.serviceAccount=su-daemon > "$T/cliente.out"
+docs() { python3 -I - "$1" "$2" <<'P'
+import sys
+# Los documentos de un ConfigMap de la receta en un render, sin la línea del namespace.
+for d in open(sys.argv[1]).read().split("\n---\n"):
+    if "kind: ConfigMap" in d and f"\n  name: {sys.argv[2]}\n" in d:
+        print("|".join(l for l in d.splitlines() if not l.startswith(("# Source", "  namespace:"))).strip("|"))
+P
+}
+check "recipeClient: solo añade la receta en su namespace y su cuenta" \
+  "$(diff "$T/solo.out" "$T/cliente.out" | grep -c '^<') $(n '^  namespace: otro$' "$T/cliente.out")" "0 2"
+for cm in t-recipes t-env; do
+  check "recipeClient: $cm, la misma copia en los dos namespaces" "$(docs "$T/cliente.out" "$cm" | sort | uniq -c | awk '{print $1}')" 2
+done
+check "recipeClient: los pods, en el namespace del release" "$(n '^    ORCA_PODS_NAMESPACE=suyo$' "$T/cliente.out")" 2
+check "recipeClient: su ServiceAccount, con su namespace, en el RoleBinding de la receta" \
+  "$(awk '/^  name: t-workspace-creator$/{r=1} r&&/^subjects:/{s=1} s&&/^---/{exit} s' "$T/cliente.out" | grep -A1 'name: su-daemon$' | tail -1 | tr -d ' ')" namespace:otro
+rechaza() { helm template t "$CHART" -n suyo -f "$T/base.yaml" "$@" >/dev/null 2>&1 && echo acepta || echo rechaza; }
+check "recipeClient sin serviceAccount: rechazado" "$(rechaza --set recipeClient.namespace=otro)" rechaza
+check "recipeClient sin namespace: rechazado" "$(rechaza --set recipeClient.serviceAccount=x)" rechaza
+check "recipeClient en el namespace del release: rechazado" "$(rechaza --set recipeClient.namespace=suyo --set recipeClient.serviceAccount=x)" rechaza
+
 echo "failures: $bad"
 exit $((bad > 0))
