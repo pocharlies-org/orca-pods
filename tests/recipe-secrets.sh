@@ -107,5 +107,19 @@ estado_ok "$U_DGX" orca-ws-git-dgx-messages orca-ws-gitw-dgx-messages pocharlies
   && r=acepta || r=rechaza
 check "sin lista fija en la instancia: dgx-messages la necesita" "$r" rechaza
 
+# La creacion corta antes de crear pod ni PVC: k8s-create.sh no llama a kubectl si la guarda falla.
+mkdir -p "$T/proj/scripts/orca-vm" "$T/bin"
+cat > "$T/bin/kubectl" <<'K'
+#!/bin/sh
+echo "kubectl $*" >> "$FAKE_LOG"
+K
+chmod +x "$T/bin/kubectl"
+estado_ok "$U_ORCA" orca-ws-git-dgx-messages orca-ws-gitw-orca-pods pocharlies-org/orca-pods > "$T/proj/scripts/orca-vm/k8s-state.json"
+: > "$T/fake.log"
+( cd "$T/proj" && PATH="$T/bin:$PATH" FAKE_LOG="$T/fake.log" ORCA_PODS_STATE_FILE=scripts/orca-vm/k8s-state.json ORCA_VM_INSTANCE_ID=infra-1868-mal \
+    bash "$R/k8s-create.sh" >/dev/null 2>"$T/err" ) && r=acepta || r=rechaza
+check "k8s-create.sh con gitSecret ajeno: rechazado" "$r" rechaza
+check "k8s-create.sh con gitSecret ajeno: sin kubectl (ni pod ni PVC ni Service)" "$(wc -l < "$T/fake.log")" 0
+
 echo "failures: $bad"
 exit $((bad > 0))

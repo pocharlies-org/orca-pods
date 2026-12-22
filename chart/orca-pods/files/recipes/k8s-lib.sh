@@ -67,17 +67,19 @@ proyecto_declarado() {
   [ -f "$STATE_FILE" ] && jq -r --arg k "$1" '.[$k] // empty' "$STATE_FILE" 2>/dev/null || true
 }
 
-# guarda_secrets_proyecto <repo_url> <gitWriteSecret> <gitWriteRepo>
-# INFRA-1868: la receta no crea el pod si un Secret que declara el state file del proyecto no cuadra con
-# su repo. Se comprueban solo los campos declarados en el state file (no los heredados de la instancia:
-# un proyecto sin Secrets propios, como OpenMontage o sinRepo, sigue abriendo):
+# guarda_secrets_proyecto <repo_url>
+# INFRA-1868: la receta no crea el pod ni el PVC si un Secret que declara el state file del proyecto no
+# cuadra con su repo. Se comprueban solo los campos declarados en el state file (no los heredados de la
+# instancia: un proyecto sin Secrets propios, como OpenMontage o sinRepo, sigue abriendo):
 #  - gitSecret == orca-ws-git-<repo de repoUrl>
 #  - gitWriteRepo == <owner>/<repo> de repoUrl y gitWriteSecret == orca-ws-gitw-<repo de gitWriteRepo>
 #  - litellmSecret/turnoSecret, si se piden, en la lista fija de la instancia (values workspace.fixedSecrets
 #    -> ORCA_PODS_FIXED_*_SECRETS; la misma que fija k8s-orca-pocharlies en tests/test_render.py).
 guarda_secrets_proyecto() {
-  local repo_url="$1" gw="$2" gwr="$3"
+  local repo_url="$1" gw gwr
   local dg dgw dgwr dll dtu repo="" nombre=""
+  gw="$(proyecto gitWriteSecret ORCA_PODS_GIT_WRITE_SECRET)"
+  gwr="$(proyecto gitWriteRepo ORCA_PODS_GIT_WRITE_REPO)"
   dg="$(proyecto_declarado gitSecret)"
   dgw="$(proyecto_declarado gitWriteSecret)"
   dgwr="$(proyecto_declarado gitWriteRepo)"
@@ -372,7 +374,7 @@ pod_manifest() {
     [[ "$v" != *[\"\\\$\`$'\n'$'\r']* ]] || die "repoUrl/repoRef con comillas, barras, \$, \` o saltos de línea"
   done
   # INFRA-1868: ata los Secrets del proyecto a su repo y a la lista fija de la instancia.
-  guarda_secrets_proyecto "$repo_url" "$gw" "$gwr"
+  guarda_secrets_proyecto "$repo_url"
   local ORCA_PODS_GIT_SECRET="$g" ORCA_PODS_GIT_WRITE_SECRET="$gw" ORCA_PODS_GIT_WRITE_REPO="$gwr" ORCA_PODS_LITELLM_SECRET="$ll" ORCA_PODS_TURNO_SECRET="$tu"
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""
