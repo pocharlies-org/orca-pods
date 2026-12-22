@@ -20,12 +20,18 @@ cat > "$T/bin/kubectl" <<'K'
 #!/bin/sh
 echo "kubectl $*" >> "$FAKE_LOG"
 case "$*" in
+  *"get pvc"*) [ "${FAKE_PVC_API_ERR:-}" = 1 ] && { echo "Unable to connect to the server: fake" >&2; exit 1; } ;;
+esac
+case "$*" in
   *configmap*) printf '%s' "${FAKE_DESIRED:-}";;
   *"get pods"*) if [ -n "${FAKE_PODS:-}" ]; then printf '%s' "$FAKE_PODS"; else printf '{"items":[]}'; fi;;
   *"get svc"*) printf '%s' "${FAKE_SVC:-}";;
+  *"get pvc"*metadata.name*) if [ -n "${FAKE_PVC_CLASS:-}" ] || [ -n "${FAKE_PVC_NODE:-}" ] || [ -n "${FAKE_PVC_ROL:-}" ] || [ -n "${FAKE_PVC_CUENTA:-}" ]; then printf 'n1'; fi;;
   *"get pvc"*storageClassName*) [ -n "${FAKE_PVC_CLASS:-}" ] || exit 1; printf '%s' "$FAKE_PVC_CLASS";;
   *"get pvc"*selected-node*) printf '%s' "${FAKE_PVC_NODE:-}";;
-  *"get pvc"*) exit 1;;
+  *"get pvc"*jira-role*) printf '%s' "${FAKE_PVC_ROL:-}";;
+  *"get pvc"*jira-cuenta*) printf '%s' "${FAKE_PVC_CUENTA:-}";;
+  *"get pvc"*) exit 0;;
   *"get pod"*status.phase*) printf '%s' "${FAKE_FASE:-}";;
   *"get pod "*) exit 1;;
   *"apply -f -"*) cat >> "$FAKE_LOG";;
@@ -60,6 +66,8 @@ ORCA_PODS_WS_S3_PREFIX=pfx/workspaces
 ORCA_PODS_WS_S3_SECRET=s3
 ORCA_PODS_WS_S3_MAX_BYTES=100
 ORCA_PODS_WS_S3_PUT_TIMEOUT=1
+ORCA_PODS_WS_S3_THREADS=1
+ORCA_PODS_WS_S3_RATE_LIMIT=20M
 ORCA_PODS_ESTADO_CM=estado
 ORCA_PODS_JIRA_ACCOUNTS="maker:sec-maker:1 devops:sec-maker:1"
 ORCA_PODS_GIT_SECRET=""
@@ -95,16 +103,25 @@ V
   check "C1 values-test: limits.cpu de los values" "$(envval ORCA_PODS_WS_CPU_LIMIT)" 4
   check "C1 values-test: nodo local sauvage (local-path, role=edge)" "$(envval ORCA_PODS_LOCAL_NODES)" "sauvage|local-path|role=edge:NoSchedule"
   check "C1 values-test: tope por nodo" "$(envval ORCA_PODS_MAX_PODS_PER_NODE)" 16
+  check "C1 values-test: copia de workspace con 1 proceso" "$(envval ORCA_PODS_WS_S3_THREADS)" 1
+  check "C1 values-test: copia de workspace limitada a 20 MB/s" "$(envval ORCA_PODS_WS_S3_RATE_LIMIT)" 20M
   cm -f "$CHART/values-test.yaml" --set-string workspace.resources.limits.cpu=1 > "$T/cm.yaml"
   check "C1 limits.cpu paramétrico: 1" "$(envval ORCA_PODS_WS_CPU_LIMIT)" 1
   cm -f "$CHART/values-test.yaml" --set-string workspace.resources.limits.cpu=1.5 > "$T/cm.yaml"
   check "C1 limits.cpu paramétrico: 1.5" "$(envval ORCA_PODS_WS_CPU_LIMIT)" 1.5
+  cm -f "$CHART/values-test.yaml" --set workspace.s3Threads=null --set workspace.s3RateLimit=null > "$T/cm.yaml"
+  check "C1 por defecto (values.yaml): copia con 1 proceso" "$(envval ORCA_PODS_WS_S3_THREADS)" 1
+  check "C1 por defecto (values.yaml): copia limitada a 20 MB/s" "$(envval ORCA_PODS_WS_S3_RATE_LIMIT)" 20M
   cm -f "$T/base.yaml" > "$T/cm.yaml"
   check "C1 por defecto: reserva de memoria 1Gi" "$(envval ORCA_PODS_WS_MEMORY)" 1Gi
   check "C1 por defecto: sin priorityClassName" "$(envval ORCA_PODS_PRIORITY_CLASS)" ""
   check "C1 por defecto: sin límite de CPU" "$(envval ORCA_PODS_WS_CPU_LIMIT)" ""
   check "C1 por defecto: sin nodos locales" "$(envval ORCA_PODS_LOCAL_NODES)" ""
   check "C1 por defecto: tope por nodo 0" "$(envval ORCA_PODS_MAX_PODS_PER_NODE)" 0
+  if command -v helm >/dev/null 2>&1; then
+    helm template t "$CHART" -f "$CHART/values-test.yaml" -s templates/daemon.yaml > "$T/daemon.yaml" 2>/dev/null
+    check "C1 daemon sin ESTADO_HILOS ni ESTADO_LIMITE" "$(grep -c 'ESTADO_HILOS\|ESTADO_LIMITE' "$T/daemon.yaml")" 0
+  fi
   helm lint "$CHART" -f "$CHART/values-test.yaml" >/dev/null 2>&1; check "C6 helm lint values-test" "$?" 0
   helm lint "$CHART" -f "$T/base.yaml" >/dev/null 2>&1; check "C6 helm lint values mínimos" "$?" 0
   helm template t "$CHART" -f "$CHART/values-test.yaml" >/dev/null 2>&1; check "C6 helm template values-test" "$?" 0
@@ -129,6 +146,8 @@ check "C1 pod: reserva 250m/1Gi sin cambiar" \
 check "C1 pod sin priorityClassName ni límite de CPU: no se ponen" \
   "$(pod "$ENV_SIN_PRIO" | awk '/priorityClassName/{p++} /limits:/{l=1} l&&/^          cpu:/{c++} END{print p+0, c+0}')" "0 0"
 rechaza_pod() { ( export ORCA_PODS_ENV="$1"; . "$R/k8s-lib.sh"; pod_manifest n1 https://g/r main 6767 ws://x >/dev/null ) 2>/dev/null && echo acepta || echo rechaza; }
+check "C1 pod de workspace: initContainer restaurar con 1 proceso y 20 MB/s" \
+  "$( ( export ORCA_PODS_ENV="$ORCA_PODS_ENV"; . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x 1 ) 2>/dev/null | awk '/name: restaurar/{r=1} r&&/name: ESTADO_HILOS/{h=$0} r&&/name: ESTADO_LIMITE/{l=$0} END{print r+0, (h ~ /"1"/), (l ~ /"20M"/)}')" "1 1 1"
 check "C1 priorityClassName con espacios: rechazado" "$(rechaza_pod "$ENV_PRIO_MAL")" rechaza
 check "C1 límite de CPU no numérico: rechazado" "$(rechaza_pod "$ENV_CPU_MAL")" rechaza
 
@@ -176,6 +195,9 @@ check "C2 copia: borra el PVC de n1" "$(grep -c 'delete pvc n1' "$FAKE_LOG")" 1
 check "C2 pod de copia en sauvage: toleración role=edge, sin toleración ni label de Mac" \
   "$(awk '/name: n1-subir/{c=1} c&&/key: role/{k=1} c&&/value: edge/{v=1} c&&/effect: NoSchedule/{e=1} c&&/key: dedicated/{d=1} c&&/orca-pods\/mac-workspace/{m=1} c&&/estado.py", "subir"/{s=1} END{print k+v+e, d+0, m+0, s+0}' "$FAKE_LOG")" "3 0 0 1"
 echo '{"repoUrl":"x","nodeSite":"mac-air"}' > "$T/state.json"
+check "C2 pod de copia: copia a S3 con 1 proceso y 20 MB/s" \
+  "$(FAKE_PVC_CLASS=local-path FAKE_PVC_NODE=sauvage FAKE_FASE=Succeeded copia; awk '/name: ESTADO_HILOS/{h=$0} /name: ESTADO_LIMITE/{l=$0} END{print (h ~ /"1"/), (l ~ /"20M"/)}' "$FAKE_LOG")" "ok
+1 1"
 check "C2 pod de copia en Mac: toleración dedicated=mac y label de Mac, sin role=edge" \
   "$(FAKE_PVC_CLASS=local-path FAKE_PVC_NODE=mac-air FAKE_FASE=Succeeded copia; awk '/name: n1-subir/{c=1} c&&/key: dedicated/{d=1} c&&/value: mac/{v=1} c&&/orca-pods\/mac-workspace: "true"/{m=1} c&&/key: role/{r=1} END{print d+v+m, r+0}' "$FAKE_LOG")" "ok
 3 0"
@@ -189,6 +211,11 @@ check "C3 copia fallida: dice que la copia no salió y que el volumen se queda e
 check "C3 copia fallida: no borra el PVC" "$(grep -c 'delete pvc' "$FAKE_LOG")" 0
 check "C3 se puede reintentar: con la copia arreglada sale y borra el PVC" \
   "$(FAKE_PVC_CLASS=local-path FAKE_PVC_NODE=sauvage FAKE_FASE=Succeeded copia) $(grep -c 'delete pvc n1' "$FAKE_LOG")" "ok 1"
+prep() { : > "$FAKE_LOG"; ( export FAKE_PVC_CLASS="$1" FAKE_PVC_NODE="$2" FAKE_PVC_API_ERR="${3:-0}"; . "$R/k8s-lib.sh"; pvc_preparar n1 ) 2>&1; }
+check "C3 pvc_preparar: sin PVC crea el suyo y pide restaurar" "$(out="$(prep '' '')"; echo "$out|$(grep -c 'kind: PersistentVolumeClaim' "$FAKE_LOG")")" "1|1"
+check "C3 pvc_preparar: PVC existente en su nodo no se recrea" "$(out="$(prep local-path sauvage)"; echo "$out|$(grep -c 'apply -f -' "$FAKE_LOG")")" "0|0"
+out="$(prep '' '' 1)"; rc=$?
+check "C3 pvc_preparar con error de la API: falla y no lo toma por inexistente" "$([ $rc -ne 0 ] && echo rechaza || echo acepta) $(grep -c 'no se pudo leer el PVC n1: Unable to connect to the server: fake' <<<"$out") $(grep -c 'apply -f -' "$FAKE_LOG")" "rechaza 1 0"
 check "C5 volumen Longhorn: suspender no copia ni borra" \
   "$(FAKE_PVC_CLASS=replicada FAKE_FASE=Succeeded copia; grep -c 'n1-subir\|delete pvc' "$FAKE_LOG")" "ok
 0"

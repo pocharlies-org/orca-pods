@@ -384,20 +384,35 @@ EOF
 # pvc_preparar <nombre>: crea el PVC si no existe y escribe 1 (hay que restaurar desde S3); si existe
 # escribe 0, y para si el destino no puede usarlo (un volumen local solo sirve en su nodo).
 pvc_preparar() {
-  local name="$1" tipo nodo_obj nodo rol_pvc="" cuenta_pvc="" clase
+  local name="$1" tipo nodo_obj nodo rol_pvc="" cuenta_pvc="" clase existe
   jira_exigir
   tipo="$(sitio_tipo)"
   nodo_obj="$(objetivo_nodo)"
-  if clase="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>/dev/null)"; then
+  # Igual que svc_jira_anotaciones: un error de la API no es «no existe». Sin esto, un corte de la API
+  # tras un suspend fallido (PVC conservado con datos buenos y copia vieja en S3) haría creer que no hay
+  # PVC y resume restauraría la copia vieja encima de los datos del PVC.
+  if ! existe="$(kubectl -n "$NS" get pvc "$name" --ignore-not-found -o jsonpath='{.metadata.name}' 2>&1)"; then
+    die "no se pudo leer el PVC $name: $existe"
+  fi
+  if [ -n "$existe" ]; then
+    if ! clase="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>&1)"; then
+      die "no se pudo leer el PVC $name: $clase"
+    fi
     if es_clase_local "$clase"; then
-      nodo="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.volume\.kubernetes\.io/selected-node}')"
+      if ! nodo="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.volume\.kubernetes\.io/selected-node}' 2>&1)"; then
+        die "no se pudo leer el PVC $name: $nodo"
+      fi
       [ -z "$nodo" ] || [ "$nodo" = "$nodo_obj" ] \
         || die "el volumen de $name sigue en $nodo (su copia a S3 no salió al suspender): reanúdalo en $nodo"
     elif [ "$tipo" = "mac" ] || [ "$tipo" = "local" ]; then
       die "el volumen de $name está en el clúster: llevar a $nodo_obj un workspace del clúster no está soportado"
     fi
-    rol_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-role}' 2>/dev/null || true)"
-    cuenta_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-cuenta}' 2>/dev/null || true)"
+    if ! rol_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-role}' 2>&1)"; then
+      die "no se pudo leer el PVC $name: $rol_pvc"
+    fi
+    if ! cuenta_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-cuenta}' 2>&1)"; then
+      die "no se pudo leer el PVC $name: $cuenta_pvc"
+    fi
     if [ "$rol_pvc" != "${ORCA_PODS_JIRA_ROLE:-}" ] || [ "$cuenta_pvc" != "${J_CUENTA:-}" ]; then
       die "el PVC $name es del rol ${rol_pvc:-ninguno} (cuenta ${cuenta_pvc:-ninguna}), no de ${ORCA_PODS_JIRA_ROLE:-ninguno} (cuenta ${J_CUENTA:-ninguna}): ciérralo antes de abrirlo con otro rol"
     fi
@@ -419,6 +434,8 @@ ws_s3_env() {
         - {name: ESTADO_PREFIJO, value: "${ORCA_PODS_WS_S3_PREFIX}/$1"}
         - {name: ESTADO_MAX_BYTES, value: "${ORCA_PODS_WS_S3_MAX_BYTES}"}
         - {name: ESTADO_PUT_TIMEOUT, value: "${ORCA_PODS_WS_S3_PUT_TIMEOUT}"}
+        - {name: ESTADO_HILOS, value: "${ORCA_PODS_WS_S3_THREADS:-1}"}
+        - {name: ESTADO_LIMITE, value: "${ORCA_PODS_WS_S3_RATE_LIMIT:-20M}"}
         - name: LITESTREAM_ACCESS_KEY_ID
           valueFrom: {secretKeyRef: {name: "${ORCA_PODS_WS_S3_SECRET}", key: LITESTREAM_ACCESS_KEY_ID}}
         - name: LITESTREAM_SECRET_ACCESS_KEY

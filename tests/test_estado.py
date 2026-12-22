@@ -13,6 +13,7 @@ import shutil
 import socket
 import sqlite3
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -754,6 +755,36 @@ def prueba_firma_de_ovh():
     assert visto and not any("Expect:" in a for args in visto for a in args), visto
     consultas = [a.partition("?")[2].split("&") for args in visto for a in args if "list-type" in a]
     assert consultas and all(q == sorted(q) for q in consultas), consultas
+
+
+def prueba_hilos_y_limite():
+    """INFRA-1871: ESTADO_HILOS y ESTADO_LIMITE por entorno; no se tocan los del daemon."""
+    assert cargar().HILOS == min(8, os.cpu_count() or 1)
+    assert cargar(ESTADO_HILOS="1").HILOS == 1
+    assert cargar(ESTADO_HILOS="3").HILOS == 3
+    os.environ["ESTADO_PREFIJO"] = "limite"
+    m = cargar(ESTADO_HILOS="1", ESTADO_LIMITE="20M")
+    visto = []
+    m._curl = lambda args, renovar=None: visto.append(args) or subprocess.CompletedProcess(
+        ["curl"], 0, b"200" if "-o" in args else b"", b"")
+    m.subir("/etc/hostname", "x")
+    assert m.bajar("x", "/dev/null") is True
+    assert len(visto) == 2 and all(
+        "--limit-rate" in a and a[a.index("--limit-rate") + 1] == "20M" for a in visto), visto
+    sin = cargar()
+    visto.clear()
+    sin._curl = m._curl
+    sin.subir("/etc/hostname", "x")
+    sin.bajar("x", "/dev/null")
+    assert len(visto) == 2 and not any("--limit-rate" in a for a in visto), visto
+    if shutil.which("helm"):
+        base = ["helm", "template", "orca-pods-test", RAIZ, "-f", os.path.join(RAIZ, "values-test.yaml")]
+        cm = subprocess.run(base + ["-s", "templates/configmaps.yaml"], check=True, capture_output=True,
+                            text=True).stdout
+        assert 'ORCA_PODS_WS_S3_THREADS="1"' in cm and 'ORCA_PODS_WS_S3_RATE_LIMIT="20M"' in cm, cm
+        daemon = subprocess.run(base + ["-s", "templates/daemon.yaml"], check=True, capture_output=True,
+                                text=True).stdout
+        assert "ESTADO_HILOS" not in daemon and "ESTADO_LIMITE" not in daemon
 
 
 def prueba_chart():

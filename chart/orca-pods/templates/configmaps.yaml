@@ -73,6 +73,9 @@ data:
     ORCA_PODS_WS_S3_SECRET={{ .Values.daemon.state.s3.secretName | quote }}
     ORCA_PODS_WS_S3_MAX_BYTES={{ .Values.daemon.state.s3.maxBytes | int64 | quote }}
     ORCA_PODS_WS_S3_PUT_TIMEOUT={{ .Values.daemon.state.s3.putTimeout | int64 | quote }}
+    # INFRA-1871: procesos y techo de velocidad de la copia de workspaces (el daemon no los usa).
+    ORCA_PODS_WS_S3_THREADS={{ .Values.workspace.s3Threads | default 1 | quote }}
+    ORCA_PODS_WS_S3_RATE_LIMIT={{ .Values.workspace.s3RateLimit | default "20M" | quote }}
     ORCA_PODS_ESTADO_CM={{ .Release.Name }}-estado
 {{- end }}
     ORCA_PODS_WORKSPACE_SA={{ .Release.Name }}-workspace

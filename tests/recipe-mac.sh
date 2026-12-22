@@ -14,6 +14,7 @@ echo "kubectl $*" >> "$FAKE_LOG"
 case "$*" in
   *configmap*) printf '%s' "$FAKE_DESIRED";;
   *"get pods"*) printf '%s' "$FAKE_PODS";;
+  *"get pvc"*metadata.name*) [ -n "${FAKE_PVC_CLASS:-}" ] || exit 0; printf 'n1';;
   *"get pvc"*storageClassName*) [ -n "${FAKE_PVC_CLASS:-}" ] || exit 1; printf '%s' "$FAKE_PVC_CLASS";;
   *"get pvc"*selected-node*) printf '%s' "${FAKE_PVC_NODE:-}";;
   *"get pod"*status.phase*) printf '%s' "${FAKE_FASE:-}";;

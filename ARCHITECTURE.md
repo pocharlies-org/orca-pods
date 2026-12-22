@@ -153,7 +153,9 @@ un pod por workspace»).
   de Macs) se comprueba antes de crear nada en el nodo destino (`nodeSite` o hostname del
   nodeSelector): al alcanzarlo falla con cuántos hay y qué hacer, sin dejar pod Pending ni PVC. Los
   pods de workspace llevan la reserva de memoria de 1Gi, `priorityClassName` y `limits.cpu` de los
-  values (`workspace.priorityClassName`, `workspace.resources.limits.cpu`, vacíos = no se ponen);
+  values; la copia a S3 (`ws_s3_env`: workspace en `restaurar` y pods `<nombre>-subir`) lleva
+  `ESTADO_HILOS` (`workspace.s3Threads`, 1 por defecto) y `ESTADO_LIMITE` (`workspace.s3RateLimit`,
+  20M por defecto, `curl --limit-rate`), que el daemon no usa. (`workspace.priorityClassName`, `workspace.resources.limits.cpu`, vacíos = no se ponen);
   LiteLLM o cualquier puerta compatible con Anthropic (`litellm.baseUrl`); AgentGateway + Keycloak
   opcionales (`agentgateway.*`); un panel de sesiones opcional (`panel.*`; en esta casa, `claude-rc-status` de
   `x86-host-runtime-pocharlies`); ExternalSecrets con un store (opcional, por values).

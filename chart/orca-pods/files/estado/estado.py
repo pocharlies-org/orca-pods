@@ -65,7 +65,10 @@ RUTAS_POR_DELTA = 200000  # las demás, en el siguiente: acota la memoria
 DELTAS_MINIMO = 2 ** 30  # otra base cuando los deltas pasan de esto y de un cuarto de la base…
 DELTAS_NUMERO = 10000  # …o son tantos que alargan la restauración
 ESPERA_BASE = 600.0  # segundos hasta volver a intentar una base que ha fallado
-HILOS = min(8, os.cpu_count() or 1)
+# INFRA-1871: procesos y techo de velocidad de la copia. El chart los baja en los pods de workspace y sus
+# pods de copia (HDD de sauvage); el daemon usa los de siempre.
+HILOS = int(os.environ.get("ESTADO_HILOS") or min(8, os.cpu_count() or 1))
+LIMITE = os.environ.get("ESTADO_LIMITE", "")  # --limit-rate de curl (p. ej. 20M); vacío = sin techo
 LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")  # binario; vacío = este proceso no lo lleva (los tests)
 MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo de la copia; 0 = sin techo (solo tests)
 PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT; 0 = sin límite
@@ -581,6 +584,8 @@ def subir(fichero, objeto, renovar=None):
     args = ["-f"] + (["--retry", "0"] if renovar else ["--retry-all-errors"])
     if PUT_TIMEOUT:
         args += ["--max-time", str(PUT_TIMEOUT)]
+    if LIMITE:
+        args += ["--limit-rate", LIMITE]
     r = _curl(args + ["-T", fichero, _url(objeto)], renovar)
     if r.returncode != 0:
         raise RuntimeError("subida a S3 falló: " + r.stderr.decode(errors="replace").strip())
@@ -588,8 +593,11 @@ def subir(fichero, objeto, renovar=None):
 
 def bajar(objeto, destino):
     """True si el objeto está en S3; False si no existe (404). Otro error = excepción."""
-    r = _curl(["--retry-all-errors", "--speed-limit", "1", "--speed-time", "60", "-o", destino,
-               "-w", "%{http_code}", _url(objeto)])
+    args = ["--retry-all-errors", "--speed-limit", "1", "--speed-time", "60", "-o", destino,
+            "-w", "%{http_code}"]
+    if LIMITE:
+        args += ["--limit-rate", LIMITE]
+    r = _curl(args + [_url(objeto)])
     codigo = r.stdout.decode().strip()
     if r.returncode == 0 and codigo in ("200", "404"):
         return codigo == "200"

@@ -61,7 +61,10 @@ restaura al reanudar; si la copia falla no se borra el PVC y el error dice que e
 nodo. Un `nodeSite` que no es local ni Mac (p. ej. `atlantic`) usa la clase replicada del chart, sin copia a
 S3. `workspace.maxPodsPerNode` limita los pods de workspace vivos por nodo antes de crear nada (el error
 dice cuántos hay y qué hacer); `workspace.priorityClassName` y `workspace.resources.limits.cpu` salen de
-values. La reserva de memoria por pod es 1Gi.
+values. La reserva de memoria por pod es 1Gi. La copia a S3 de los workspaces y de sus pods de copia
+(`estado.py`) usa `workspace.s3Threads` procesos (1 por defecto) y un techo de velocidad de curl
+`workspace.s3RateLimit` (20 MB/s por defecto, `--limit-rate`; vacío = sin techo) para no saturar discos
+HDD compartidos; el daemon no los usa.
 
 ## Imágenes
 

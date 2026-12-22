@@ -16,6 +16,7 @@ cat > "$T/bin/kubectl" <<'K'
 #!/bin/sh
 echo "kubectl $*" >> "$FAKE_LOG"
 case "$*" in
+  *"get pvc"*metadata.name*) [ "${FAKE_PVC_EXISTE:-}" = 1 ] || exit 0; printf 'n1';;
   *"get pvc"*storageClassName*) if [ "${FAKE_PVC_EXISTE:-}" = 1 ]; then printf '%s' "${FAKE_PVC_CLASS:-replicada}"; else exit 1; fi;;
   *"get pvc"*jira-role*) printf '%s' "${FAKE_PVC_ROL:-}";;
   *"get pvc"*jira-cuenta*) printf '%s' "${FAKE_PVC_CUENTA:-}";;
@@ -179,9 +180,12 @@ case "$cmd" in
           fi
         fi;;
       pvc)
-        f="$FAKE_STATE/pvc-$name.yaml"; [ -f "$f" ] || exit 1
+        f="$FAKE_STATE/pvc-$name.yaml"; [ -f "$f" ] || exit 0
         case "$*" in
+          *metadata.name*) printf '%s' "$name";;
           *storageClassName*) awk '/^  storageClassName:/{print $2; exit}' "$f";;
+          *jira-role*) awk -F'"' '/orca-pods\/jira-role:/{print $2; exit}' "$f";;
+          *jira-cuenta*) awk -F'"' '/orca-pods\/jira-cuenta:/{print $2; exit}' "$f";;
         esac;;
       pod)
         f="$FAKE_STATE/pod-$name.yaml"; [ -f "$f" ] || exit 1
