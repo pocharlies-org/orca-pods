@@ -99,6 +99,13 @@ daemon:
     mode: pvc
     # Tamaño máximo del disco local (emptyDir) en modo s3.
     localSize: 20Gi
+    # INFRA-1899: paralelismo y memoria de los init que restauran desde S3. La restauración va aparte de la
+    # subida: con 1 proceso (e hilos) y el límite de memoria no llena de páginas sucias el disco del nodo.
+    # El límite de 512Mi es el punto de partida, ajustable tras medir.
+    restoreThreads: 1
+    restoreResources:
+      limits:
+        memory: 512Mi
     # PVC del modo pvc a usar como semilla la primera vez (S3 vacío); vacío = sin semilla.
     seedClaim: ""
     # Lo que no se copia a S3, además de sockets, temporales y los locks de Orca. Un patrón con `/` es una

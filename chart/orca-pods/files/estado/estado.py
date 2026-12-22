@@ -66,6 +66,9 @@ DELTAS_MINIMO = 2 ** 30  # otra base cuando los deltas pasan de esto y de un cua
 DELTAS_NUMERO = 10000  # …o son tantos que alargan la restauración
 ESPERA_BASE = 600.0  # segundos hasta volver a intentar una base que ha fallado
 HILOS = min(8, os.cpu_count() or 1)
+# INFRA-1899: la restauración tiene su propio paralelismo, aparte del de la subida (HILOS), para que un home
+# grande no llene el disco del nodo de páginas sucias. No pasa de HILOS y nunca es menos de 1.
+HILOS_RESTAURAR = max(1, min(HILOS, int(os.environ.get("ESTADO_RESTAURAR_HILOS") or HILOS)))
 LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")  # binario; vacío = este proceso no lo lleva (los tests)
 MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo de la copia; 0 = sin techo (solo tests)
 PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT; 0 = sin límite
@@ -448,6 +451,8 @@ class Abridor:
             f.truncate(total)
             # Los demás trozos se escriben después o a la vez: hasta el final no se queda sin permiso de escritura.
             os.fchmod(f.fileno(), self.modo(m.name, m.mode, 0o600 if en_trozos else 0))
+            # INFRA-1899: cada fichero restaurado sale a disco antes de cerrarlo, para que las sucias no se acumulen.
+            os.fdatasync(f.fileno())
         os.utime(ruta, (m.mtime, m.mtime))
 
     def enlace(self, rel, destino):
@@ -720,7 +725,7 @@ def _bajar_y_abrir(abridor, objeto, tmp):
 def abrir_copia(m):
     """Base (partes en paralelo) y deltas (en orden) sobre el home."""
     abridor, enlaces, repetir = Abridor(), [], []
-    with concurrent.futures.ProcessPoolExecutor(HILOS, multiprocessing.get_context("fork")) as pool:
+    with concurrent.futures.ProcessPoolExecutor(HILOS_RESTAURAR, multiprocessing.get_context("fork")) as pool:
         for (objeto, _), futuro in [(p, pool.submit(_abrir_parte, p[0])) for p in m["base"]]:
             try:
                 nuevos, modos = futuro.result()
@@ -734,10 +739,11 @@ def abrir_copia(m):
         for objeto in repetir:
             _bajar_y_abrir(abridor, objeto, tmp)
         abridor.poner_enlaces(enlaces)
-        with concurrent.futures.ThreadPoolExecutor(4 * HILOS) as pool:
-            for i in range(0, len(m["deltas"]), 16 * HILOS):  # se bajan en paralelo, se aplican en orden
+        with concurrent.futures.ThreadPoolExecutor(4 * HILOS_RESTAURAR) as pool:
+            tanda_deltas = max(1, 2 * HILOS_RESTAURAR)
+            for i in range(0, len(m["deltas"]), tanda_deltas):  # se bajan en paralelo, se aplican en orden
                 tanda = [(os.path.join(tmp, str(n)), objeto)
-                         for n, (objeto, _) in enumerate(m["deltas"][i:i + 16 * HILOS])]
+                         for n, (objeto, _) in enumerate(m["deltas"][i:i + tanda_deltas])]
                 for (tar, objeto), hay in zip(tanda, pool.map(lambda t: bajar(t[1], t[0]), tanda)):
                     if not hay:
                         raise RuntimeError("falta en S3 una parte del manifiesto: " + objeto)

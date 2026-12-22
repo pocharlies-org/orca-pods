@@ -109,6 +109,8 @@ pod() { ( . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws
 check "PVC nuevo: initContainer restaurar con su prefijo" \
   "$(pod 1 | awk '/- name: restaurar/{r=1} /ESTADO_PREFIJO, value: "pfx\/workspaces\/n1"/{p=1} /name: estado$/{v=1} END{print r+p+v}')" 3
 check "PVC que ya estaba: sin restaurar" "$(pod 0 | grep -c 'initContainers')" 0
+check "INFRA-1899: restaurar de workspace con 1 proceso y límite de 512Mi" \
+  "$(pod 1 | grep -cE 'ESTADO_RESTAURAR_HILOS, value: "1"|memory: 512Mi$')" 2
 
 # INFRA-1776: secretos por proyecto. El state file del proyecto manda sobre los de la instancia (env.sh).
 cat >> "$T/env.sh" <<'E'

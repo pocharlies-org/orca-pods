@@ -53,6 +53,12 @@ un pod por workspace»).
     semilla `seedClaim`), luego Litestream cada base SQLite. Un prefijo con el formato anterior (un solo
     `ficheros.tar.gz`) se restaura igual y pasa al nuevo con la primera copia. Lo que baja de S3 no es de fiar: no se
     escribe a través de enlaces, y se ignoran las rutas y enlaces que salen del home y lo excluido.
+    La restauración va acotada (INFRA-1899): `ESTADO_RESTAURAR_HILOS` fija su propio paralelismo
+    (`HILOS_RESTAURAR`, nunca más de `HILOS`; procesos base, hilos y tandas de deltas de `2 * HILOS_RESTAURAR`), sin
+    tocar el de la subida; cada fichero restaurado hace `fdatasync` antes de cerrarlo; y los init
+    `estado-restaurar` y `estado-restaurar-db` llevan `daemon.state.restoreResources` (límite de 512 Mi por defecto)
+    y `ESTADO_RESTAURAR_HILOS` (`daemon.state.restoreThreads`, 1 por defecto). La receta pasa los mismos límites
+    (`ESTADO_RESTAURAR_HILOS=1` y 512 Mi) al init `restaurar` de un workspace.
   - **Un solo escritor.** En el caso normal lo garantiza el StatefulSet de una réplica (el pod nuevo no se crea hasta
     que el viejo termina). Para el `--force` sobre un nodo vivo: un lease por clave, el `lock.json` de Litestream
     (0.5.14, TTL 30 s, `If-None-Match: *` para tomarlo, `If-Match` para renovarlo) para cada base y el mismo mecanismo

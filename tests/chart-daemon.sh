@@ -56,6 +56,16 @@ check "por defecto: 30 s para terminar" "$(n 'terminationGracePeriodSeconds: 30$
 check "bases restauradas solo para su dueño, como las crea Orca" "$(n '^              umask 077$' "$T/def.out")" 1
 check "por defecto: sin ssh-claves" "$(n 'name: ssh-claves$' "$T/def.out")" 0
 check "por defecto: sin shareProcessNamespace" "$(n 'shareProcessNamespace' "$T/def.out")" 0
+# INFRA-1899: la restauración va acotada (memoria en los dos init y paralelismo propio); la subida no cambia.
+lim() { awk -v n="$1" '$0 == "        - name: " n {c=1; next} c && /^        - name: / {exit} c && /^              memory: / {print $2; exit}' "$2"; }
+check "restaurar: límite de memoria en los dos init" "$(lim estado-restaurar "$T/def.out") $(lim estado-restaurar-db "$T/def.out")" "512Mi 512Mi"
+check "restaurar: ESTADO_RESTAURAR_HILOS=1 por defecto, solo en estado-restaurar" \
+  "$(grep -A1 'name: ESTADO_RESTAURAR_HILOS$' "$T/def.out" | tail -1 | tr -d ' ') $(n 'name: ESTADO_RESTAURAR_HILOS$' "$T/def.out")" 'value:"1" 1'
+r -f "$T/base.yaml" --set daemon.state.restoreThreads=2 --set daemon.state.restoreResources.limits.memory=1Gi -s templates/daemon.yaml > "$T/rest.out"
+check "restaurar: concurrencia y memoria configurables" \
+  "$(grep -A1 'name: ESTADO_RESTAURAR_HILOS$' "$T/rest.out" | tail -1 | tr -d ' ') $(lim estado-restaurar "$T/rest.out") $(lim estado-restaurar-db "$T/rest.out")" 'value:"2" 1Gi 1Gi'
+r -f "$T/base.yaml" --set daemon.state.restoreResources=null -s templates/daemon.yaml > "$T/rest-def.out"
+check "restaurar: sin restoreResources en values, sigue el límite de 512Mi" "$(lim estado-restaurar "$T/rest-def.out") $(lim estado-restaurar-db "$T/rest-def.out")" "512Mi 512Mi"
 
 # Con las extensiones.
 check "homePath: ESTADO_HOME en los tres contenedores del estado" "$(grep -A1 'name: ESTADO_HOME$' "$T/ext.out" | grep -c 'value: "/home/otro"')" 3

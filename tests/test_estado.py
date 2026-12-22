@@ -756,6 +756,118 @@ def prueba_firma_de_ovh():
     assert consultas and all(q == sorted(q) for q in consultas), consultas
 
 
+def prueba_restaurar_acotado():
+    """INFRA-1899: ESTADO_RESTAURAR_HILOS fija solo el paralelismo de la restauración (abrir_copia); la subida sigue con HILOS."""
+    m = cargar(ESTADO_RESTAURAR_HILOS="1")
+    assert m.HILOS_RESTAURAR == 1 and m.HILOS == min(8, os.cpu_count() or 1), (m.HILOS_RESTAURAR, m.HILOS)
+    assert cargar().HILOS_RESTAURAR == m.HILOS, "sin la variable, la restauración usa HILOS"
+    assert cargar(ESTADO_RESTAURAR_HILOS="999").HILOS_RESTAURAR == m.HILOS, "no pasa de HILOS"
+    assert cargar(ESTADO_RESTAURAR_HILOS="0").HILOS_RESTAURAR == 1
+
+    def tar_gz(ficheros):
+        b = io.BytesIO()
+        with tarfile.open(fileobj=b, mode="w:gz") as t:
+            for rel, datos in ficheros.items():
+                info = tarfile.TarInfo(rel)
+                info.size, info.mode, info.mtime = len(datos), 0o644, 1700000000
+                t.addfile(info, io.BytesIO(datos))
+        return b.getvalue()
+
+    def copia(prefijo, base, deltas):
+        m = {"version": 1, "escritor": "x", "base": [], "deltas": [], "dbs": []}
+        for clase, cuantos in (("base", base), ("deltas", deltas)):
+            for i in range(cuantos):
+                datos = tar_gz({"{}-{}/f{}".format(clase, i, i): b"x" * 100})
+                objeto = "objetos/g/{}{:05d}.tar.gz".format(clase[0], i)
+                objetos["/b/{}/{}".format(prefijo, objeto)] = (datos, '"e"')
+                m[clase].append([objeto, len(datos)])
+        return m
+
+    def espiar(m, eventos):
+        reales = {}
+        for nombre in ("ProcessPoolExecutor", "ThreadPoolExecutor"):
+            real = getattr(m.concurrent.futures, nombre)
+            reales[nombre] = real
+
+            def fabrica(*a, _real=real, _n=nombre, **k):
+                p = _real(*a, **k)
+                eventos.append((_n, p._max_workers))
+                if _n == "ThreadPoolExecutor":
+                    om = p.map
+
+                    def map_espia(fn, *its, _om=om, **k2):
+                        eventos.extend(("tanda", len(it)) for it in its if isinstance(it, list))
+                        return _om(fn, *its, **k2)
+
+                    p.map = map_espia
+                return p
+
+            setattr(m.concurrent.futures, nombre, fabrica)
+        return reales
+
+    def desespiar(m, reales):
+        for nombre, real in reales.items():
+            setattr(m.concurrent.futures, nombre, real)
+
+    for hilos, tandas in ((1, [2, 2, 1]), (2, [4, 1])):
+        m = cargar(ESTADO_RESTAURAR_HILOS=str(hilos))
+        casa(m, "acotada-{}".format(hilos), "acotada-{}".format(hilos))
+        eventos = []
+        reales = espiar(m, eventos)
+        try:
+            m.abrir_copia(copia("acotada-{}".format(hilos), 2, 5))
+        finally:
+            desespiar(m, reales)
+        assert sorted(eventos) == sorted([("ProcessPoolExecutor", hilos), ("ThreadPoolExecutor", 4 * hilos)]
+                                         + [("tanda", n) for n in tandas]), eventos
+        assert os.path.exists(os.path.join(m.HOME, "base-0/f0"))
+        assert os.path.exists(os.path.join(m.HOME, "deltas-4/f4"))
+
+    # La subida no cambia: hacer_base sigue con HILOS aunque la restauración esté en 1.
+    m = cargar(ESTADO_RESTAURAR_HILOS="1")
+    casa(m, "subida-acotada", "subida-acotada")
+    escribir(m.HOME, "u", b"x")
+    eventos = []
+    reales = espiar(m, eventos)
+    try:
+        m.hacer_base()
+    finally:
+        desespiar(m, reales)
+    assert eventos and eventos[0] == ("ProcessPoolExecutor", m.HILOS), eventos
+
+
+def prueba_restaurar_fdatasync():
+    """INFRA-1899: cada fichero restaurado llama a os.fdatasync con el fichero abierto; la subida no lo usa."""
+    m = cargar()
+    home = casa(m, "fsync", "fsync")
+    for i in range(4):
+        escribir(home, "f{}".format(i), b"dato" * 100)
+    real, registro = os.fdatasync, os.path.join(TMP, "fdatasync.log")
+
+    def espia(fd):
+        # Los procesos hijos del pool no comparten memoria con el padre: se apunta en un fichero.
+        try:
+            ruta = os.readlink("/proc/self/fd/{}".format(fd))
+        except OSError:
+            ruta = "<cerrado>"
+        with open(registro, "a") as f:
+            f.write(ruta + "\n")
+        return real(fd)
+
+    if os.path.exists(registro):
+        os.unlink(registro)
+    os.fdatasync = espia
+    try:
+        m.subir_una_vez()
+        assert not os.path.exists(registro), "la subida no llama a fdatasync"
+        copia = restaurado(m, "fsync-vuelta", "fsync")
+    finally:
+        os.fdatasync = real
+    llamadas = open(registro).read().splitlines() if os.path.exists(registro) else []
+    assert all(r.startswith(copia + "/") for r in llamadas), llamadas
+    assert sorted(os.path.relpath(r, copia) for r in llamadas) == ["f0", "f1", "f2", "f3"], llamadas
+
+
 def prueba_chart():
     """A11 y A12: el techo no trae valor por defecto, y los repos y las claves están excluidos en los values."""
     def values(fichero):
