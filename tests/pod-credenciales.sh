@@ -37,6 +37,9 @@ ORCA_PODS_WS_MEMORY=1Gi
 ORCA_PODS_WS_MEMORY_LIMIT=2Gi
 ORCA_PODS_JIRA_ACCOUNTS="maker:sec-maker:1 cto:sec-cto:0 qa:sec-qa:0"
 ORCA_PODS_JIRA_ROLES="devops:maker developer:maker qa:qa cto:cto"
+ORCA_PODS_GIT_SECRET="sec-git"
+ORCA_PODS_GIT_WRITE_SECRET="sec-gitw"
+ORCA_PODS_GIT_WRITE_REPO="org/repo"
 E
 touch "$T/kubeconfig"
 export PATH="$T/bin:$PATH" ORCA_PODS_KUBECONFIG="$T/kubeconfig" ORCA_PODS_ENV="$T/env.sh" FAKE_LOG="$T/log" FAKE_ROOT="$T/repo" ORCA_CLI_COMMAND="$T/bin/orca-ide"
@@ -49,6 +52,8 @@ check "rol devops: 0400, user/api.token/jira_url" \
   "$(manifest devops | awk '/name: jira-cred$/{j=1} j&&/defaultMode:/{m=$2} j&&/path: user/{u=1} j&&/path: api.token/{a=1} j&&/path: jira_url/{r=1} END{print m, u+a+r}')" "0400 3"
 check "rol devops: strict para no caer al operador" "$(manifest devops | awk '/name: JIRA_AGENT_IDENTITY/{getline; print $2}')" '"strict"'
 check "rol devops: sin env de token" "$(manifest devops | grep -cE 'name: (JIRA_API_TOKEN|JIRA_USER|JIRA_URL)$')" 0
+check "volúmenes de token de git con 0400" \
+  "$(manifest devops | awk '/name: git-token$/{g=1} g&&/defaultMode:/{m=$2} /name: git-write-token$/{w=1} w&&/defaultMode:/{m2=$2} END{print m, m2}')" "0400 0400"
 check "rol qa: su cuenta qa, sin jira_url si el Secret no lo trae" \
   "$(manifest qa | awk '/name: jira-cred$/{j=1} j&&/mountPath:/{m=$2} END{print m, j-0}') $(manifest qa | grep -c 'path: jira_url')" "/home/orca/.company/jira/roles/qa 1 0"
 check "rol cto: cuenta sin jira_url" "$(manifest cto | grep -c 'path: jira_url')" 0

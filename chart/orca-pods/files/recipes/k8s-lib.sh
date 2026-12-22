@@ -348,30 +348,6 @@ pod_manifest() {
     [[ "$v" != *[\"\\\$\`$'\n'$'\r']* ]] || die "repoUrl/repoRef con comillas, barras, \$, \` o saltos de línea"
   done
   local ORCA_PODS_GIT_SECRET="$g" ORCA_PODS_GIT_WRITE_SECRET="$gw" ORCA_PODS_GIT_WRITE_REPO="$gwr" ORCA_PODS_LITELLM_SECRET="$ll" ORCA_PODS_TURNO_SECRET="$tu"
-  # INFRA-1867: rol del pod (ORCA_PODS_JIRA_ROLE, sale de --env JIRA_ROL al abrir). Solo recibe la
-  # credencial de la cuenta Jira de su rol, montada readOnly 0400 en roles/<cuenta>; strict para que
-  # un --rol sin credencial montada falle en vez de caer al operador. Sin rol, o en una instalación
-  # sin matriz jira.roles, ninguna; con matriz, un rol fuera de ella falla cerrado.
-  if [ -n "${ORCA_PODS_JIRA_ROLE:-}" ] && [ -n "${ORCA_PODS_JIRA_ROLES:-}" ]; then
-    jira_resolver "$ORCA_PODS_JIRA_ROLE"
-    env_extra="${env_extra}
-        - name: JIRA_AGENT_IDENTITY
-          value: \"strict\""
-    git_mount="${git_mount}
-        - name: jira-cred
-          mountPath: /home/orca/.company/jira/roles/${J_CUENTA}
-          readOnly: true"
-    git_vol="${git_vol}
-    - name: jira-cred
-      secret:
-        secretName: ${J_SECRET}
-        defaultMode: 0400
-        items:
-          - {key: username, path: user}
-          - {key: api_token, path: api.token}"
-    [ "$J_URL" = 0 ] || git_vol="${git_vol}
-          - {key: jira_url, path: jira_url}"
-  fi
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""
   [ -n "$(mac_node)" ] && mac_label='    orca-pods/mac-workspace: "true"'
@@ -403,7 +379,8 @@ pod_manifest() {
     - name: git-token
       secret:
         secretName: ${ORCA_PODS_GIT_SECRET}
-        optional: true"
+        optional: true
+        defaultMode: 0400"
     if [ -n "${ORCA_PODS_GIT_WRITE_SECRET:-}" ]; then
       env_extra="${env_extra}
         - name: GIT_WRITE_REPO
@@ -418,7 +395,8 @@ pod_manifest() {
     - name: git-write-token
       secret:
         secretName: ${ORCA_PODS_GIT_WRITE_SECRET}
-        optional: true"
+        optional: true
+        defaultMode: 0400"
     fi
   fi
   if [ -n "${ORCA_PODS_TURNO_SECRET:-}" ]; then
@@ -436,7 +414,32 @@ pod_manifest() {
     - name: turno-token
       secret:
         secretName: ${ORCA_PODS_TURNO_SECRET}
-        optional: true"
+        optional: true
+        defaultMode: 0400"
+  fi
+  # INFRA-1867: rol del pod (ORCA_PODS_JIRA_ROLE, sale de --env JIRA_ROL al abrir). Solo recibe la
+  # credencial de la cuenta Jira de su rol, montada readOnly 0400 en roles/<cuenta>; strict para que
+  # un --rol sin credencial montada falle en vez de caer al operador. Sin rol, o en una instalación
+  # sin matriz jira.roles, ninguna; con matriz, un rol fuera de ella falla cerrado.
+  if [ -n "${ORCA_PODS_JIRA_ROLE:-}" ] && [ -n "${ORCA_PODS_JIRA_ROLES:-}" ]; then
+    jira_resolver "$ORCA_PODS_JIRA_ROLE"
+    env_extra="${env_extra}
+        - name: JIRA_AGENT_IDENTITY
+          value: \"strict\""
+    git_mount="${git_mount}
+        - name: jira-cred
+          mountPath: /home/orca/.company/jira/roles/${J_CUENTA}
+          readOnly: true"
+    git_vol="${git_vol}
+    - name: jira-cred
+      secret:
+        secretName: ${J_SECRET}
+        defaultMode: 0400
+        items:
+          - {key: username, path: user}
+          - {key: api_token, path: api.token}"
+    [ "$J_URL" = 0 ] || git_vol="${git_vol}
+          - {key: jira_url, path: jira_url}"
   fi
   if [ -n "${ORCA_PODS_LITELLM_URL:-}" ]; then
     env_extra="${env_extra}
