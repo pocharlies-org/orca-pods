@@ -46,10 +46,10 @@ esac
 tope_nodo "$NODO_OBJETIVO" "$name"
 
 echo "create: pod $name en $NS" >&2
-restaurar="$(pvc_preparar "$name")"
+pvc_preparar "$name"
 svc_manifest "$name" "$port" | kubectl -n "$NS" apply -f -
 if ! reuse_or_recreate "$name"; then
-  pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" "$restaurar" | kubectl -n "$NS" apply -f -
+  pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" | kubectl -n "$NS" apply -f -
   wait_ready "$name"
 fi
 emit_result "$(wait_recipe "$name")" "$name"

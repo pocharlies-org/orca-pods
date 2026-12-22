@@ -63,7 +63,7 @@ S3. `workspace.maxPodsPerNode` limita los pods de workspace vivos por nodo antes
 dice cuántos hay y qué hacer); `workspace.priorityClassName` y `workspace.resources.limits.cpu` salen de
 values. La reserva de memoria por pod es 1Gi. La copia a S3 de los workspaces y de sus pods de copia
 (`estado.py`) usa `workspace.s3Threads` procesos (1 por defecto) y un techo de velocidad de curl
-`workspace.s3RateLimit` (20 MB/s por defecto, `--limit-rate`; vacío = sin techo) para no saturar discos
+`workspace.s3RateLimit` (20 MB/s por defecto, `curl --limit-rate`) para no saturar discos
 HDD compartidos; el daemon no los usa.
 
 ## Imágenes

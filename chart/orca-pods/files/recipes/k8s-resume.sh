@@ -51,9 +51,9 @@ tope_nodo "$NODO_OBJETIVO" "$name"
 
 echo "resume: pod $name en $NS" >&2
 # INFRA-1794: si se suspendió en un Mac, su volumen se borró tras copiarlo a S3: se crea donde caiga
-# ahora y se restaura antes de Orca.
-restaurar="$(pvc_preparar "$name")"
+# ahora y estado.py restaurar deja el home si el volumen no tiene la marca de restaurado.
+pvc_preparar "$name"
 kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
-pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" "$restaurar" | kubectl -n "$NS" apply -f -
+pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" | kubectl -n "$NS" apply -f -
 wait_ready "$name"
 emit_result "$(wait_recipe "$name")" "$name"

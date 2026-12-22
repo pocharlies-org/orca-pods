@@ -227,8 +227,12 @@ def _matar_todo():
 
 
 def restaurado(m, nombre, prefijo):
-    """Home nuevo con la copia de `prefijo`, sin quitársela a quien la esté escribiendo."""
+    """Home nuevo con la copia de `prefijo`, sin quitársela a quien la esté escribiendo. Si reutiliza un home
+    de otra prueba, quita la marca de restaurado para que restaure de verdad."""
     home, antes = casa(m, nombre, prefijo), m.WORKSPACE
+    marca = os.path.join(home, ".orca-pods-estado", "restaurado")
+    if os.path.exists(marca):
+        os.unlink(marca)
     m.WORKSPACE = True
     m.restaurar()
     m.WORKSPACE = antes
@@ -741,6 +745,57 @@ def prueba_workspace():
     m.borrar()
     assert not [k for k in objetos if k.startswith("/b/{}/".format(prefijo))], objetos.keys()
     assert "/b/pods/workspaces/orca-ws-mac-2/manifiesto.json" in objetos
+
+
+def prueba_marca_restauracion():
+    """INFRA-1871: la marca dentro del volumen decide si se restaura; no viaja en la copia."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1")
+    prefijo = "pods/workspaces/marca"
+    origen = casa(m, "marca-origen", prefijo)
+    escribir(origen, "repo/a", b"datos buenos")
+    escribir(origen, "repo/b", b"m\xc3\xa1s")
+    m.subir_una_vez()
+    # Restauración cortada: queda un fichero a medias y no hay marca.
+    casa(m, "marca-corte", prefijo)
+    real = m.abrir_copia
+
+    def cortada(_):
+        escribir(m.HOME, "repo/a", b"datos")
+        raise RuntimeError("restauración cortada")
+
+    m.abrir_copia = cortada
+    try:
+        m.restaurar()
+        raise AssertionError("restaurar no falló")
+    except RuntimeError:
+        pass
+    marca = os.path.join(m.HOME, m.PROPIO, "restaurado")
+    assert not os.path.exists(marca), "la marca se escribió con la restauración a medias"
+    # Repetida: restaura entera y deja la marca.
+    m.abrir_copia = real
+    m.restaurar()
+    igual(origen, m.HOME)
+    assert os.path.isfile(marca)
+    # Home con marca: S3 tiene otra copia y no se toca.
+    escribir(m.HOME, "local.txt", b"bueno")
+    casa(m, "marca-otra", prefijo)
+    escribir(m.HOME, "otra.txt", b"de S3")
+    m.subir_una_vez()
+    casa(m, "marca-corte", prefijo)
+    m.restaurar()
+    assert open(os.path.join(m.HOME, "local.txt"), "rb").read() == b"bueno"
+    assert not os.path.exists(os.path.join(m.HOME, "otra.txt")), "restauró encima de un home con marca"
+    # La marca no viaja en la copia: subir el home restaurado no la incluye.
+    os.unlink(os.path.join(m.HOME, "local.txt"))
+    os.environ["ESTADO_PREFIJO"] = "pods/workspaces/marca-subida"
+    m.subir_una_vez()
+    subido = rutas("pods/workspaces/marca-subida")
+    assert "repo/a" in subido and not any(".orca-pods-estado" in r for r in subido), subido
+    # S3 vacío: arranque en limpio y también deja la marca.
+    os.environ["ESTADO_PREFIJO"] = "pods/workspaces/vacio"
+    casa(m, "marca-vacio", "pods/workspaces/vacio")
+    m.restaurar()
+    assert os.path.isfile(os.path.join(m.HOME, m.PROPIO, "restaurado"))
 
 
 def prueba_firma_de_ovh():

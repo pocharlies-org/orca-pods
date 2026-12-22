@@ -107,8 +107,8 @@ check "create: error de la API no crea PVC, Service ni pod" \
   "$(grep -cE 'apply -f -|kind: (PersistentVolumeClaim|Service|Pod)' "$FAKE_LOG")" 0
 
 # El rol y la cuenta quedan fijados al crear: PVC o pod de otro rol no se reutilizan.
-prep() { ( export ORCA_PODS_JIRA_ROLE="$1" ORCA_PODS_JIRA_CUENTA="$2" FAKE_PVC_EXISTE=1 FAKE_PVC_CLASS=replicada FAKE_PVC_ROL="$3" FAKE_PVC_CUENTA="$4"; . "$R/k8s-lib.sh"; r="$(pvc_preparar n1)" && echo "$r" >&3 ) 2>&1; }
-check "PVC del mismo rol: se reutiliza" "$(prep devops maker devops maker)" 0
+prep() { ( export ORCA_PODS_JIRA_ROLE="$1" ORCA_PODS_JIRA_CUENTA="$2" FAKE_PVC_EXISTE=1 FAKE_PVC_CLASS=replicada FAKE_PVC_ROL="$3" FAKE_PVC_CUENTA="$4"; . "$R/k8s-lib.sh"; pvc_preparar n1 >/dev/null && echo ok >&3 ) 2>&1; }
+check "PVC del mismo rol: se reutiliza" "$(prep devops maker devops maker)" ok
 check "PVC de otro rol: falla con qué hacer" "$(prep qa qa devops maker | grep -c 'el PVC n1 es del rol devops (cuenta maker), no de qa (cuenta qa): ciérralo antes de abrirlo con otro rol')" 1
 check "PVC de rol y petición sin rol: falla" "$(prep '' '' devops maker | grep -c 'del rol devops')" 1
 check "PVC sin rol y petición con rol: falla" "$(prep devops maker '' '' | grep -c 'no de devops')" 1

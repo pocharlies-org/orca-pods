@@ -338,18 +338,26 @@ node_selector_yaml() {
   esac
 }
 
-pvc_manifest() {
-  local name="$1" sc="" clase="${ORCA_PODS_STORAGE_CLASS:-}" rol_ann="" e
-  jira_exigir
-  # Un nodo local (no Mac) y un Mac no tienen Longhorn: el volumen es local de ese nodo (clase local, p. ej.
-  # local-path) y al suspender se copia a S3. Un nodeSite del clúster (p. ej. atlantic) usa la replicada.
+# clase_volumen: storage class del PVC del workspace según el sitio. Un nodo local (no Mac) usa la clase de
+# workspace.localNodes y un Mac local-path; un nodeSite del clúster (p. ej. atlantic) la replicada del chart.
+clase_volumen() {
   case "$(sitio_tipo)" in
-    local)
-      e="$(local_node_entry "$(objetivo_nodo)")"
-      clase="${e%%|*}"
-      ;;
-    mac) clase="local-path" ;;
+    local) local_node_entry "$(objetivo_nodo)" | cut -d'|' -f1 ;;
+    mac) printf 'local-path' ;;
+    *) printf '%s' "${ORCA_PODS_STORAGE_CLASS:-}" ;;
   esac
+}
+
+# volumen_local: 0 si el PVC del workspace es local de su nodo (local-path u otra clase de localNodes), que es
+# cuando al suspender se copia a S3 y al arrancar restaura con el initContainer `restaurar`.
+volumen_local() {
+  es_clase_local "$(clase_volumen)"
+}
+
+pvc_manifest() {
+  local name="$1" sc="" clase rol_ann="" e
+  jira_exigir
+  clase="$(clase_volumen)"
   [ -n "$clase" ] && sc="  storageClassName: ${clase}"
   # INFRA-1867: el rol y la cuenta viajan en el PVC para que abrir o reanudar con otro rol falle
   # en pvc_preparar.
@@ -381,8 +389,9 @@ EOF
 # el disco del nodo), y al reanudarlo se restaura en el nodo donde caiga. Su anotación selected-node dice
 # en qué nodo quedó; un volumen de clúster no se lleva a un nodo local.
 
-# pvc_preparar <nombre>: crea el PVC si no existe y escribe 1 (hay que restaurar desde S3); si existe
-# escribe 0, y para si el destino no puede usarlo (un volumen local solo sirve en su nodo).
+# pvc_preparar <nombre>: crea el PVC si no existe; si ya existe, para si el destino no puede usarlo (un
+# volumen local solo sirve en su nodo) o si es de otro rol. Si restaurar toca lo decide la marca dentro del
+# volumen (estado.py restaurar), no la existencia del PVC.
 pvc_preparar() {
   local name="$1" tipo nodo_obj nodo rol_pvc="" cuenta_pvc="" clase existe
   jira_exigir
@@ -416,10 +425,8 @@ pvc_preparar() {
     if [ "$rol_pvc" != "${ORCA_PODS_JIRA_ROLE:-}" ] || [ "$cuenta_pvc" != "${J_CUENTA:-}" ]; then
       die "el PVC $name es del rol ${rol_pvc:-ninguno} (cuenta ${cuenta_pvc:-ninguna}), no de ${ORCA_PODS_JIRA_ROLE:-ninguno} (cuenta ${J_CUENTA:-ninguna}): ciérralo antes de abrirlo con otro rol"
     fi
-    echo 0
   else
     pvc_manifest "$name" | kubectl -n "$NS" apply -f - >&2
-    echo 1
   fi
 }
 
@@ -514,7 +521,8 @@ EOF
 # imprime su fase (Succeeded si salió).
 correr_estado() {
   local name="$1" orden="$2" c="$1-$2" t a b fase
-  t=$(( ${ORCA_PODS_WS_S3_PUT_TIMEOUT:-300} + 600 ))
+  # 3600 s: un home grande a 20 MB/s tarda mucho más que PUT_TIMEOUT+600; vuelve en cuanto el pod acaba.
+  t=3600
   kubectl -n "$NS" delete pod "$c" --ignore-not-found --wait=true >&2
   estado_pod_manifest "$name" "$orden" "${3:-}" | kubectl -n "$NS" apply -f - >&2
   # Acabe bien o mal, el primer `wait` que vuelve decide (watch de la API, sin sondeo).
@@ -599,7 +607,7 @@ EOF
 # en /etc/claude-code, y el sidecar del proxy de AgentGateway si está activado.
 # Uso: pod_manifest <nombre> <repo_url> <repo_ref> <puerto> <pairing_address>
 pod_manifest() {
-  local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5" restaurar="${6:-0}"
+  local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5"
   local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol="" jira_ann=""
   local prio="${ORCA_PODS_PRIORITY_CLASS:-}" cpu_lim="${ORCA_PODS_WS_CPU_LIMIT:-}" prio_yaml="" cpu_lim_yaml=""
   jira_exigir
@@ -814,9 +822,10 @@ pod_manifest() {
         name: ${ORCA_PODS_AUTH_PROXY_CM}"
   fi
 
-  # PVC recién creado y copias en S3: antes de Orca se restaura la copia del workspace, si la hay (uno
-  # que se suspendió en un Mac); sin copia, estado.py arranca en limpio.
-  if [ "$restaurar" = 1 ] && [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ]; then
+  # Volumen local y S3: antes de Orca, estado.py restaurar deja el home entero si el volumen no tiene la marca
+  # de restaurado (PVC nuevo, o restauración cortada que se repite) y no toca nada si ya la tiene. Sin S3 o en
+  # un volumen del clúster (Longhorn) no hay initContainer.
+  if [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] && volumen_local; then
     init="
   initContainers:
     - name: restaurar
@@ -945,8 +954,16 @@ reuse_or_recreate() {
 }
 
 wait_ready() {
-  local name="$1"
-  kubectl -n "$NS" wait --for=condition=Ready "pod/$name" --timeout="${ORCA_PODS_READY_TIMEOUT:-300}s" || {
+  local name="$1" init_timeout="${ORCA_PODS_INIT_TIMEOUT:-3600}" ready_timeout="${ORCA_PODS_READY_TIMEOUT:-300}"
+  # Un volumen local restaura la copia de S3 en el initContainer `restaurar`: a 20 MB/s un home grande tarda
+  # mucho más que el plazo de Ready. Primero Initialized con su plazo, después Ready con el de siempre.
+  if volumen_local; then
+    kubectl -n "$NS" wait --for=condition=Initialized "pod/$name" --timeout="${init_timeout}s" || {
+      kubectl -n "$NS" describe "pod/$name" >&2
+      die "el pod $name no quedó Initialized (restauración desde S3)"
+    }
+  fi
+  kubectl -n "$NS" wait --for=condition=Ready "pod/$name" --timeout="${ready_timeout}s" || {
     kubectl -n "$NS" describe "pod/$name" >&2
     die "el pod $name no quedó Ready"
   }

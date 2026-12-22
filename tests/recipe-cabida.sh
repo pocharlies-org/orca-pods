@@ -147,7 +147,7 @@ check "C1 pod sin priorityClassName ni límite de CPU: no se ponen" \
   "$(pod "$ENV_SIN_PRIO" | awk '/priorityClassName/{p++} /limits:/{l=1} l&&/^          cpu:/{c++} END{print p+0, c+0}')" "0 0"
 rechaza_pod() { ( export ORCA_PODS_ENV="$1"; . "$R/k8s-lib.sh"; pod_manifest n1 https://g/r main 6767 ws://x >/dev/null ) 2>/dev/null && echo acepta || echo rechaza; }
 check "C1 pod de workspace: initContainer restaurar con 1 proceso y 20 MB/s" \
-  "$( ( export ORCA_PODS_ENV="$ORCA_PODS_ENV"; . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x 1 ) 2>/dev/null | awk '/name: restaurar/{r=1} r&&/name: ESTADO_HILOS/{h=$0} r&&/name: ESTADO_LIMITE/{l=$0} END{print r+0, (h ~ /"1"/), (l ~ /"20M"/)}')" "1 1 1"
+  "$( ( export ORCA_PODS_ENV="$ENV_LOCAL_SEL"; . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null | awk '/name: restaurar/{r=1} r&&/name: ESTADO_HILOS/{h=$0} r&&/name: ESTADO_LIMITE/{l=$0} END{print r+0, (h ~ /"1"/), (l ~ /"20M"/)}')" "1 1 1"
 check "C1 priorityClassName con espacios: rechazado" "$(rechaza_pod "$ENV_PRIO_MAL")" rechaza
 check "C1 límite de CPU no numérico: rechazado" "$(rechaza_pod "$ENV_CPU_MAL")" rechaza
 
@@ -173,11 +173,14 @@ tol=0"
 echo '{"repoUrl":"x","nodeSite":"atlantic"}' > "$T/state.json"
 export FAKE_DESIRED='{"orca_macs":{"mac-air":{"enabled":true,"tope":2},"mac-casa":{"enabled":false,"tope":1}}}'
 check "C5 nodeSite atlantic con panel de Macs: nodo de clúster" "$(sitio "$ENV_PANEL")" "atlantic|cluster|"
-check "C5 atlantic: PVC de la clase replicada y pod sin toleración ni label de Mac" \
-  "$( ( export ORCA_PODS_ENV="$ENV_PANEL"; . "$R/k8s-lib.sh"; sitio_resolver; exec 1>&3; pvc_manifest n1; echo ---; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null | awk '/storageClassName:/{print "sc=" $2} /hostname:/{gsub(/"/,"",$2); print "node=" $2} /tolerations:/{t=1} /orca-pods\/mac-workspace/{m=1} END{print "tol=" (t?1:0), "mac=" (m?1:0)}')" \
+check "C5 atlantic: PVC de la clase replicada y pod sin toleración, label de Mac ni initContainer" \
+  "$( ( export ORCA_PODS_ENV="$ENV_PANEL"; . "$R/k8s-lib.sh"; sitio_resolver; exec 1>&3; pvc_manifest n1; echo ---; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null | awk '/storageClassName:/{print "sc=" $2} /hostname:/{gsub(/"/,"",$2); print "node=" $2} /tolerations:/{t=1} /orca-pods\/mac-workspace/{m=1} /initContainers:/{i=1} END{print "tol=" (t?1:0), "mac=" (m?1:0), "init=" (i?1:0)}')" \
   "sc=replicada
 node=atlantic
-tol=0 mac=0"
+tol=0 mac=0 init=0"
+echo '{"repoUrl":"x","nodeSite":"mac-air"}' > "$T/state.json"
+check "C5 Mac con S3: initContainer restaurar aunque el PVC ya exista (decide la marca del volumen)" \
+  "$( ( export ORCA_PODS_ENV="$ENV_PANEL"; . "$R/k8s-lib.sh"; sitio_resolver; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null | grep -c 'name: restaurar')" 1
 echo '{"repoUrl":"x","nodeSite":"mac-air"}' > "$T/state.json"
 check "C5 nodeSite mac-air: es Mac del panel, local-path con label y toleración de Mac" \
   "$( ( export ORCA_PODS_ENV="$ENV_PANEL"; . "$R/k8s-lib.sh"; sitio_resolver; exec 1>&3; printf '%s|%s\n' "$SITIO_TIPO" "$SITIO_LOCAL"; pvc_manifest n1; echo ---; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null | awk '/^mac\|/{print; next} /storageClassName:/{print "sc=" $2} /key: dedicated/{k=1} /orca-pods\/mac-workspace/{m=1} END{print "dedicada=" (k?1:0), "mac=" (m?1:0)}')" \
@@ -211,11 +214,25 @@ check "C3 copia fallida: dice que la copia no salió y que el volumen se queda e
 check "C3 copia fallida: no borra el PVC" "$(grep -c 'delete pvc' "$FAKE_LOG")" 0
 check "C3 se puede reintentar: con la copia arreglada sale y borra el PVC" \
   "$(FAKE_PVC_CLASS=local-path FAKE_PVC_NODE=sauvage FAKE_FASE=Succeeded copia) $(grep -c 'delete pvc n1' "$FAKE_LOG")" "ok 1"
-prep() { : > "$FAKE_LOG"; ( export FAKE_PVC_CLASS="$1" FAKE_PVC_NODE="$2" FAKE_PVC_API_ERR="${3:-0}"; . "$R/k8s-lib.sh"; pvc_preparar n1 ) 2>&1; }
-check "C3 pvc_preparar: sin PVC crea el suyo y pide restaurar" "$(out="$(prep '' '')"; echo "$out|$(grep -c 'kind: PersistentVolumeClaim' "$FAKE_LOG")")" "1|1"
-check "C3 pvc_preparar: PVC existente en su nodo no se recrea" "$(out="$(prep local-path sauvage)"; echo "$out|$(grep -c 'apply -f -' "$FAKE_LOG")")" "0|0"
+prep() { : > "$FAKE_LOG"; ( export FAKE_PVC_CLASS="$1" FAKE_PVC_NODE="$2" FAKE_PVC_API_ERR="${3:-0}"; . "$R/k8s-lib.sh"; pvc_preparar n1 >/dev/null ) 2>&1; }
+out="$(prep '' '')"; rc=$?
+check "C3 pvc_preparar: sin PVC crea el suyo" "$rc $(grep -c 'kind: PersistentVolumeClaim' "$FAKE_LOG")" "0 1"
+out="$(prep local-path sauvage)"; rc=$?
+check "C3 pvc_preparar: PVC existente en su nodo no se recrea" "$rc $(grep -c 'apply -f -' "$FAKE_LOG")" "0 0"
 out="$(prep '' '' 1)"; rc=$?
 check "C3 pvc_preparar con error de la API: falla y no lo toma por inexistente" "$([ $rc -ne 0 ] && echo rechaza || echo acepta) $(grep -c 'no se pudo leer el PVC n1: Unable to connect to the server: fake' <<<"$out") $(grep -c 'apply -f -' "$FAKE_LOG")" "rechaza 1 0"
+# Plazos: en volumen local wait_ready espera Initialized (3600 s) y después Ready (300 s); correr_estado 3600 s.
+echo '{"repoUrl":"x","nodeSite":"sauvage"}' > "$T/state.json"
+waitlog() { : > "$FAKE_LOG"; ( export ORCA_PODS_ENV="${1:-$ORCA_PODS_ENV}"; . "$R/k8s-lib.sh"; sitio_resolver; wait_ready n1 ) 2>/dev/null; }
+waitlog
+check "C3 wait_ready local: Initialized 3600s y después Ready 300s" "$(grep -o -- '--for=condition=[A-Za-z]* pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | tr '\n' ' ' | sed 's/ $//')" "--for=condition=Initialized pod/n1 --timeout=3600s --for=condition=Ready pod/n1 --timeout=300s"
+echo '{"repoUrl":"x","nodeSite":"atlantic"}' > "$T/state.json"
+waitlog "$ENV_PANEL"
+check "C3 wait_ready clúster: solo Ready 300s" "$(grep -o -- '--for=condition=[A-Za-z]* pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | tr '\n' ' ' | sed 's/ $//')" "--for=condition=Ready pod/n1 --timeout=300s"
+echo '{"repoUrl":"x","nodeSite":"sauvage"}' > "$T/state.json"
+: > "$FAKE_LOG"
+fase="$( ( export FAKE_FASE=Succeeded; . "$R/k8s-lib.sh"; exec 1>&3; correr_estado n1 subir sauvage ) 2>/dev/null )"; rc=$?
+check "C3 correr_estado: espera 3600s a la copia (no 900s)" "$rc $fase $(awk '/--timeout=3600s/{n=1} /--timeout=900s/{m=1} END{print (n?"si":"no"), m+0}' "$FAKE_LOG")" "0 Succeeded si 0"
 check "C5 volumen Longhorn: suspender no copia ni borra" \
   "$(FAKE_PVC_CLASS=replicada FAKE_FASE=Succeeded copia; grep -c 'n1-subir\|delete pvc' "$FAKE_LOG")" "ok
 0"

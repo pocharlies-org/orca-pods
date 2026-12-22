@@ -12,7 +12,10 @@ cuenta. Cuando los deltas pesan demasiado, un proceso aparte hace otra base sin 
 
   restaurar  initContainer: abre base y deltas en el home. Sin manifiesto lee el tar único del formato anterior
              (`ficheros.tar.gz`) y, con S3 vacío, copia la semilla (ESTADO_SEMILLA). Deja en ESTADO_LISTA_DB las
-             bases que restaura después Litestream.
+             bases que restaura después Litestream. En modo workspace escribe al final la marca
+             `.orca-pods-estado/restaurado` dentro del volumen y, si ya está, no restaura: así una restauración
+             cortada se repite entera y un home ya bueno no se pisa con una copia vieja de S3. La marca no va en
+             la copia (PROPIO se excluye).
   vigilar    sidecar: sube un delta con lo que inotify ve cambiar (sin reloj: espera eventos) y al recibir SIGTERM;
              una subida fallida se reintenta. Lanza Litestream y lo relanza cuando cambian las bases.
   subir      copia de un home parado (un workspace que se suspende, INFRA-1794; el traslado de un home): una base
@@ -762,7 +765,28 @@ def reclamar():
             return m
 
 
+MARCA_RESTAURADO = PROPIO + "/restaurado"
+
+
+def marcado():
+    """El volumen local ya tiene su home restaurado (o arrancado en limpio) hasta el final."""
+    return os.path.isfile(os.path.join(HOME, MARCA_RESTAURADO))
+
+
+def marcar_restaurado():
+    """Lo último de `restaurar` en modo workspace, dentro del volumen y fuera de la copia (PROPIO se excluye)."""
+    ruta = os.path.join(HOME, MARCA_RESTAURADO)
+    os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    with open(ruta + ".tmp", "w") as f:
+        f.write("restaurado\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(ruta + ".tmp", ruta)
+
+
 def restaurar():
+    if WORKSPACE and marcado():
+        return print("estado: el home ya tiene su marca de restaurado: no restauro", flush=True)
     if not WORKSPACE and Indice().meta("escritor"):
         return print("estado: este pod ya tiene su home (más nuevo que S3): no restauro", flush=True)
     guardar_lista([])
@@ -770,7 +794,9 @@ def restaurar():
     if m:
         abrir_copia(m)
         guardar_lista(m["dbs"])
-        if not WORKSPACE:
+        if WORKSPACE:
+            marcar_restaurado()
+        else:
             # El índice, de lo que ha quedado en disco. El dueño va el último: sin él, la restauración se repite.
             indice = Indice(nuevo=True)
             indice.guardar((rel, firma(st), huella_de(rel, st.st_size) if solo_crece(rel) else None)
@@ -799,6 +825,8 @@ def restaurar():
             print("estado: S3 vacío, home sembrado desde " + SEMILLA, flush=True)
         else:
             print("estado: S3 vacío y sin semilla: arranque en limpio", flush=True)
+    if WORKSPACE:
+        marcar_restaurado()
 
 
 def subir_una_vez():
