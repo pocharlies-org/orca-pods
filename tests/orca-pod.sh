@@ -11,6 +11,7 @@ cat > "$T/bin/kubectl" <<'K'
 #!/bin/sh
 echo "kubectl $*" >> "$FAKE_LOG"
 case "$*" in
+  *"get pvc"*metadata.name*) exit 0;;
   *"get pvc"*|*"get pod "*) exit 1;;
   *"apply -f -"*) cat >> "$FAKE_LOG";;
   *recipe.json*) printf '{"pairingCode":"orca://pair?code=x","projectRoot":"%s"}' "$FAKE_ROOT";;

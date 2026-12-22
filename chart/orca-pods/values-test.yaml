@@ -58,11 +58,23 @@ litellm:
 
 workspace:
   pvcSize: 20Gi
-  # Nodos Longhorn del pool de CPU: atlantic (OVH) y ubuntu (casa); sauvage no tiene Longhorn y los
-  # ks5-cp son el plano de control (medido 13-12). C3/C4/C5 de INFRA-1748: fijado a ubuntu para
-  # probar el paso OVH -> casa por GitOps.
+  # INFRA-1871: sauvage como nodo por defecto (mismo camino que producción, #271): por nodeSelector a un
+  # nodo de workspace.localNodes, sin nodeSite; local-path + copia a S3. Antes ubuntu (Longhorn), que con
+  # preemptible (-1000) desalojaba un runner de CI con memoria reservada al 99 %.
   nodeSelector:
-    kubernetes.io/hostname: ubuntu
+    kubernetes.io/hostname: sauvage
+  # INFRA-1871: prioridad y techo de CPU de los pods de workspace (C1); los mismos de producción.
+  priorityClassName: preemptible
+  resources:
+    limits:
+      cpu: "4"
+  # INFRA-1871: sauvage es nodo local (taint role=edge:NoSchedule, volumen local-path y copia a S3 al
+  # suspender); el proyecto lo elige con `nodeSite: sauvage`. Tope de producción por nodo.
+  localNodes:
+    sauvage:
+      storageClass: local-path
+      taint: role=edge:NoSchedule
+  maxPodsPerNode: 16
   # INFRA-1868: la misma lista fija que fija k8s-orca-pocharlies (tests/test_render.py) y que va en
   # los values de producción; la receta la recibe por env.sh (ORCA_PODS_FIXED_*_SECRETS).
   fixedSecrets:

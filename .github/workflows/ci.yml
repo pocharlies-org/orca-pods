@@ -117,6 +117,9 @@ jobs:
       - name: credencial Jira por rol y gh autenticado en el pod (INFRA-1867)
         run: bash tests/pod-credenciales.sh
 
+      - name: "cabida de los pods de sesión: 1Gi, preemptible, nodo local y tope por nodo (INFRA-1871)"
+        run: bash tests/recipe-cabida.sh
+
       - name: los scripts de la receta se parsean
         run: |
           set -euo pipefail

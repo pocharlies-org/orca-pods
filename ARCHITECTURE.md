@@ -119,28 +119,48 @@ un pod por workspace»).
 3. El script lo lee por `kubectl exec`, añade `userData` (`resourceId`, `namespace`, `pvcName`) y lo
    devuelve a Orca. El emparejamiento va por el Service interno del pod
    (`ws://<pod>.<ns>.svc.cluster.local:<puerto>`).
-4. `suspend` borra el pod (el PVC es el estado; el de un Mac se copia a S3 y se borra); `resume` lo
-   recrea (en otro nodo si lo hay; el de un Mac, sobre un PVC nuevo restaurado de S3) y re-emite el
-   JSON; `destroy` borra pod, PVC, Service y la copia en S3.
+4. `suspend` borra el pod (el PVC es el estado; el de un nodo local —Mac o nodo de
+   `workspace.localNodes`— se copia a S3 y se borra); `resume` lo recrea (en otro nodo si lo hay; el
+   de un nodo local, sobre un PVC nuevo restaurado de S3) y re-emite el JSON; `destroy` borra pod,
+   PVC, Service y la copia en S3.
 
 ## Dependencias
 
 - **Hacia fuera**: una imagen del servidor Orca (en esta casa, la de `k8s-orca-pocharlies`, por
   digest en values); un registro de imágenes (Harbor, la CI); una StorageClass de volúmenes
   REPLICADOS (nunca local: ataría los pods al nodo y rompería la reanudación en otro nodo), con una
-  excepción declarada: un proyecto con `nodeSite` en su state file lanza su workspace en ese MacBook
-  (INFRA-1794: nodos k3s con taint `dedicated=mac`) con volumen `local-path` de ese Mac. Al
-  suspenderlo, un pod de una vez (`<nombre>-subir`, en ese Mac) sube el home entero a S3 con `estado.py
-  subir` (modo workspace: bases y `*.lock` de los repos dentro, mismo bucket y credencial que el estado del
-  daemon, `<prefijo>/workspaces/<nombre>`) y el PVC se borra solo si la subida sale; al reanudarlo, el PVC
-  nuevo lleva un initContainer `estado.py restaurar` y el workspace vuelve donde caiga (ese Mac, otro o el
-  clúster). `destroy` borra la copia con otro pod de una vez (`<nombre>-borrar`, `estado.py borrar`, sin
-  volumen). Si la copia falla, el volumen se queda en el Mac y `resume` solo vale allí; un workspace del
-  clúster no se lleva a un Mac. Requiere `daemon.state.mode=s3`. La receta solo lo crea si
+  excepción declarada: los nodos locales que no son Mac (`workspace.localNodes`, INFRA-1871: p. ej.
+  un nodo edge con taint `role=edge:NoSchedule`) y los MacBook (`nodeSite` de INFRA-1794, nodos k3s con
+  taint `dedicated=mac`). Un proyecto elige el nodo con `nodeSite` en su state file o con
+  `workspace.nodeSelector` fijando `kubernetes.io/hostname`; si es local, el volumen es de su clase
+  local (`local-path`, reclaim Delete) y la receta tolera su taint. Al suspenderlo, un pod de una vez
+  (`<nombre>-subir`, en el nodo del volumen: tolera `role=edge` y nunca la toleración ni la label de
+  Mac en un nodo local; en un Mac, `dedicated=mac` y la label `orca-pods/mac-workspace=true`) sube el
+  home entero a S3 con `estado.py subir` (modo workspace: bases y `*.lock` de los repos dentro, mismo
+  bucket y credencial que el estado del daemon, `<prefijo>/workspaces/<nombre>`) y el PVC se borra solo
+  si la subida sale; si falla, no se borra (con `local-path` borrarlo destruiría los datos), el error
+  dice que la copia no salió y que el volumen se queda en el nodo, y `resume` solo vale allí. Al
+  reanudarlo, el pod lleva un initContainer `estado.py restaurar` y el workspace vuelve donde caiga
+  (ese nodo u otro); la marca `.orca-pods-estado/restaurado` dentro del volumen (fuera de la copia)
+  decide si restaura: una restauración cortada se repite entera y un home ya bueno no se pisa con una
+  copia vieja. `subir` en modo workspace sin la marca sale con error y no toca S3 (el PVC se queda y
+  `resume` repite la restauración). El initContainer va siempre que el volumen sea local y haya S3; en
+  el clúster (Longhorn) no. `destroy` borra la copia con otro pod de una vez (`<nombre>-borrar`,
+  `estado.py borrar`, sin volumen y sin toleración ni label de Mac). Un workspace del clúster no se
+  lleva a un nodo local. Un `nodeSite` que no está en `workspace.localNodes` ni en el panel de Macs es
+  un nodo del clúster declarado (p. ej. `atlantic`): clase replicada y sin copia a S3. Requiere
+  `daemon.state.mode=s3` para los nodos locales. En un Mac la receta solo lo crea si
   `desired.orca_macs[<nodo>]` del ConfigMap del panel (`macs.configNamespace`/`macs.configMap`, leído
   con un Role de solo `get` sobre ese ConfigMap) está encendido y con menos workspaces vivos que su
   tope, y le pone la label `orca-pods/mac-workspace=true` que exige la ClusterPolicy
-  `mac-dedicated-only` de k8s-infra;
+  `mac-dedicated-only` de k8s-infra. El tope de pods por nodo (`workspace.maxPodsPerNode`, sin panel
+  de Macs) se comprueba antes de crear nada en el nodo destino (`nodeSite` o hostname del
+  nodeSelector): al alcanzarlo falla con cuántos hay y qué hacer, sin dejar pod Pending ni PVC.
+  `wait_ready` espera `PodScheduled` 300 s, y en volumen local `Initialized` hasta 3600 s y después Ready 300 s;
+  `correr_estado` espera la copia hasta 3600 s. Los pods de workspace llevan la reserva de memoria de 1Gi,
+  `priorityClassName` y `limits.cpu` de los values; la copia a S3 (`ws_s3_env`: workspace en `restaurar` y pods `<nombre>-subir`) lleva
+  `ESTADO_HILOS` (`workspace.s3Threads`, 1 por defecto) y `ESTADO_LIMITE` (`workspace.s3RateLimit`,
+  20M por defecto, `curl --limit-rate`), que el daemon no usa. (`workspace.priorityClassName`, `workspace.resources.limits.cpu`, vacíos = no se ponen);
   LiteLLM o cualquier puerta compatible con Anthropic (`litellm.baseUrl`); AgentGateway + Keycloak
   opcionales (`agentgateway.*`); un panel de sesiones opcional (`panel.*`; en esta casa, `claude-rc-status` de
   `x86-host-runtime-pocharlies`); ExternalSecrets con un store (opcional, por values).
@@ -187,6 +207,9 @@ Service el último. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`
   una llega a su sitio) y `helm lint` con todas. `tests/recipe-mac.sh` cubre además los Secrets por
   proyecto de la receta y `tests/recipe-panel.sh`, el exportador de sesiones con un panel de mentira.
   `tests/pod-credenciales.sh` cubre la credencial Jira por rol y el envoltorio de gh.
+  `tests/recipe-cabida.sh` cubre la cabida (INFRA-1871): 1Gi, prioridad y límite de CPU de los
+  values, nodo local no Mac con copia a S3, fallo de la copia sin borrar el PVC, `nodeSite` de
+  clúster (Longhorn) y tope por nodo antes de crear.
 - `.github/workflows/build.yml`: imagen de workspace al registro (buildkitd del clúster, patrón de
   la casa) + tag `keep-<digest12>`. El pin del digest en `values-test.yaml` es por PR, no automático.
 - `.github/workflows/pr-review.yml`: juez de la casa (advisory).

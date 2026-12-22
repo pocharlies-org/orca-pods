@@ -17,8 +17,15 @@ repo_ref="$(cfg repoRef main)"
 guarda_secrets_proyecto "$repo_url"
 port="$(cfg port "${ORCA_PODS_PORT:-6767}")"
 pairing="ws://${name}.${NS}.svc.cluster.local:${port}"
-mac="$(mac_node)"
-[ -z "$mac" ] || mac_permite "$mac" "$name"
+# INFRA-1871: resuelve el sitio del pod (nodeSite o hostname del nodeSelector): nodo local, Mac o clúster.
+sitio_resolver
+case "$SITIO_TIPO" in
+  mac) mac_permite "$SITIO" "$name" ;;
+  local)
+    [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] \
+      || die "nodeSite=${SITIO:-$NODO_OBJETIVO} pero esta instalación no copia workspaces a S3 (daemon.state.mode=s3): un workspace allí se copia al suspenderlo"
+    ;;
+esac
 # INFRA-1867: la pareja rol/cuenta Jira sale solo del Service, lo único que sobrevive al suspender
 # un workspace local-path (allí se borra el PVC). Sin Service o sin sus anotaciones no se crea nada.
 set +e
@@ -39,12 +46,14 @@ case "$svc_jira_estado" in
     ;;
 esac
 jira_exigir
+# INFRA-1871: tope de pods de workspace por nodo antes de recrear nada.
+tope_nodo "$NODO_OBJETIVO" "$name"
 
 echo "resume: pod $name en $NS" >&2
 # INFRA-1794: si se suspendió en un Mac, su volumen se borró tras copiarlo a S3: se crea donde caiga
-# ahora y se restaura antes de Orca.
-restaurar="$(pvc_preparar "$name")"
+# ahora y estado.py restaurar deja el home si el volumen no tiene la marca de restaurado.
+pvc_preparar "$name"
 kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
-pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" "$restaurar" | kubectl -n "$NS" apply -f -
+pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" | kubectl -n "$NS" apply -f -
 wait_ready "$name"
 emit_result "$(wait_recipe "$name")" "$name"
