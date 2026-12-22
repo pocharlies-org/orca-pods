@@ -211,8 +211,8 @@ pvc_manifest() {
   # Es la única excepción a la clase replicada del chart; un proyecto no puede elegir otra.
   [ -n "$(mac_node)" ] && clase="local-path"
   [ -n "$clase" ] && sc="  storageClassName: ${clase}"
-  # INFRA-1867: el rol y la cuenta viajan en el PVC para que resume remonte la misma credencial y
-  # para que abrir con otro rol falle en pvc_preparar.
+  # INFRA-1867: el rol y la cuenta viajan en el PVC para que abrir o reanudar con otro rol falle
+  # en pvc_preparar.
   if [ -n "${ORCA_PODS_JIRA_ROLE:-}" ]; then
     rol_ann="  annotations:
     orca-pods/jira-role: \"${ORCA_PODS_JIRA_ROLE}\"
@@ -528,8 +528,8 @@ pod_manifest() {
   fi
   # INFRA-1867: rol del pod (ORCA_PODS_JIRA_ROLE y JIRA_CUENTA, salen de --env al abrir). Solo recibe la
   # credencial de la cuenta Jira de su rol, montada readOnly 0400 en roles/<cuenta>; strict para que
-  # un --rol sin credencial montada falle en vez de caer al operador. Sin rol, o en una instalación
-  # sin jira.accounts, ninguna; con rol y sin cuenta o sin cuentas configuradas, falla cerrado.
+  # un --rol sin credencial montada falle en vez de caer al operador. Sin rol, ninguna; con rol y sin
+  # cuenta o sin cuentas configuradas, falla cerrado.
   if [ -n "${ORCA_PODS_JIRA_ROLE:-}" ]; then
     env_extra="${env_extra}
         - name: JIRA_AGENT_IDENTITY

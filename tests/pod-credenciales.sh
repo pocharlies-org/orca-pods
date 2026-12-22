@@ -17,14 +17,12 @@ cat > "$T/bin/kubectl" <<'K'
 echo "kubectl $*" >> "$FAKE_LOG"
 case "$*" in
   *"get pvc"*storageClassName*) if [ "${FAKE_PVC_EXISTE:-}" = 1 ]; then printf '%s' "${FAKE_PVC_CLASS:-replicada}"; else exit 1; fi;;
-  *"get pvc"*selected-node*) printf '%s' "${FAKE_PVC_NODE:-}";;
   *"get pvc"*jira-role*) printf '%s' "${FAKE_PVC_ROL:-}";;
   *"get pvc"*jira-cuenta*) printf '%s' "${FAKE_PVC_CUENTA:-}";;
   *"get pod"*Ready*) if [ "${FAKE_POD_EXISTE:-}" = 1 ]; then printf '%s' "${FAKE_POD_READY:-True}"; else exit 1; fi;;
   *"get pod"*jira-role*) printf '%s' "${FAKE_POD_ROL:-}";;
   *"get pod"*jira-cuenta*) printf '%s' "${FAKE_POD_CUENTA:-}";;
   *"get pod "*) [ "${FAKE_POD_EXISTE:-}" = 1 ] || exit 1;;
-  *"get pvc "*) [ "${FAKE_PVC_EXISTE:-}" = 1 ] || exit 1;;
   *"get svc "*)
     [ "${FAKE_SVC_EXISTE:-}" = 1 ] || exit 1
     if [ "${FAKE_SVC_SIN_ANOT:-}" = 1 ]; then
@@ -33,7 +31,6 @@ case "$*" in
       printf '{"metadata":{"annotations":{"orca-pods/jira-role":"%s","orca-pods/jira-cuenta":"%s"}}}\n' "${FAKE_SVC_ROL:-}" "${FAKE_SVC_CUENTA:-}"
     fi;;
   *"delete pod "*) ;;
-  *"annotate "*) ;;
   *"wait "*|*"wait="*) ;;
   *"apply -f -"*) cat >> "$FAKE_LOG";;
   *recipe.json*) printf '{"pairingCode":"orca://pair?code=x","projectRoot":"%s"}' "$FAKE_ROOT";;
@@ -179,23 +176,17 @@ case "$cmd" in
         f="$FAKE_STATE/pvc-$name.yaml"; [ -f "$f" ] || exit 1
         case "$*" in
           *storageClassName*) awk '/^  storageClassName:/{print $2; exit}' "$f";;
-          *selected-node*) awk -F'"' '/volume\.kubernetes\.io\/selected-node:/{print $2; exit}' "$f";;
-          *jira-role*) awk -F'"' '/orca-pods\/jira-role:/{print $2; exit}' "$f";;
-          *jira-cuenta*) awk -F'"' '/orca-pods\/jira-cuenta:/{print $2; exit}' "$f";;
         esac;;
       pod)
         f="$FAKE_STATE/pod-$name.yaml"; [ -f "$f" ] || exit 1
         case "$*" in
-          *Ready*) printf 'True';;
-          *jira-role*) awk -F'"' '/orca-pods\/jira-role:/{print $2; exit}' "$f";;
-          *jira-cuenta*) awk -F'"' '/orca-pods\/jira-cuenta:/{print $2; exit}' "$f";;
           *status.phase*) case "$name" in *-subir|*-borrar) printf 'Succeeded';; *) printf 'Running';; esac;;
         esac;;
     esac
     ;;
   delete) rm -f "$FAKE_STATE/$sub-$name.yaml";;
   exec) case "$*" in *recipe.json*) printf '{"pairingCode":"orca://pair?code=x","projectRoot":"/home/orca/repo"}\n';; esac;;
-  annotate|wait|logs|describe) ;;
+  wait|logs|describe) ;;
 esac
 exit 0
 SK

@@ -44,10 +44,6 @@ echo "resume: pod $name en $NS" >&2
 # INFRA-1794: si se suspendió en un Mac, su volumen se borró tras copiarlo a S3: se crea donde caiga
 # ahora y se restaura antes de Orca.
 restaurar="$(pvc_preparar "$name")"
-if [ "$restaurar" = 1 ] && [ -n "${ORCA_PODS_JIRA_ROLE:-}" ]; then
-  kubectl -n "$NS" annotate --overwrite pvc "$name" \
-    "orca-pods/jira-role=${ORCA_PODS_JIRA_ROLE}" "orca-pods/jira-cuenta=${ORCA_PODS_JIRA_CUENTA}" >&2
-fi
 kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
 pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" "$restaurar" | kubectl -n "$NS" apply -f -
 wait_ready "$name"
