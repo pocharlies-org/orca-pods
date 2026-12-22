@@ -317,6 +317,8 @@ pod_manifest() {
     [[ "$v" != *[\"\\\$\`$'\n'$'\r']* ]] || die "repoUrl/repoRef con comillas, barras, \$, \` o saltos de línea"
   done
   local ORCA_PODS_GIT_SECRET="$g" ORCA_PODS_GIT_WRITE_SECRET="$gw" ORCA_PODS_GIT_WRITE_REPO="$gwr" ORCA_PODS_LITELLM_SECRET="$ll" ORCA_PODS_TURNO_SECRET="$tu"
+  local h_mount h_vol
+  hindsight_pod_vars
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""
   [ -n "$(mac_node)" ] && mac_label='    orca-pods/mac-workspace: "true"'
@@ -555,7 +557,7 @@ ${sc_yaml}
           readOnly: true
         - name: managed-settings
           mountPath: /etc/claude-code
-          readOnly: true${git_mount}${sidecar}
+          readOnly: true${git_mount}${h_mount}${sidecar}
   volumes:
     - name: home
       persistentVolumeClaim:
@@ -566,7 +568,7 @@ ${sc_yaml}
         defaultMode: 0755
     - name: managed-settings
       configMap:
-        name: ${ORCA_PODS_MANAGED_SETTINGS_CM}${git_vol}${sidecar_vol}${init_vol}
+        name: ${ORCA_PODS_MANAGED_SETTINGS_CM}${git_vol}${h_vol}${sidecar_vol}${init_vol}
 EOF
 }
 
@@ -608,6 +610,52 @@ wait_recipe() {
     }
     sleep 5
   done
+}
+
+# INFRA-1869: credencial de Hindsight en el pod de workspace (nota-security-identidad.md §5): la misma
+# credencial compartida de las mesas por subPath en ~/.hindsight-hooks.env (0440 root:1000: los hooks
+# solo leen el fichero) y la CA pública en ~/.hindsight-ca-bundle.pem. La credencial trae
+# SSL_CERT_FILE=/home/dibanez/.hindsight-ca-bundle.pem (ruta del home de las mesas): la CA va también
+# ahí para que los hooks que hacen `. "$ENV_FILE"` y usan curl la encuentren; no se pone SSL_CERT_FILE
+# en el env del contenedor porque sustituiría el almacén de CAs de todo el pod (jira_rest.py y demás
+# hablan con CAs públicas). Sin ORCA_PODS_HINDSIGHT_SECRET no monta nada. Deja h_mount/h_vol en el
+# llamante (pod_manifest las declara locales).
+hindsight_pod_vars() {
+  h_mount="" h_vol=""
+  local sec="${ORCA_PODS_HINDSIGHT_SECRET:-}" key="${ORCA_PODS_HINDSIGHT_SECRET_KEY:-hindsight_hooks_env}" ca="${ORCA_PODS_HINDSIGHT_CA_CM:-}"
+  [ -n "$sec" ] || return 0
+  [[ "$sec" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || die "nombre de Secret no válido (DNS-1123): $sec"
+  [[ "$key" =~ ^[-._a-zA-Z0-9]+$ ]] || die "clave de Secret no válida: $key"
+  h_mount="
+        - name: hindsight-hooks-env
+          mountPath: /home/orca/.hindsight-hooks.env
+          subPath: ${key}
+          readOnly: true"
+  h_vol="
+    - name: hindsight-hooks-env
+      secret:
+        secretName: ${sec}
+        items:
+          - key: ${key}
+            path: ${key}
+        defaultMode: 0440"
+  if [ -n "$ca" ]; then
+    [[ "$ca" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || die "nombre de ConfigMap no válido (DNS-1123): $ca"
+    h_mount="${h_mount}
+        - name: hindsight-ca
+          mountPath: /home/orca/.hindsight-ca-bundle.pem
+          subPath: hindsight-ca-bundle.pem
+          readOnly: true
+        - name: hindsight-ca
+          mountPath: /home/dibanez/.hindsight-ca-bundle.pem
+          subPath: hindsight-ca-bundle.pem
+          readOnly: true"
+    h_vol="${h_vol}
+    - name: hindsight-ca
+      configMap:
+        name: ${ca}
+        defaultMode: 0440"
+  fi
 }
 
 # userData de la receta: identifica el recurso para suspend/resume/destroy.
