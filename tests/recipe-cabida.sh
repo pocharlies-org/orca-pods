@@ -225,10 +225,10 @@ check "C3 pvc_preparar con error de la API: falla y no lo toma por inexistente" 
 echo '{"repoUrl":"x","nodeSite":"sauvage"}' > "$T/state.json"
 waitlog() { : > "$FAKE_LOG"; ( export ORCA_PODS_ENV="${1:-$ORCA_PODS_ENV}"; . "$R/k8s-lib.sh"; sitio_resolver; wait_ready n1 ) 2>/dev/null; }
 waitlog
-check "C3 wait_ready local: Initialized 3600s y después Ready 300s" "$(grep -o -- '--for=condition=[A-Za-z]* pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | tr '\n' ' ' | sed 's/ $//')" "--for=condition=Initialized pod/n1 --timeout=3600s --for=condition=Ready pod/n1 --timeout=300s"
+check "C3 wait_ready local: PodScheduled 300s, Initialized 3600s y después Ready 300s" "$(grep -o -- '--for=condition=[A-Za-z]* pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | tr '\n' ' ' | sed 's/ $//')" "--for=condition=PodScheduled pod/n1 --timeout=300s --for=condition=Initialized pod/n1 --timeout=3600s --for=condition=Ready pod/n1 --timeout=300s"
 echo '{"repoUrl":"x","nodeSite":"atlantic"}' > "$T/state.json"
 waitlog "$ENV_PANEL"
-check "C3 wait_ready clúster: solo Ready 300s" "$(grep -o -- '--for=condition=[A-Za-z]* pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | tr '\n' ' ' | sed 's/ $//')" "--for=condition=Ready pod/n1 --timeout=300s"
+check "C3 wait_ready clúster: PodScheduled 300s y Ready 300s" "$(grep -o -- '--for=condition=[A-Za-z]* pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | tr '\n' ' ' | sed 's/ $//')" "--for=condition=PodScheduled pod/n1 --timeout=300s --for=condition=Ready pod/n1 --timeout=300s"
 echo '{"repoUrl":"x","nodeSite":"sauvage"}' > "$T/state.json"
 : > "$FAKE_LOG"
 fase="$( ( export FAKE_FASE=Succeeded; . "$R/k8s-lib.sh"; exec 1>&3; correr_estado n1 subir sauvage ) 2>/dev/null )"; rc=$?

@@ -14,8 +14,8 @@ cuenta. Cuando los deltas pesan demasiado, un proceso aparte hace otra base sin 
              (`ficheros.tar.gz`) y, con S3 vacío, copia la semilla (ESTADO_SEMILLA). Deja en ESTADO_LISTA_DB las
              bases que restaura después Litestream. En modo workspace escribe al final la marca
              `.orca-pods-estado/restaurado` dentro del volumen y, si ya está, no restaura: así una restauración
-             cortada se repite entera y un home ya bueno no se pisa con una copia vieja de S3. La marca no va en
-             la copia (PROPIO se excluye).
+             cortada se repite entera y un home ya bueno no se pisa con una copia vieja de S3. `subir` en modo
+             workspace sin la marca sale con error y no toca S3. La marca no va en la copia (PROPIO se excluye).
   vigilar    sidecar: sube un delta con lo que inotify ve cambiar (sin reloj: espera eventos) y al recibir SIGTERM;
              una subida fallida se reintenta. Lanza Litestream y lo relanza cuando cambian las bases.
   subir      copia de un home parado (un workspace que se suspende, INFRA-1794; el traslado de un home): una base
@@ -830,6 +830,8 @@ def restaurar():
 
 
 def subir_una_vez():
+    if WORKSPACE and not marcado():
+        sys.exit("estado: el home no terminó de restaurarse: no lo subo")
     tomar_lease()
     etag = leer_manifiesto()[1]
     base = hacer_base(mientras=mantener_lease)

@@ -143,8 +143,9 @@ un pod por workspace»).
   reanudarlo, el pod lleva un initContainer `estado.py restaurar` y el workspace vuelve donde caiga
   (ese nodo u otro); la marca `.orca-pods-estado/restaurado` dentro del volumen (fuera de la copia)
   decide si restaura: una restauración cortada se repite entera y un home ya bueno no se pisa con una
-  copia vieja. El initContainer va siempre que el volumen sea local y haya S3; en el clúster
-  (Longhorn) no. `destroy` borra la copia con otro pod de una vez (`<nombre>-borrar`,
+  copia vieja. `subir` en modo workspace sin la marca sale con error y no toca S3 (el PVC se queda y
+  `resume` repite la restauración). El initContainer va siempre que el volumen sea local y haya S3; en
+  el clúster (Longhorn) no. `destroy` borra la copia con otro pod de una vez (`<nombre>-borrar`,
   `estado.py borrar`, sin volumen y sin toleración ni label de Mac). Un workspace del clúster no se
   lleva a un nodo local. Un `nodeSite` que no está en `workspace.localNodes` ni en el panel de Macs es
   un nodo del clúster declarado (p. ej. `atlantic`): clase replicada y sin copia a S3. Requiere
@@ -155,7 +156,7 @@ un pod por workspace»).
   `mac-dedicated-only` de k8s-infra. El tope de pods por nodo (`workspace.maxPodsPerNode`, sin panel
   de Macs) se comprueba antes de crear nada en el nodo destino (`nodeSite` o hostname del
   nodeSelector): al alcanzarlo falla con cuántos hay y qué hacer, sin dejar pod Pending ni PVC.
-  `wait_ready` espera `Initialized` hasta 3600 s en volumen local y después Ready 300 s;
+  `wait_ready` espera `PodScheduled` 300 s, y en volumen local `Initialized` hasta 3600 s y después Ready 300 s;
   `correr_estado` espera la copia hasta 3600 s. Los pods de workspace llevan la reserva de memoria de 1Gi,
   `priorityClassName` y `limits.cpu` de los values; la copia a S3 (`ws_s3_env`: workspace en `restaurar` y pods `<nombre>-subir`) lleva
   `ESTADO_HILOS` (`workspace.s3Threads`, 1 por defecto) y `ESTADO_LIMITE` (`workspace.s3RateLimit`,

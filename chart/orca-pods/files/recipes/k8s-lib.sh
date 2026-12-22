@@ -955,8 +955,13 @@ reuse_or_recreate() {
 
 wait_ready() {
   local name="$1" init_timeout="${ORCA_PODS_INIT_TIMEOUT:-3600}" ready_timeout="${ORCA_PODS_READY_TIMEOUT:-300}"
+  # Primero que el pod quepa (Pending no llega nunca a Initialized): PodScheduled con el plazo de siempre.
+  kubectl -n "$NS" wait --for=condition=PodScheduled "pod/$name" --timeout="${ready_timeout}s" || {
+    kubectl -n "$NS" describe "pod/$name" >&2
+    die "el pod $name no quedó PodScheduled"
+  }
   # Un volumen local restaura la copia de S3 en el initContainer `restaurar`: a 20 MB/s un home grande tarda
-  # mucho más que el plazo de Ready. Primero Initialized con su plazo, después Ready con el de siempre.
+  # mucho más que el plazo de Ready. Initialized con su plazo y después Ready con el de siempre.
   if volumen_local; then
     kubectl -n "$NS" wait --for=condition=Initialized "pod/$name" --timeout="${init_timeout}s" || {
       kubectl -n "$NS" describe "pod/$name" >&2

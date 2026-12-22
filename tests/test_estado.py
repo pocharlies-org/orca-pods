@@ -700,6 +700,7 @@ def prueba_bases():
     # en frío se queda de reserva hasta la base siguiente.
     w = cargar(ESTADO_MODO_WORKSPACE="1", ESTADO_EXCLUIR=".config/orca/daemon/secreta.db,privado")
     casa(w, "bases", "bases-traslado")
+    w.marcar_restaurado()
     w.subir_una_vez()
     assert {".config/orca/uno.db", ".config/orca/uno.db-wal"} <= set(rutas("bases-traslado"))
     assert not [r for r in rutas("bases-traslado") if "secreta" in r or "privado" in r]
@@ -720,11 +721,13 @@ def prueba_workspace():
     home = casa(m, "ws", prefijo)
     for rel in ("repo/yarn.lock", "repo/.git/HEAD", ".orca/orca.db", ".orca/orca.db-wal", "tmp/x.tmp"):
         escribir(home, rel, b"x")
+    m.marcar_restaurado()  # lo deja el initContainer `restaurar` al arrancar el home
     antes = arbol(home)
+    assert os.path.isfile(os.path.join(home, ".orca-pods-estado", "restaurado"))
     os.chmod(home, 0o500)  # el pod de `subir` monta el home en solo lectura
     m.subir_una_vez()
     os.chmod(home, 0o700)
-    assert arbol(home) == antes and not os.path.exists(os.path.join(home, ".orca-pods-estado"))
+    assert arbol(home) == antes and os.path.isfile(os.path.join(home, ".orca-pods-estado", "restaurado"))
     casa(m, "ws-reanudado", prefijo)
     m.restaurar()
     igual(home, m.HOME)
@@ -754,6 +757,7 @@ def prueba_marca_restauracion():
     origen = casa(m, "marca-origen", prefijo)
     escribir(origen, "repo/a", b"datos buenos")
     escribir(origen, "repo/b", b"m\xc3\xa1s")
+    m.marcar_restaurado()
     m.subir_una_vez()
     # Restauración cortada: queda un fichero a medias y no hay marca.
     casa(m, "marca-corte", prefijo)
@@ -771,6 +775,16 @@ def prueba_marca_restauracion():
         pass
     marca = os.path.join(m.HOME, m.PROPIO, "restaurado")
     assert not os.path.exists(marca), "la marca se escribió con la restauración a medias"
+    # Subir un home sin marca falla y no toca S3: el PVC se queda y resume repite la restauración.
+    en_s3 = {k: v for k, v in objetos.items() if k.startswith("/b/{}/".format(prefijo))}
+    puts_antes = len(puts)
+    try:
+        m.subir_una_vez()
+        raise AssertionError("subir un home sin marca no falló")
+    except SystemExit as e:
+        assert "el home no terminó de restaurarse: no lo subo" in str(e), e
+    assert {k: v for k, v in objetos.items() if k.startswith("/b/{}/".format(prefijo))} == en_s3
+    assert len(puts) == puts_antes
     # Repetida: restaura entera y deja la marca.
     m.abrir_copia = real
     m.restaurar()
@@ -780,6 +794,7 @@ def prueba_marca_restauracion():
     escribir(m.HOME, "local.txt", b"bueno")
     casa(m, "marca-otra", prefijo)
     escribir(m.HOME, "otra.txt", b"de S3")
+    m.marcar_restaurado()
     m.subir_una_vez()
     casa(m, "marca-corte", prefijo)
     m.restaurar()
