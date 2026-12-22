@@ -107,7 +107,7 @@ jobs:
       - name: la guarda del harness queda fijada por despliegue (INFRA-1868)
         run: bash tests/guarda-harness.sh
 
-      - name: extensiones del daemon (homePath, ssh, alta del harness, extra*) (INFRA-1776)
+      - name: extensiones del daemon (homePath, ssh, extra*) (INFRA-1776)
         run: bash tests/chart-daemon.sh
 
       - name: un pod por orden (orca-pod.sh), sin repo y con el rol dentro del pod (INFRA-1835)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Credential helper de git de los pods (workspaces y alta del harness del daemon): el token se lee del
+# Credential helper de git de los pods de workspace: el token se lee del
 # fichero del Secret montado en cada uso (un Secret que se renueva vale sin reiniciar) y nunca va en la
 # URL, en .git/config ni en argv. Con credential.useHttpPath git pasa la ruta: el repo de git.write
 # (GIT_WRITE_REPO) usa su token de escritura y cualquier otro, el de lectura.
