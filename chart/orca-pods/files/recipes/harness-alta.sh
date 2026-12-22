@@ -11,7 +11,17 @@ export GIT_TERMINAL_PROMPT=0
 ref="${HARNESS_SETUP_REF:-main}"
 src="$(mktemp -d)"
 trap 'rm -rf "$src"' EXIT
-git clone --quiet --no-checkout "$HARNESS_SETUP_REPO" "$src"
-git -C "$src" checkout -q "$ref"
-CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1 CHARLIES_HARNESS_SOURCE="${HARNESS_SETUP_REPO}#${ref}" \
+git init -q "$src"
+git -C "$src" remote add origin "$HARNESS_SETUP_REPO"
+git -C "$src" fetch -q --depth 1 origin "$ref"
+git -C "$src" checkout -q FETCH_HEAD
+# managed-settings declara el marketplace con origen github {repo, ref}; claude plugin marketplace add
+# solo lo casa con la forma corta owner/repo#ref (una URL se toma como otro origen y la rechaza).
+case "$HARNESS_SETUP_REPO" in
+  https://github.com/*/*)
+    source="${HARNESS_SETUP_REPO#https://github.com/}"
+    source="${source%.git}#${ref}" ;;
+  *) source="${HARNESS_SETUP_REPO}#${ref}" ;;
+esac
+CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1 CHARLIES_HARNESS_SOURCE="$source" \
   sh "$src/${HARNESS_SETUP_SCRIPT:-alta.sh}"

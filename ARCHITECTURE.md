@@ -100,8 +100,9 @@ un pod por workspace»).
 2. Dentro del pod, `in-pod-setup.sh` clona el repo (token de git por un credential helper que lee
    el Secret `git.secretName` montado como volumen en cada uso; nunca en el state file ni en el PVC), ejecuta el alta del harness
    (`harness.setup`: instala el plugin en el `~/.claude` del PVC si falta, si no solo lo actualiza;
-   corre en create y en resume; `harness-alta.sh` hace checkout de la ref exacta —commit o etiqueta— y
-   registra el marketplace en esa misma ref, fijada en producción junto a `autoUpdate` apagado, INFRA-1868)
+   corre en create y en resume; `harness-alta.sh` trae solo esa ref (`fetch --depth 1`), hace checkout
+   de ella y registra el marketplace en la misma ref como `owner/repo#ref`, la forma que casa con
+   `extraKnownMarketplaces`, fijada en producción junto a `autoUpdate` apagado, INFRA-1868)
    y arranca `orca-ide serve --recipe-json`; el JSON queda en `~/.orca/recipe.json`.
 3. El script lo lee por `kubectl exec`, añade `userData` (`resourceId`, `namespace`, `pvcName`) y lo
    devuelve a Orca. El emparejamiento va por el Service interno del pod
