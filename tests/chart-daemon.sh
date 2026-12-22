@@ -33,6 +33,7 @@ daemon:
   envSh: {ORCA_ACTIVADOR_URL: "http://activador:8080"}
   podAnnotations: {ejemplo.com/clave: v1}
   shareProcessNamespace: true
+  terminationGracePeriodSeconds: 90
   affinity: {nodeAffinity: {ejemplo: 1}}
   state: {exclude: [logs, /.netrc], databases: [".config/orca/*.db", ".codex/*.sqlite"]}
   extraVolumes: [{name: extra-v, emptyDir: {}}, {name: extra-s, secret: {secretName: git-otro}}]
@@ -51,7 +52,9 @@ n() { grep -cE "$1" "$2"; }
 check "por defecto: sin ESTADO_HOME (manda el home de la imagen)" "$(n 'name: ESTADO_HOME' "$T/def.out")" 0
 check "por defecto: home en /home/orca (montajes del daemon)" "$(n 'mountPath: "/home/orca"' "$T/def.out")" 4
 check "por defecto: sin HOME en orca (el de la imagen)" "$(n 'name: HOME$' "$T/def.out")" 0
-check "por defecto: .ssh fuera de la copia" "$(helm template t "$CHART" -f "$T/base.yaml" -s templates/daemon.yaml 2>/dev/null | grep -c 'value: "logs,k8s,src,proyectos,workspaces,.cache,.ssh"')" 3
+check "por defecto: .ssh fuera de la copia" "$(helm template t "$CHART" -f "$T/base.yaml" -s templates/daemon.yaml 2>/dev/null | grep -c 'value: "/logs,/.config/orca/logs,/k8s,/src,/proyectos,/orca/workspaces,/.cache,.ssh"')" 3
+check "por defecto: 30 s para terminar" "$(n 'terminationGracePeriodSeconds: 30$' "$T/def.out")" 1
+check "bases restauradas solo para su dueño, como las crea Orca" "$(n '^              umask 077$' "$T/def.out")" 1
 check "por defecto: sin ssh-claves ni harness-alta" "$(n 'name: (ssh-claves|harness-alta)$' "$T/def.out")" 0
 check "por defecto: sin shareProcessNamespace" "$(n 'shareProcessNamespace' "$T/def.out")" 0
 
@@ -62,6 +65,7 @@ check "homePath: home montado en /home/otro (3 de estado + orca + alta)" "$(n 'm
 check "homePath: restauración de bases en el home nuevo" "$(n 'lista=/home/otro/.orca-pods-estado/dbs.txt' "$T/ext.out")" 1
 check "por defecto: Litestream lleva los *.db" "$(grep -A1 'name: ESTADO_BASES$' "$T/def.out" | grep -c 'value: "\*.db"')" 3
 check "state.databases y state.exclude" "$(n 'value: "(.config/orca/\*.db,.codex/\*.sqlite|logs,/.netrc)"' "$T/ext.out")" 6
+check "terminationGracePeriodSeconds" "$(n 'terminationGracePeriodSeconds: 90$' "$T/ext.out")" 1
 check "por defecto: sin affinity" "$(n 'affinity:' "$T/def.out")" 0
 check "affinity" "$(n '^      affinity:$|^          ejemplo: 1$' "$T/ext.out")" 2
 check "sshSecret: init ssh-claves y su Secret" "$(n 'name: ssh-claves$|secretName: claves-ssh$' "$T/ext.out")" 2

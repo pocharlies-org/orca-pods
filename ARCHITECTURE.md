@@ -52,8 +52,8 @@ un pod por workspace»).
     copia mayor no se publica y el vigilante sale con error.
   - **Retención.** Litestream guarda un snapshot diario y 14 días de historial; `estado.py`, solo la copia actual,
     salvo que el bucket tenga versionado (README).
-  - Los repos y worktrees nunca viven bajo el home del daemon: `k8s`, `src`, `proyectos`, `workspaces` y `.cache` van
-    en `daemon.state.exclude` (la copia entra en los puntos de montaje, montarlos no basta).
+  - Los repos y worktrees nunca viven bajo el home del daemon: `/k8s`, `/src`, `/proyectos`, `/orca/workspaces` y `/.cache`
+    van en `daemon.state.exclude` (la copia entra en los puntos de montaje, montarlos no basta).
   - Ventana de pérdida: lo que Litestream y `estado.py` no hayan subido cuando el nodo muere de golpe (medida en
     INFRA-1774).
 - Extensiones del pod del daemon (INFRA-1776), todas apagadas por defecto (render idéntico al de
@@ -66,7 +66,7 @@ un pod por workspace»).
   corren en el daemon); `daemon.replicas` (0 = instancia declarada y parada, p. ej. hasta subir su
   estado a S3 en un corte; más de 1 falla al renderizar: el estado SQLite es de un solo proceso);
   `daemon.pathPrefix` (rutas delante del PATH del contenedor orca: los lanzadores de las mesas);
-  `daemon.podAnnotations`, `shareProcessNamespace`, `extraVolumes`,
+  `daemon.podAnnotations`, `shareProcessNamespace`, `terminationGracePeriodSeconds`, `extraVolumes`,
   `extraVolumeMounts`, `extraInitContainers`, `extraContainers`. En la receta, el state file de un
   proyecto puede traer `gitSecret`, `gitWriteSecret`, `gitWriteRepo`, `litellmSecret` y `turnoSecret`: mandan sobre
   los de la instancia (`proyecto()` en `k8s-lib.sh`), para dar a cada proyecto solo sus credenciales. La receta usa siempre la ServiceAccount del
