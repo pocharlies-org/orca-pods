@@ -19,19 +19,25 @@ port="$(cfg port "${ORCA_PODS_PORT:-6767}")"
 pairing="ws://${name}.${NS}.svc.cluster.local:${port}"
 mac="$(mac_node)"
 [ -z "$mac" ] || mac_permite "$mac" "$name"
-# INFRA-1867: el rol y la cuenta Jira del pod salen de las anotaciones del PVC; si el PVC ya no existe
-# (workspace de Mac suspendido), de las del pod antes de borrarlo. La pareja queda fijada al crear.
-if [ -z "${ORCA_PODS_JIRA_ROLE:-}" ] || [ -z "${ORCA_PODS_JIRA_CUENTA:-}" ]; then
-  rol_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-role}' 2>/dev/null || true)"
-  cuenta_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-cuenta}' 2>/dev/null || true)"
-  if [ -z "$rol_pvc" ] && [ -z "$cuenta_pvc" ]; then
-    rol_pvc="$(kubectl -n "$NS" get pod "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-role}' 2>/dev/null || true)"
-    cuenta_pvc="$(kubectl -n "$NS" get pod "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-cuenta}' 2>/dev/null || true)"
-  fi
-  [ -n "${ORCA_PODS_JIRA_ROLE:-}" ] || ORCA_PODS_JIRA_ROLE="$rol_pvc"
-  [ -n "${ORCA_PODS_JIRA_CUENTA:-}" ] || ORCA_PODS_JIRA_CUENTA="$cuenta_pvc"
-  export ORCA_PODS_JIRA_ROLE ORCA_PODS_JIRA_CUENTA
-fi
+# INFRA-1867: la pareja rol/cuenta Jira sale solo del Service, lo único que sobrevive al suspender
+# un workspace local-path (allí se borra el PVC). Sin Service o sin sus anotaciones no se crea nada.
+set +e
+svc_jira_anotaciones "$name"
+svc_jira_estado=$?
+set -e
+case "$svc_jira_estado" in
+  0)
+    ORCA_PODS_JIRA_ROLE="$SVC_JIRA_ROL"
+    ORCA_PODS_JIRA_CUENTA="$SVC_JIRA_CUENTA"
+    export ORCA_PODS_JIRA_ROLE ORCA_PODS_JIRA_CUENTA
+    ;;
+  1)
+    die "resume: no existe el Service $name con las anotaciones del rol Jira: no se puede recuperar la pareja"
+    ;;
+  *)
+    die "resume: el Service $name no lleva las anotaciones orca-pods/jira-role y orca-pods/jira-cuenta: no se puede recuperar la pareja"
+    ;;
+esac
 jira_exigir
 
 echo "resume: pod $name en $NS" >&2

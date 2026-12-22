@@ -13,6 +13,7 @@ if [ -z "$name" ]; then
 fi
 echo "destroy: pod, pvc y svc de $name en $NS" >&2
 kubectl -n "$NS" delete pod "$name" --ignore-not-found
-kubectl -n "$NS" delete svc "$name" --ignore-not-found
 kubectl -n "$NS" delete pvc "$name" --ignore-not-found --wait=false
 borrar_copia "$name"
+# INFRA-1867: el Service (que guarda rol/cuenta) se borra lo último, para no perder la pareja a medias.
+kubectl -n "$NS" delete svc "$name" --ignore-not-found

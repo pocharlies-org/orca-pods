@@ -382,14 +382,30 @@ borrar_copia() {
   echo "destroy: copia de $name en S3 borrada" >&2
 }
 
+# svc_jira_anotaciones <nombre>: la pareja rol/cuenta que el Service guarda (sobrevive al suspender en
+# local-path). 0 = existe con las dos claves (aunque estén vacías), 1 = no existe, 2 = existe sin ambas.
+svc_jira_anotaciones() {
+  local name="$1" json
+  json="$(kubectl -n "$NS" get svc "$name" -o json 2>/dev/null)" || return 1
+  jq -e '(.metadata.annotations // {}) | (has("orca-pods/jira-role") and has("orca-pods/jira-cuenta"))' >/dev/null <<<"$json" || return 2
+  SVC_JIRA_ROL="$(jq -r '.metadata.annotations["orca-pods/jira-role"]' <<<"$json")"
+  SVC_JIRA_CUENTA="$(jq -r '.metadata.annotations["orca-pods/jira-cuenta"]' <<<"$json")"
+  return 0
+}
+
 svc_manifest() {
-  local name="$1" port="$2"
+  local name="$1" port="$2" jira_ann
+  jira_exigir
+  jira_ann="  annotations:
+    orca-pods/jira-role: \"${ORCA_PODS_JIRA_ROLE:-}\"
+    orca-pods/jira-cuenta: \"${J_CUENTA:-}\"
+"
   cat <<EOF
 apiVersion: v1
 kind: Service
 metadata:
   name: ${name}
-  labels:
+${jira_ann}  labels:
     app.kubernetes.io/name: orca-pods-workspace
     orca-pods/instance: "${name}"
 spec:

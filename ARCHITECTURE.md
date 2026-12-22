@@ -163,9 +163,11 @@ resto (`tests/git-credential-helper.sh`). `values.jira` da la credencial Jira po
 pod abierto con `--env JIRA_ROL=<rol> --env JIRA_CUENTA=<cuenta>` monta solo el Secret de su cuenta
 (`accounts`; el mapa rol→cuenta lo resuelve `abrir-sesion` con `registro_roles.cuentas()`, sin tabla
 duplicada en values) en `~/.company/jira/roles/<cuenta>` con 0400 y `JIRA_AGENT_IDENTITY=strict`; sin rol
-nada. Las anotaciones `orca-pods/jira-role` y `orca-pods/jira-cuenta` del PVC y del pod fijan la pareja
-al crear: reutilizar un pod o PVC con otro rol (o sin rol) falla, y `k8s-resume.sh` la recupera del PVC o
-del pod. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`, el real queda en `gh.real`): lee
+nada. Las anotaciones `orca-pods/jira-role` y `orca-pods/jira-cuenta` del Service (siempre, vacías si no
+hay rol), del PVC y del pod fijan la pareja al crear: reutilizar un pod, PVC o Service con otro rol (o sin
+rol) falla; el Service es lo único que sobrevive al suspender un workspace local-path, así que
+`k8s-resume.sh` toma de él la pareja y falla si falta o no lleva las anotaciones, y `k8s-destroy.sh` borra el
+Service el último. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`, el real queda en `gh.real`): lee
 `GIT_TOKEN_FILE` o `GIT_WRITE_TOKEN_FILE` en cada uso y se lo pasa solo al proceso hijo (`pr create` y
 `pr ready` con el de escritura; la puerta con el de lectura).
 

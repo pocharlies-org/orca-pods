@@ -84,8 +84,9 @@ Por rol (INFRA-1867): `jira.accounts` (cuenta Jira → Secret con `username`/`ap
 al pod abierto con `orca-pod.sh abrir --env JIRA_ROL=<rol> --env JIRA_CUENTA=<cuenta>` solo la credencial Jira
 de su cuenta, montada 0400 y en modo estricto; la cuenta la resuelve el lanzador (`abrir-sesion` de
 charlies-harness) con `registro_roles.cuentas()` y la pasa en `JIRA_CUENTA`; sin rol no recibe ninguna. El rol y
-la cuenta quedan fijados en las anotaciones del PVC y del pod al crear: abrir con otro rol (o sin ninguno) falla
-diciendo cómo cerrarlo, y `resume` recupera la pareja de las anotaciones. `gh` dentro del pod es un envoltorio
+la cuenta quedan fijados en las anotaciones del Service, del PVC y del pod al crear: abrir o reanudar con otro
+rol (o sin ninguno) falla diciendo cómo cerrarlo, y `resume` toma la pareja del Service (que sobrevive al
+suspender en local-path; si falta o no lleva anotaciones, falla sin crear nada). `gh` dentro del pod es un envoltorio
 que lee el token de lectura o de escritura del proyecto en cada uso (`gh pr create --draft` y
 `gh pr ready` con el de escritura; `gh pr checks` y `company-aprobar estado` con el de lectura).
 
