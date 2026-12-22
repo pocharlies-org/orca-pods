@@ -130,9 +130,9 @@ data:
 {{- if eq .Values.daemon.state.mode "s3" }}
 ---
 {{/*
-  Estado del daemon en S3 (daemon.state.mode=s3): el script del home y la config de Litestream.
-  Litestream busca las bases del home al arrancar (dir, sin watch: su watch falla dentro del pod);
-  estado.py lo relanza cuando aparece o desaparece una base.
+  Estado del daemon en S3 (daemon.state.mode=s3): el script del home. estado.py lleva Litestream como
+  hijo, con una base por lista (el watch de directorio de Litestream falla dentro del pod), y lo relanza
+  cuando aparece o desaparece una base.
 */}}
 apiVersion: v1
 kind: ConfigMap
@@ -143,19 +143,4 @@ metadata:
 data:
   estado.py: |
 {{ .Files.Get "files/estado/estado.py" | indent 4 }}
-  litestream.yml: |
-    # Explícito: por defecto Litestream 0.5 guarda 24 h de historial y aquí está la única copia.
-    snapshot:
-      interval: 24h
-      retention: 336h
-    dbs:
-      - dir: {{ .Values.daemon.homePath }}
-        pattern: "*.db"
-        recursive: true
-        replica:
-          type: s3
-          bucket: {{ .Values.daemon.state.s3.bucket }}
-          path: {{ .Values.daemon.state.s3.prefix | default .Release.Name }}/db
-          endpoint: {{ .Values.daemon.state.s3.endpoint }}
-          region: {{ .Values.daemon.state.s3.region }}
 {{- end }}

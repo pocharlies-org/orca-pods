@@ -81,22 +81,36 @@ lectura).
 
 ### Lo que el modo s3 necesita fuera del chart
 
-- **Techo del tar** (`daemon.state.s3.maxBytes`, en bytes) y **tiempo de un PUT del tar**
+- **Techo de la copia** (`daemon.state.s3.maxBytes`, en bytes) y **tiempo de un PUT**
   (`daemon.state.s3.putTimeout`, en segundos): obligatorios con `mode: s3`, sin valor por defecto en
-  el chart (ni «sin techo» ni una cifra que bloquee la copia de un home real). Si el tar pasa del techo
-  no se sube y el vigilante sale con error (el pod no queda listo). La cifra de producción del techo
-  es la que fije Dani (criterio A11 de INFRA-1774). Las de la instancia de prueba (30 GiB y 300 s en
-  `values-test.yaml`) son provisionales y holgadas, y se sustituyen por la medida del criterio A2.
-  El lease del tar (TTL 30 s) se renueva cada 10 s mientras dura el PUT; si una renovación falla, el
-  PUT se corta antes de que caduque, así que un PUT de minutos no abre hueco a otro escritor.
-- **Un prefijo por daemon** (`daemon.state.s3.prefix`, por defecto el nombre del release). Dos
-  daemons con el mismo prefijo se destruyen el estado aunque el lease esté puesto.
+  el chart (ni «sin techo» ni una cifra que bloquee la copia de un home real). El techo cuenta la suma
+  comprimida de las partes: si lo pasa, la copia no se publica y el vigilante sale con error (el pod no
+  queda listo). La cifra de producción del techo es la que fije Dani (criterio A11 de INFRA-1774); las de la
+  instancia de prueba (30 GiB y 300 s en `values-test.yaml`) son holgadas.
+- **Las bases SQLite vivas** (`daemon.state.databases`): las que Orca y los agentes escriben con el daemon en
+  marcha. Una que falte en la lista se copia como un fichero cualquiera y puede quedar a medias; el log de
+  `estado-vigilar` avisa («SQLite en uso fuera de ESTADO_BASES»).
+- **Credenciales fuera de la copia** (`daemon.state.exclude`): las que el home tenga en ficheros se listan por
+  su ruta (`/.netrc`, `.config/gh`). Una carpeta excluida no se recorre, y de una SQLite excluida tampoco se
+  copian sus `-wal`, `-shm` y `-journal`.
+- **Watches de inotify**: uno por carpeta del home. `fs.inotify.max_user_watches` del nodo es por usuario (el
+  1000) y lo comparten todos sus pods; si se agota, `estado-vigilar` sale con error.
+- **Un prefijo por daemon** (`daemon.state.s3.prefix`, por defecto el nombre del release). Un segundo daemon con el
+  mismo prefijo restaura el home del primero y le quita la copia: el vigilante del primero sale con error.
 - **Versionado de objeto en el bucket** (lo activa quien administra el bucket, no el chart):
-  versionado activado y una regla de ciclo de vida que conserve unas pocas versiones no corrientes de
-  `<prefijo>/ficheros.tar.gz` (p. ej. 14 días). Es lo único que recupera un tar anterior tras una
-  subida mala; las bases ya guardan 14 días por Litestream.
+  versionado activado y una regla de ciclo de vida que conserve unos días las versiones no corrientes de
+  `<prefijo>/`. Es lo único que recupera una copia anterior (la versión vieja de `manifiesto.json` y las
+  partes que nombra) tras una mala; las bases ya guardan 14 días por Litestream.
 - **Mover el daemon de nodo**: el camino soportado es el desalojo normal (SIGTERM → última subida →
-  pod nuevo). Un `delete pod --force` con el nodo vivo deja dos vigilantes: el lease hace que solo
-  uno suba, y el nuevo sube en cuanto el viejo para o su lease caduca (30 s).
+  pod nuevo). Un `delete pod --force` con el nodo vivo deja dos vigilantes: el pod nuevo firma la copia al
+  restaurar, el viejo sale con error en su siguiente subida y el nuevo sube cuando caduca su lease (30 s).
+- **Volver a una versión del chart con el tar único** (`ficheros.tar.gz`): no lee el formato de ahora.
+
+### Llevar un home existente a S3
+
+`estado.py subir` hace una copia entera de un home **parado**, con sus SQLite dentro, en el prefijo que diga
+`ESTADO_PREFIJO`; el daemon que arranque con ese prefijo la restaura. Se ejecuta en un Job con el volumen en
+solo lectura y el entorno de `estado-vigilar`, menos `ESTADO_BASES`. Repetirla sustituye la copia; `estado.py
+borrar` vacía el prefijo (también las réplicas de Litestream).
 
 Véase `ARCHITECTURE.md`.

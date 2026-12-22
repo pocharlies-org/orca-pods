@@ -41,8 +41,8 @@ daemon:
       bucket: orca-pods-test-estado
       endpoint: s3.sbg.io.cloud.ovh.net
       region: sbg
-      # Provisionales y holgados (30 GiB, por encima del disco local de 20Gi; 300 s): se sustituyen
-      # por la medida de A2 de INFRA-1774. La cifra de producción del techo la fija Dani (A11).
+      # Holgados: 30 GiB, por encima del disco local de 20Gi, y 300 s por parte. La cifra de producción
+      # del techo la fija Dani (A11 de INFRA-1774).
       maxBytes: 32212254720
       putTimeout: 300
   # Sin URL pública: la prueba se empareja por port-forward dentro del clúster (decisión 3).
