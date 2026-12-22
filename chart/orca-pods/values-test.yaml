@@ -35,7 +35,7 @@ daemon:
   state:
     mode: s3
     # El fichero de 64 MiB de la medida de latencia de C5 (INFRA-1748) no es estado.
-    exclude: [logs, .c5-latency-probe, k8s, src, proyectos, workspaces, .cache]
+    exclude: [/logs, /.config/orca/logs, .c5-latency-probe, /k8s, /src, /proyectos, /orca/workspaces, /.cache]
     s3:
       secretName: orca-pods-test-estado-s3
       bucket: orca-pods-test-estado

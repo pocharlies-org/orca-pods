@@ -770,9 +770,11 @@ def prueba_chart():
     assert int(valor("values-test.yaml", "putTimeout")) >= 60
     for fichero in ("values.yaml", "values-test.yaml"):
         m = cargar(ESTADO_EXCLUIR=",".join(p.strip() for p in valor(fichero, "exclude").strip("[]").split(",")))
-        for rel in ("k8s", "src", "proyectos", "orca/workspaces", ".cache", "logs"):
+        for rel in ("k8s", "src", "proyectos", "orca/workspaces", ".cache", "logs", ".config/orca/logs"):
             assert m.excluido(rel), (fichero, rel)
-        assert not m.excluido(".config/orca/k.json")
+        # Solo esas carpetas, no las que se llamen igual dentro de una herramienta instalada en el home.
+        for rel in (".config/orca/k.json", ".local/lib/node_modules/debug/src", "skills/workspaces", "venv/lib/logs"):
+            assert not m.excluido(rel), (fichero, rel)
 
 
 if __name__ == "__main__":

@@ -66,7 +66,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: {{ .Values.daemon.terminationGracePeriodSeconds }}
       initContainers:
         {{- if $s3 }}
         # 1. El home sale de S3 (o de la semilla la primera vez); deja la lista de bases a restaurar.
@@ -94,6 +94,7 @@ spec:
           args:
             - |
               set -eu
+              umask 077
               cp /usr/local/bin/litestream /opt/litestream/litestream
               lista={{ $home }}/.orca-pods-estado/dbs.txt
               while IFS= read -r rel; do
