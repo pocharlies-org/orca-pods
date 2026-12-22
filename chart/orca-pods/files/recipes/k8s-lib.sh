@@ -286,12 +286,15 @@ EOF
 }
 
 # estado_pod_manifest <nombre> <subir|borrar>: pod de una vez con estado.py sobre la copia del workspace
-# en S3, con las labels que la política de los Macs admite. `subir` monta el home (solo lectura) de un
-# workspace de Mac ya parado (sus bases cerradas) y corre en ese Mac (lo fija el PV local); `borrar` no
-# monta nada y borra la copia.
+# en S3. `subir` monta el home (solo lectura) de un workspace de Mac ya parado (sus bases cerradas) y corre en
+# ese Mac (lo fija el PV local), con la label que la política de los Macs admite; `borrar` no monta nada, borra
+# la copia y corre en cualquier nodo del clúster.
 estado_pod_manifest() {
-  local name="$1" orden="$2" home_mount="" home_vol=""
+  local name="$1" orden="$2" home_mount="" home_vol="" mac_label="" tolera=""
   if [ "$orden" = subir ]; then
+    mac_label='    orca-pods/mac-workspace: "true"'
+    tolera="  tolerations:
+    - {key: dedicated, operator: Equal, value: mac, effect: NoSchedule}"
     home_mount="        - {name: home, mountPath: /home/orca, readOnly: true}"
     home_vol="    - name: home
       persistentVolumeClaim:
@@ -304,15 +307,14 @@ metadata:
   name: ${name}-${orden}
   labels:
     app.kubernetes.io/name: orca-pods-workspace
-    orca-pods/mac-workspace: "true"
+${mac_label}
     orca-pods/copia-de: "${name}"
 spec:
   serviceAccountName: ${ORCA_PODS_WORKSPACE_SA}
   automountServiceAccountToken: false
   enableServiceLinks: false
   restartPolicy: Never
-  tolerations:
-    - {key: dedicated, operator: Equal, value: mac, effect: NoSchedule}
+${tolera}
   securityContext:
     runAsNonRoot: true
     runAsUser: 1000

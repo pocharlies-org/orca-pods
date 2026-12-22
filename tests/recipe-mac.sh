@@ -99,6 +99,7 @@ borra() { : > "$T/log"; ( export FAKE_FASE="$1"; . "$R/k8s-lib.sh"; borrar_copia
 check "destroy: borra la copia" "$(borra Succeeded)" ok
 check "pod de borrado: estado.py borrar, prefijo propio y sin home" \
   "$(awk '/name: n1-borrar/{c=1} c&&/estado.py", "borrar"/{o=1} c&&/value: "pfx\/workspaces\/n1"/{p=1} c&&/name: home/{h=1} END{print o+p, h+0}' "$T/log")" "2 0"
+check "pod de borrado: no pide un Mac, que solo se admite al daemon de su namespace" "$(grep -c 'mac-workspace\|dedicated' "$T/log")" 0
 check "destroy: borrado que falla, para" "$(borra Failed)" para
 check "sin copias a S3: destroy no lanza pod" \
   "$( : > "$T/log"; ( . "$R/k8s-lib.sh"; ORCA_PODS_WS_S3_BUCKET=; borrar_copia n1 ) 2>/dev/null; grep -c 'n1-borrar' "$T/log")" 0
