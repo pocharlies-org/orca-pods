@@ -94,6 +94,9 @@ un pod por workspace»).
   Un proyecto no puede pedir los Secrets del daemon: el chart escribe en `env.sh`
   `ORCA_PODS_RESERVED_SECRETS` (los de `daemon.extraVolumes`, `sshSecret`, el del estado y los de
   `externalSecrets`, menos los que la instancia ya da a todo workspace) y `pod_manifest` los rechaza.
+  Esos mismos values salen también en el ConfigMap `<release>-admission` (INFRA-1894): los nombres de Secret que puede
+  llevar cada pod de workspace. Lo lee la policy de admisión del clúster (k8s-infra-pocharlies,
+  `platform/kyverno/orca-pods-admission.yaml`), que deniega si falta; las dos ServiceAccounts del daemon no pueden escribirlo.
 - `image/Dockerfile` — imagen de workspace: FROM la imagen del daemon (ARG por digest) + Claude Code
   con versión fijada (ARG), `DISABLE_AUTOUPDATER=1` y `FORCE_AUTOUPDATE_PLUGINS=1`. Sin harness.
 - `examples/piloto/orca.yaml` — receta de ejemplo para un proyecto (los scripts se referencian por
