@@ -31,6 +31,19 @@ Los pods de workspace los crea Orca, no Helm: añade a tu proyecto una receta co
 `examples/piloto/orca.yaml` (los scripts viven en el daemon en `/opt/orca-pods/recipes/`) y deja
 `scripts/orca-vm/k8s-state.json` con `repoUrl` y `repoRef`.
 
+Sin la interfaz de Orca (INFRA-1835), desde el daemon:
+
+```bash
+/opt/orca-pods/recipes/orca-pod.sh abrir <carpeta-proyecto> [--id ID] [--env CLAVE=VALOR]
+# {"environment":"orca-k8s-pod-…","projectRoot":"/home/orca/repo"}
+orca-ide orchestration worker-start --on <environment> --worktree path:<projectRoot> --agent claude --spec-file -
+/opt/orca-pods/recipes/orca-pod.sh cerrar <environment>
+```
+
+`--env` deja las variables en `.claude/settings.local.json` del pod. Un proyecto que no es un repo (una carpeta de
+clones) declara `{"sinRepo": true}` en vez de `repoUrl`: el pod arranca con un repo vacío y la sesión clona lo que
+necesite. El botón «nuevo chat» de la app no pasa por aquí: sigue abriendo en el daemon.
+
 Para lanzar el workspace en un MacBook del clúster (INFRA-1794), el proyecto añade `"nodeSite": "<nodo Mac>"`
 a ese state file: elegir ese proyecto al crear el workspace es elegir el Mac. Hace falta `macs.configNamespace`
 en values, `daemon.state.mode: s3` y que el panel tenga ese Mac encendido y con hueco (`desired.orca_macs`).

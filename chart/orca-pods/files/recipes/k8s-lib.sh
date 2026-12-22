@@ -13,6 +13,8 @@ ORCA_PODS_ENV="${ORCA_PODS_ENV:-/opt/orca-pods/env.sh}"
 ORCA_PODS_KUBECONFIG="${ORCA_PODS_KUBECONFIG:-/opt/orca-pods/kubeconfig}"
 [ -r "$ORCA_PODS_KUBECONFIG" ] || { echo "orca-pods: falta $ORCA_PODS_KUBECONFIG (kubeconfig de la ServiceAccount del daemon)" >&2; exit 1; }
 export KUBECONFIG="$ORCA_PODS_KUBECONFIG"
+# El kubectl que pone el chart: las terminales que abre Orca reescriben el PATH y lo pierden.
+export PATH="${ORCA_PODS_BIN:-/opt/orca-pods/bin}:$PATH"
 NS="${ORCA_PODS_NAMESPACE:?ORCA_PODS_NAMESPACE (lo aporta el ConfigMap env del chart)}"
 STATE_FILE="${ORCA_PODS_STATE_FILE:-scripts/orca-vm/k8s-state.json}"
 
@@ -45,6 +47,15 @@ proyecto() {
   local v=""
   [ -f "$STATE_FILE" ] && v="$(jq -r --arg k "$1" '.[$k] // empty' "$STATE_FILE" 2>/dev/null || true)"
   [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!2:-}"
+}
+
+# El repoUrl del proyecto. Con sinRepo=true va vacío: el workspace es un repo vacío y la sesión clona lo que necesite.
+url_del_repo() {
+  [ "$(cfg sinRepo)" != true ] || return 0
+  local url
+  url="$(cfg repoUrl)"
+  [ -n "$url" ] || die "repoUrl vacío: ponlo en $STATE_FILE (o en ORCA_PODS_REPOURL), o sinRepo"
+  printf '%s' "$url"
 }
 
 instance_name() {
