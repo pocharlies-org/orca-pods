@@ -109,6 +109,8 @@ check "Hindsight: CA en su ConfigMap" "$(n 'name: t-hindsight-ca$|hindsight-ca-b
 check "Hindsight: env.sh con el Secret y el ConfigMap de la CA" "$(n 'ORCA_PODS_HINDSIGHT_SECRET="hs-secret"|ORCA_PODS_HINDSIGHT_CA_CM=t-hindsight-ca' "$T/hind-cm.out")" 2
 check "Hindsight: el Secret que da la instancia no se reserva" "$(grep -c 'ORCA_PODS_RESERVED_SECRETS="s3"' "$T/hind-cm.out")" 1
 check "Hindsight: la credencial no va en el chart" "$(grep -ci 'HINDSIGHT_TOKEN=[A-Za-z0-9]\|hindsight_hooks_env:' "$T/hind-cm.out")" 0
+check "panel: env.sh con su URL y el fichero del token (INFRA-1873)" \
+  "$(r -f "$T/base.yaml" --set panel.url=http://p:1 --set panel.tokenFile=/t -s templates/configmaps.yaml | grep -cE 'ORCA_PODS_PANEL_(URL="http://p:1"|TOKEN_FILE="/t")')" 2
 
 echo "failures: $bad"
 exit $((bad > 0))

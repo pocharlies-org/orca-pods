@@ -98,6 +98,9 @@ jobs:
       - name: la guarda de Secrets ata cada proyecto a su repo y a la lista fija (INFRA-1868)
         run: bash tests/recipe-secrets.sh
 
+      - name: el exportador de sesiones de cada pod para el panel (INFRA-1873)
+        run: bash tests/recipe-panel.sh
+
       - name: el alta del harness hace checkout de la ref exacta (SHA o etiqueta) (INFRA-1868)
         run: bash tests/harness-alta.sh
 
