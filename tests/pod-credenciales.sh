@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# INFRA-1867: credencial Jira por rol en el pod (una sola cuenta, 0400, strict; sin rol ninguna) y
-# envoltorio de gh (token de lectura para la puerta, de escritura solo para pr create/ready).
+# INFRA-1867: credencial Jira por rol en el pod (una sola cuenta, 0400, strict; sin rol ninguna),
+# rol/cuenta fijados al crear (no se reutilizan pod ni PVC de otro rol) y envoltorio de gh (token
+# de lectura para la puerta, de escritura solo para pr create/ready).
 # Sin clúster: kubectl de mentira y renders de pod_manifest/pvc_manifest.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -15,7 +16,18 @@ cat > "$T/bin/kubectl" <<'K'
 #!/bin/sh
 echo "kubectl $*" >> "$FAKE_LOG"
 case "$*" in
-  *"get pvc"*|*"get pod "*) exit 1;;
+  *"get pvc"*storageClassName*) if [ "${FAKE_PVC_EXISTE:-}" = 1 ]; then printf '%s' "${FAKE_PVC_CLASS:-replicada}"; else exit 1; fi;;
+  *"get pvc"*selected-node*) printf '%s' "${FAKE_PVC_NODE:-}";;
+  *"get pvc"*jira-role*) printf '%s' "${FAKE_PVC_ROL:-}";;
+  *"get pvc"*jira-cuenta*) printf '%s' "${FAKE_PVC_CUENTA:-}";;
+  *"get pod"*Ready*) if [ "${FAKE_POD_EXISTE:-}" = 1 ]; then printf '%s' "${FAKE_POD_READY:-True}"; else exit 1; fi;;
+  *"get pod"*jira-role*) printf '%s' "${FAKE_POD_ROL:-}";;
+  *"get pod"*jira-cuenta*) printf '%s' "${FAKE_POD_CUENTA:-}";;
+  *"get pod "*) [ "${FAKE_POD_EXISTE:-}" = 1 ] || exit 1;;
+  *"get pvc "*) [ "${FAKE_PVC_EXISTE:-}" = 1 ] || exit 1;;
+  *"delete pod "*) ;;
+  *"annotate "*) ;;
+  *"wait "*|*"wait="*) ;;
   *"apply -f -"*) cat >> "$FAKE_LOG";;
   *recipe.json*) printf '{"pairingCode":"orca://pair?code=x","projectRoot":"%s"}' "$FAKE_ROOT";;
   *"python3 -I -"*) while [ "$1" != python3 ]; do shift; done; "$@";;
@@ -36,7 +48,6 @@ ORCA_PODS_WS_CPU=1
 ORCA_PODS_WS_MEMORY=1Gi
 ORCA_PODS_WS_MEMORY_LIMIT=2Gi
 ORCA_PODS_JIRA_ACCOUNTS="maker:sec-maker:1 cto:sec-cto:0 qa:sec-qa:0"
-ORCA_PODS_JIRA_ROLES="devops:maker developer:maker qa:qa cto:cto"
 ORCA_PODS_GIT_SECRET="sec-git"
 ORCA_PODS_GIT_WRITE_SECRET="sec-gitw"
 ORCA_PODS_GIT_WRITE_REPO="org/repo"
@@ -44,33 +55,65 @@ E
 touch "$T/kubeconfig"
 export PATH="$T/bin:$PATH" ORCA_PODS_KUBECONFIG="$T/kubeconfig" ORCA_PODS_ENV="$T/env.sh" FAKE_LOG="$T/log" FAKE_ROOT="$T/repo" ORCA_CLI_COMMAND="$T/bin/orca-ide"
 
-manifest() { ( export ORCA_PODS_JIRA_ROLE="$1"; . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x ) 2>&1; }
+manifest() { ( export ORCA_PODS_JIRA_ROLE="$1" ORCA_PODS_JIRA_CUENTA="$2"; . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x ) 2>&1; }
 check "rol devops: monta solo la cuenta maker de su rol" \
-  "$(manifest devops | awk '/name: jira-cred/{j=1} j&&/mountPath:/{print $2; exit}')" /home/orca/.company/jira/roles/maker
-check "rol devops: Secret de su cuenta" "$(manifest devops | grep -A3 'name: jira-cred$' | grep 'secretName:' | awk '{print $2}')" sec-maker
+  "$(manifest devops maker | awk '/name: jira-cred/{j=1} j&&/mountPath:/{print $2; exit}')" /home/orca/.company/jira/roles/maker
+check "rol devops: Secret de su cuenta" "$(manifest devops maker | grep -A3 'name: jira-cred$' | grep 'secretName:' | awk '{print $2}')" sec-maker
 check "rol devops: 0400, user/api.token/jira_url" \
-  "$(manifest devops | awk '/name: jira-cred$/{j=1} j&&/defaultMode:/{m=$2} j&&/path: user/{u=1} j&&/path: api.token/{a=1} j&&/path: jira_url/{r=1} END{print m, u+a+r}')" "0400 3"
-check "rol devops: strict para no caer al operador" "$(manifest devops | awk '/name: JIRA_AGENT_IDENTITY/{getline; print $2}')" '"strict"'
-check "rol devops: sin env de token" "$(manifest devops | grep -cE 'name: (JIRA_API_TOKEN|JIRA_USER|JIRA_URL)$')" 0
+  "$(manifest devops maker | awk '/name: jira-cred$/{j=1} j&&/defaultMode:/{m=$2} j&&/path: user/{u=1} j&&/path: api.token/{a=1} j&&/path: jira_url/{r=1} END{print m, u+a+r}')" "0400 3"
+check "rol devops: strict para no caer al operador" "$(manifest devops maker | awk '/name: JIRA_AGENT_IDENTITY/{getline; print $2}')" '"strict"'
+check "rol devops: sin env de token" "$(manifest devops maker | grep -cE 'name: (JIRA_API_TOKEN|JIRA_USER|JIRA_URL)$')" 0
 check "volúmenes de token de git con 0400" \
-  "$(manifest devops | awk '/name: git-token$/{g=1} g&&/defaultMode:/{m=$2} /name: git-write-token$/{w=1} w&&/defaultMode:/{m2=$2} END{print m, m2}')" "0400 0400"
+  "$(manifest devops maker | awk '/name: git-token$/{g=1} g&&/defaultMode:/{m=$2} /name: git-write-token$/{w=1} w&&/defaultMode:/{m2=$2} END{print m, m2}')" "0400 0400"
 check "rol qa: su cuenta qa, sin jira_url si el Secret no lo trae" \
-  "$(manifest qa | awk '/name: jira-cred$/{j=1} j&&/mountPath:/{m=$2} END{print m, j-0}') $(manifest qa | grep -c 'path: jira_url')" "/home/orca/.company/jira/roles/qa 1 0"
-check "rol cto: cuenta sin jira_url" "$(manifest cto | grep -c 'path: jira_url')" 0
-check "otra cuenta no aparece en el pod" "$(manifest devops | grep -cE 'sec-cto|sec-qa|roles/(qa|cto)')" 0
-check "rol fuera de la matriz: falla cerrado" "$(manifest inventado >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
+  "$(manifest qa qa | awk '/name: jira-cred$/{j=1} j&&/mountPath:/{m=$2} END{print m, j-0}') $(manifest qa qa | grep -c 'path: jira_url')" "/home/orca/.company/jira/roles/qa 1 0"
+check "rol cto: cuenta sin jira_url" "$(manifest cto cto | grep -c 'path: jira_url')" 0
+check "otra cuenta no aparece en el pod" "$(manifest devops maker | grep -cE 'sec-cto|sec-qa|roles/(qa|cto)')" 0
+check "rol fuera de jira.accounts: falla cerrado" "$(manifest inventado inventado >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
+check "rol sin JIRA_CUENTA: falla con qué hacer" "$(manifest devops '' 2>&1 | grep -c 'llega sin JIRA_CUENTA')" 1
+check "JIRA_CUENTA sin rol: falla" "$(manifest '' maker >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
+check "cuenta sin cuentas configuradas: falla en vez de ignorar" \
+  "$( ( export ORCA_PODS_JIRA_ROLE=devops ORCA_PODS_JIRA_CUENTA=maker; . "$R/k8s-lib.sh"; ORCA_PODS_JIRA_ACCOUNTS=; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x ) 2>&1 | grep -c 'no hay cuentas Jira configuradas')" 1
 check "sin rol: sin credencial Jira ni strict" "$( ( . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null | grep -cE 'jira-cred|JIRA_AGENT_IDENTITY')" 0
-check "PVC anota el rol para resume" "$( ( export ORCA_PODS_JIRA_ROLE=devops; . "$R/k8s-lib.sh"; exec 1>&3; pvc_manifest n1 ) 2>/dev/null | grep -c 'orca-pods/jira-role: "devops"')" 1
+check "pod anota rol y cuenta para no reutilizarlo con otro" \
+  "$(manifest devops maker | grep -c 'orca-pods/jira-role: "devops"') $(manifest devops maker | grep -c 'orca-pods/jira-cuenta: "maker"')" "1 1"
+check "PVC anota rol y cuenta para resume" \
+  "$( ( export ORCA_PODS_JIRA_ROLE=devops ORCA_PODS_JIRA_CUENTA=maker; . "$R/k8s-lib.sh"; exec 1>&3; pvc_manifest n1 ) 2>/dev/null | grep -c 'orca-pods/jira-role: "devops"') $( ( export ORCA_PODS_JIRA_ROLE=devops ORCA_PODS_JIRA_CUENTA=maker; . "$R/k8s-lib.sh"; exec 1>&3; pvc_manifest n1 ) 2>/dev/null | grep -c 'orca-pods/jira-cuenta: "maker"')" "1 1"
 check "PVC sin rol: sin anotación" "$( ( . "$R/k8s-lib.sh"; exec 1>&3; pvc_manifest n1 ) 2>/dev/null | grep -c 'orca-pods/jira-role')" 0
 
-# orca-pod.sh abrir: --env JIRA_ROL llega a create y monta la credencial; sin JIRA_ROL, no.
+# El rol y la cuenta quedan fijados al crear: PVC o pod de otro rol no se reutilizan.
+prep() { ( export ORCA_PODS_JIRA_ROLE="$1" ORCA_PODS_JIRA_CUENTA="$2" FAKE_PVC_EXISTE=1 FAKE_PVC_CLASS=replicada FAKE_PVC_ROL="$3" FAKE_PVC_CUENTA="$4"; . "$R/k8s-lib.sh"; r="$(pvc_preparar n1)" && echo "$r" >&3 ) 2>&1; }
+check "PVC del mismo rol: se reutiliza" "$(prep devops maker devops maker)" 0
+check "PVC de otro rol: falla con qué hacer" "$(prep qa qa devops maker | grep -c 'el PVC n1 es del rol devops (cuenta maker), no de qa (cuenta qa): ciérralo antes de abrirlo con otro rol')" 1
+check "PVC de rol y petición sin rol: falla" "$(prep '' '' devops maker | grep -c 'del rol devops')" 1
+check "PVC sin rol y petición con rol: falla" "$(prep devops maker '' '' | grep -c 'no de devops')" 1
+reuse() { ( export ORCA_PODS_JIRA_ROLE="$1" ORCA_PODS_JIRA_CUENTA="$2" FAKE_POD_EXISTE=1 FAKE_POD_READY=True FAKE_POD_ROL="$3" FAKE_POD_CUENTA="$4"; . "$R/k8s-lib.sh"; reuse_or_recreate n1 && echo reutiliza >&3 ) 2>&1; }
+check "pod Ready del mismo rol: se reutiliza" "$(reuse devops maker devops maker | tail -1)" reutiliza
+check "pod Ready de otro rol: falla con qué hacer" "$(reuse qa qa devops maker | grep -c 'el pod n1 es del rol devops (cuenta maker), no de qa (cuenta qa): ciérralo con orca-pod.sh cerrar')" 1
+check "pod Ready de rol y petición sin rol: falla" "$(reuse '' '' devops maker | grep -c 'del rol devops')" 1
+
+# Resumen/arranque de k8s-resume: recupera rol y cuenta de la anotación del PVC o, si no hay PVC, del pod.
+resume() { : > "$FAKE_LOG"; ( cd "$T/proyecto"; export FAKE_PVC_EXISTE="$1" FAKE_PVC_CLASS=replicada FAKE_PVC_ROL="$2" FAKE_PVC_CUENTA="$3" FAKE_POD_EXISTE="$4" FAKE_POD_ROL="$5" FAKE_POD_CUENTA="$6"; printf '{"recipeResult":{"userData":{"resourceId":"n1"}}}' | bash "$R/k8s-resume.sh" ) 2>"$T/resume.err"; }
 echo '{"repoUrl":"https://g/r.git"}' > "$T/proyecto/scripts/orca-vm/k8s-state.json"
-abrir() { : > "$FAKE_LOG"; bash "$R/orca-pod.sh" abrir "$T/proyecto" "$@" >/dev/null 2>"$T/err"; }
-abrir --id x --env JIRA_ROL=devops --env COMPANY_AGENT=company-devops
-check "abrir con JIRA_ROL: el pod monta la credencial de devops" "$(grep -c 'mountPath: /home/orca/.company/jira/roles/maker' "$FAKE_LOG")" 1
+check "resume: recupera rol y cuenta del PVC" \
+  "$(resume 1 devops maker 0 '' '' >/dev/null; grep -c 'mountPath: /home/orca/.company/jira/roles/maker' "$FAKE_LOG")" 1
+check "resume: PVC sin anotación, rol y cuenta del pod (Mac sin PVC)" \
+  "$(resume 0 '' '' 1 devops maker >/dev/null; grep -c 'mountPath: /home/orca/.company/jira/roles/maker' "$FAKE_LOG")" 1
+check "resume: al recrear PVC anota rol y cuenta" \
+  "$(resume 0 '' '' 1 devops maker >/dev/null; grep -c 'annotate --overwrite pvc n1 orca-pods/jira-role=devops orca-pods/jira-cuenta=maker' "$FAKE_LOG")" 1
+check "resume: env con otro rol que el PVC falla" \
+  "$( ( cd "$T/proyecto"; export ORCA_PODS_JIRA_ROLE=qa ORCA_PODS_JIRA_CUENTA=qa FAKE_PVC_EXISTE=1 FAKE_PVC_CLASS=replicada FAKE_PVC_ROL=devops FAKE_PVC_CUENTA=maker; printf '{"recipeResult":{"userData":{"resourceId":"n1"}}}' | bash "$R/k8s-resume.sh" ) 2>&1 | grep -c 'el PVC n1 es del rol devops (cuenta maker), no de qa (cuenta qa)')" 1
+
+# orca-pod.sh abrir: --env JIRA_ROL + JIRA_CUENTA llegan a create y montan la credencial; sin rol, no.
+echo '{"repoUrl":"https://g/r.git"}' > "$T/proyecto/scripts/orca-vm/k8s-state.json"
+abrir() { : > "$FAKE_LOG"; export FAKE_PVC_EXISTE=0 FAKE_POD_EXISTE=0; bash "$R/orca-pod.sh" abrir "$T/proyecto" "$@" >/dev/null 2>"$T/err"; }
+abrir --id x --env JIRA_ROL=devops --env JIRA_CUENTA=maker --env COMPANY_AGENT=company-devops
+check "abrir con rol y cuenta: el pod monta la credencial de devops" "$(grep -c 'mountPath: /home/orca/.company/jira/roles/maker' "$FAKE_LOG")" 1
 abrir --id y --env COMPANY_AGENT=company-devops
 check "abrir sin JIRA_ROL: sin credencial Jira" "$(grep -c 'jira-cred' "$FAKE_LOG")" 0
-check "abrir con rol desconocido: falla" "$( : > "$FAKE_LOG"; printf '{"repoUrl":"https://g/r.git"}' > "$T/proyecto/scripts/orca-vm/k8s-state.json"; abrir --id z --env JIRA_ROL=inventado >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
+check "abrir con rol sin JIRA_CUENTA: falla" "$(abrir --id z --env JIRA_ROL=inventado >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
+check "abrir con rol desconocido: falla" "$( : > "$FAKE_LOG"; printf '{"repoUrl":"https://g/r.git"}' > "$T/proyecto/scripts/orca-vm/k8s-state.json"; abrir --id z --env JIRA_ROL=inventado --env JIRA_CUENTA=inventado >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
+check "abrir con JIRA_CUENTA sin rol: falla" "$(abrir --id z --env JIRA_CUENTA=maker >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
 
 # Envoltorio de gh: copia en un dir con un gh.real de mentira que imprime el token recibido.
 mkdir -p "$T/gh"
@@ -90,11 +133,12 @@ check "gh -R o/r pr create: token de escritura" "$(ghw -R o/r pr create --draft)
 check "gh sin tokens: falla" "$(env -i PATH="$PATH" "$T/gh/gh" auth status >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
 check "gh sin lectura, pr checks cae al de escritura" "$(env -i PATH="$PATH" GIT_WRITE_TOKEN_FILE="$T/write" "$T/gh/gh" pr checks 7)" "pr checks escritura"
 
-# Chart: env.sh de values-test lleva la matriz y los ExternalSecrets de Jira; values.yaml vacío no fija nada.
+# Chart: env.sh de values-test lleva las cuentas y ExternalSecrets de Jira, sin tabla rol->cuenta; values.yaml vacío no fija nada.
 if command -v helm >/dev/null 2>&1; then
-  envsh="$(helm template orca-pods-test "$HERE/../chart/orca-pods" -f "$HERE/../chart/orca-pods/values-test.yaml" -s templates/configmaps.yaml 2>/dev/null | awk '/ORCA_PODS_JIRA_(ACCOUNTS|ROLES)=/{print}')"
+  envsh="$(helm template orca-pods-test "$HERE/../chart/orca-pods" -f "$HERE/../chart/orca-pods/values-test.yaml" -s templates/configmaps.yaml 2>/dev/null | awk '/ORCA_PODS_JIRA_ACCOUNTS=/{print}')"
   check "chart: ORCA_PODS_JIRA_ACCOUNTS con maker" "$(printf '%s\n' "$envsh" | grep -c 'ORCA_PODS_JIRA_ACCOUNTS="[^"]*maker:orca-pods-test-jira-maker:1')" 1
-  check "chart: ORCA_PODS_JIRA_ROLES con devops:maker" "$(printf '%s\n' "$envsh" | grep -c 'ORCA_PODS_JIRA_ROLES="[^"]*devops:maker')" 1
+  check "chart: sin ORCA_PODS_JIRA_ROLES (la resuelve abrir-sesion)" \
+    "$(helm template orca-pods-test "$HERE/../chart/orca-pods" -f "$HERE/../chart/orca-pods/values-test.yaml" -s templates/configmaps.yaml 2>/dev/null | grep -c 'ORCA_PODS_JIRA_ROLES')" 0
   check "chart: los Secrets Jira quedan reservados al pod de rol" \
     "$(helm template orca-pods-test "$HERE/../chart/orca-pods" -f "$HERE/../chart/orca-pods/values-test.yaml" -s templates/configmaps.yaml 2>/dev/null | grep 'ORCA_PODS_RESERVED_SECRETS=' | grep -c 'orca-pods-test-jira-maker')" 1
 fi

@@ -80,10 +80,13 @@ helper solo contesta a `https://github.com`. Un proyecto sin Secrets propios (p.
 `sinRepo`) sigue abriendo con los de la instancia. Las claves ssh del daemon llegan con
 `daemon.sshSecret` (copiadas con 0600 a su `~/.ssh`, fuera del estado).
 
-Por rol (INFRA-1867): `jira.accounts` (cuenta Jira → Secret con `username`/`api_token` y opcional `jira_url`) y
-`jira.roles` (rol → cuenta) dan al pod abierto con `orca-pod.sh abrir --env JIRA_ROL=<rol>` solo la credencial
-Jira de su cuenta, montada 0400 y en modo estricto; un pod sin rol no recibe ninguna. `gh` dentro del pod es
-un envoltorio que lee el token de lectura o de escritura del proyecto en cada uso (`gh pr create --draft` y
+Por rol (INFRA-1867): `jira.accounts` (cuenta Jira → Secret con `username`/`api_token` y opcional `jira_url`) da
+al pod abierto con `orca-pod.sh abrir --env JIRA_ROL=<rol> --env JIRA_CUENTA=<cuenta>` solo la credencial Jira
+de su cuenta, montada 0400 y en modo estricto; la cuenta la resuelve el lanzador (`abrir-sesion` de
+charlies-harness) con `registro_roles.cuentas()` y la pasa en `JIRA_CUENTA`; sin rol no recibe ninguna. El rol y
+la cuenta quedan fijados en las anotaciones del PVC y del pod al crear: abrir con otro rol (o sin ninguno) falla
+diciendo cómo cerrarlo, y `resume` recupera la pareja de las anotaciones. `gh` dentro del pod es un envoltorio
+que lee el token de lectura o de escritura del proyecto en cada uso (`gh pr create --draft` y
 `gh pr ready` con el de escritura; `gh pr checks` y `company-aprobar estado` con el de lectura).
 
 ## Prueba en esta casa

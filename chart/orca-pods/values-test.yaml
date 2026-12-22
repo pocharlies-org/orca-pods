@@ -116,7 +116,8 @@ git:
     repo: pocharlies-org/orca-pods
 
 # INFRA-1867: credencial Jira por rol. Un ExternalSecret por cuenta (items jira-agent-<cuenta> de
-# 1Password, los mismos del MCP) y el mapa rol->cuenta de la casa (CUENTA_DEL_ROL).
+# 1Password, los mismos del MCP); el rol lo resuelve abrir-sesion con registro_roles.cuentas() y
+# pasa JIRA_CUENTA al abrir el pod (sin tabla duplicada en values).
 jira:
   accounts:
     maker: {secretName: orca-pods-test-jira-maker, jiraUrl: true}
@@ -129,81 +130,7 @@ jira:
     pm: {secretName: orca-pods-test-jira-pm}
     secretaria: {secretName: orca-pods-test-jira-secretaria, jiraUrl: true}
     supervisor: {secretName: orca-pods-test-jira-supervisor, jiraUrl: true}
-  roles:
-    analista: architect
-    analista-reserva: architect
-    architect: architect
-    architect-reserva: architect
-    charlies-harness: maker
-    charlies-harness-reserva: maker
-    client-success-agent: maker
-    client-success-agent-reserva: maker
-    comercial: maker
-    comercial-reserva: maker
-    creativa: maker
-    creativa-reserva: maker
-    cto: cto
-    designer: maker
-    designer-reserva: maker
-    developer: maker
-    developer-reserva: maker
-    devops: maker
-    devops-reserva: maker
-    dgx: maker
-    dgx-reserva: maker
-    finance-agent: maker
-    finance-agent-reserva: maker
-    infra: maker
-    infra-reserva: maker
-    it: it
-    it-reserva: it
-    marketing-agent: maker
-    marketing-agent-reserva: maker
-    messages: maker
-    messages-reserva: maker
-    nova: maker
-    nova-reserva: maker
-    onboarding-agent: maker
-    onboarding-agent-reserva: maker
-    openmontage: maker
-    openmontage-reserva: maker
-    pipeline-agent: maker
-    pipeline-agent-reserva: maker
-    plataforma: architect
-    plataforma-reserva: architect
-    pm: pm
-    pm-reserva: pm
-    problem: it
-    problem-reserva: it
-    publisher: maker
-    publisher-reserva: maker
-    qa: qa
-    qa-reserva: qa
-    regression: maker
-    regression-reserva: maker
-    release: it
-    release-reserva: it
-    revisor: architect
-    revisor-reserva: architect
-    sauvage: maker
-    sauvage-reserva: maker
-    secretaria: secretaria
-    secretaria-reserva: secretaria
-    security: security
-    security-reserva: security
-    skirmshop: maker
-    skirmshop-reserva: maker
-    soporte-skirmshop: it
-    soporte-skirmshop-reserva: it
-    supervision: maker
-    supervision-reserva: maker
-    supervisor: supervisor
-    synapse: maker
-    synapse-reserva: maker
-    tech-lead: tech-lead
-    tech-lead-reserva: tech-lead
-    ux: architect
-    ux-reserva: architect
+
 
 secretGenerators:
   - kind: GithubAccessToken
@@ -216,6 +143,7 @@ secretGenerators:
         contents: read
         pull_requests: read
         checks: read
+        statuses: read
         actions: read
       auth:
         privateKey:

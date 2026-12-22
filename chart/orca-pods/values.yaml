@@ -195,13 +195,13 @@ turno:
   fachadaUrl: ""
 
 # Credencial Jira por rol en los pods de workspace (INFRA-1867). El pod de un rol (abierto con
-# `orca-pod.sh abrir --env JIRA_ROL=<rol>`) recibe SOLO el Secret de la cuenta Jira que le toca,
-# montado readOnly 0400 en ~/.company/jira/roles/<cuenta>; sin rol no recibe ninguna. `accounts`
-# va por cuenta Jira (secretName con claves username y api_token; jiraUrl: true si además trae
-# jira_url) y `roles` es el mapa rol->cuenta de la casa (CUENTA_DEL_ROL). Vacío = sin credencial Jira.
+# `orca-pod.sh abrir --env JIRA_ROL=<rol> --env JIRA_CUENTA=<cuenta>`) recibe SOLO el Secret de la
+# cuenta Jira que le toca, montado readOnly 0400 en ~/.company/jira/roles/<cuenta>; sin rol no
+# recibe ninguna. `accounts` va por cuenta Jira (secretName con claves username y api_token;
+# jiraUrl: true si además trae jira_url); el mapa rol->cuenta lo resuelve el lanzador con
+# registro_roles.cuentas() y pasa JIRA_CUENTA. Vacío = sin credencial Jira.
 jira:
   accounts: {}
-  roles: {}
 
 # Credencial de Hindsight para los pods de workspace (INFRA-1869; dictamen de security: la misma
 # credencial compartida de las mesas, montada por subPath en ~/.hindsight-hooks.env, 0440 root:1000

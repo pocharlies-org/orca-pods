@@ -153,9 +153,12 @@ y el kubelet actualiza el fichero sin reiniciar el pod. `git.write`
 añade un segundo token, con escritura y para un único repo (el del workspace), montado aparte. Con
 `credential.useHttpPath` el helper usa ese token solo para `git.write.repo` y el de lectura para el
 resto (`tests/git-credential-helper.sh`). `values.jira` da la credencial Jira por rol (INFRA-1867): el
-pod abierto con `--env JIRA_ROL` monta solo el Secret de su cuenta (`accounts` + `roles`, mapa
-`CUENTA_DEL_ROL`) en `~/.company/jira/roles/<cuenta>` con 0400 y `JIRA_AGENT_IDENTITY=strict`; sin rol
-nada. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`, el real queda en `gh.real`): lee
+pod abierto con `--env JIRA_ROL=<rol> --env JIRA_CUENTA=<cuenta>` monta solo el Secret de su cuenta
+(`accounts`; el mapa rol→cuenta lo resuelve `abrir-sesion` con `registro_roles.cuentas()`, sin tabla
+duplicada en values) en `~/.company/jira/roles/<cuenta>` con 0400 y `JIRA_AGENT_IDENTITY=strict`; sin rol
+nada. Las anotaciones `orca-pods/jira-role` y `orca-pods/jira-cuenta` del PVC y del pod fijan la pareja
+al crear: reutilizar un pod o PVC con otro rol (o sin rol) falla, y `k8s-resume.sh` la recupera del PVC o
+del pod. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`, el real queda en `gh.real`): lee
 `GIT_TOKEN_FILE` o `GIT_WRITE_TOKEN_FILE` en cada uso y se lo pasa solo al proceso hijo (`pr create` y
 `pr ready` con el de escritura; la puerta con el de lectura). El daemon lleva `checksum/config`: `env.sh` va montado con
 subPath, así que un cambio de ConfigMap lo reinicia, y los pods de workspace siguen corriendo.
