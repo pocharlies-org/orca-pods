@@ -18,6 +18,6 @@ environmentRecipes:
     resume: /opt/orca-pods/recipes/k8s-resume.sh
     destroy: /opt/orca-pods/recipes/k8s-destroy.sh
     timeoutSeconds:
-      create: 900
-      resume: 600
-      destroy: 900  # borra también la copia en S3 con un pod de una vez (PUT_TIMEOUT + 600 como mucho)
+      create: 4200  # en un volumen local restaurar puede tardar hasta 3600 s
+      resume: 4200  # idem: la restauración desde S3 es initContainer
+      destroy: 4200  # borra también la copia en S3 con un pod de una vez (correr_estado espera hasta 3600 s)

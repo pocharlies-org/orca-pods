@@ -13,6 +13,7 @@ import shutil
 import socket
 import sqlite3
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -226,8 +227,12 @@ def _matar_todo():
 
 
 def restaurado(m, nombre, prefijo):
-    """Home nuevo con la copia de `prefijo`, sin quitársela a quien la esté escribiendo."""
+    """Home nuevo con la copia de `prefijo`, sin quitársela a quien la esté escribiendo. Si reutiliza un home
+    de otra prueba, quita la marca de restaurado para que restaure de verdad."""
     home, antes = casa(m, nombre, prefijo), m.WORKSPACE
+    marca = os.path.join(home, ".orca-pods-estado", "restaurado")
+    if os.path.exists(marca):
+        os.unlink(marca)
     m.WORKSPACE = True
     m.restaurar()
     m.WORKSPACE = antes
@@ -695,6 +700,7 @@ def prueba_bases():
     # en frío se queda de reserva hasta la base siguiente.
     w = cargar(ESTADO_MODO_WORKSPACE="1", ESTADO_EXCLUIR=".config/orca/daemon/secreta.db,privado")
     casa(w, "bases", "bases-traslado")
+    w.marcar_restaurado()
     w.subir_una_vez()
     assert {".config/orca/uno.db", ".config/orca/uno.db-wal"} <= set(rutas("bases-traslado"))
     assert not [r for r in rutas("bases-traslado") if "secreta" in r or "privado" in r]
@@ -715,11 +721,13 @@ def prueba_workspace():
     home = casa(m, "ws", prefijo)
     for rel in ("repo/yarn.lock", "repo/.git/HEAD", ".orca/orca.db", ".orca/orca.db-wal", "tmp/x.tmp"):
         escribir(home, rel, b"x")
+    m.marcar_restaurado()  # lo deja el initContainer `restaurar` al arrancar el home
     antes = arbol(home)
+    assert os.path.isfile(os.path.join(home, ".orca-pods-estado", "restaurado"))
     os.chmod(home, 0o500)  # el pod de `subir` monta el home en solo lectura
     m.subir_una_vez()
     os.chmod(home, 0o700)
-    assert arbol(home) == antes and not os.path.exists(os.path.join(home, ".orca-pods-estado"))
+    assert arbol(home) == antes and os.path.isfile(os.path.join(home, ".orca-pods-estado", "restaurado"))
     casa(m, "ws-reanudado", prefijo)
     m.restaurar()
     igual(home, m.HOME)
@@ -740,6 +748,69 @@ def prueba_workspace():
     m.borrar()
     assert not [k for k in objetos if k.startswith("/b/{}/".format(prefijo))], objetos.keys()
     assert "/b/pods/workspaces/orca-ws-mac-2/manifiesto.json" in objetos
+
+
+def prueba_marca_restauracion():
+    """INFRA-1871: la marca dentro del volumen decide si se restaura; no viaja en la copia."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1")
+    prefijo = "pods/workspaces/marca"
+    origen = casa(m, "marca-origen", prefijo)
+    escribir(origen, "repo/a", b"datos buenos")
+    escribir(origen, "repo/b", b"m\xc3\xa1s")
+    m.marcar_restaurado()
+    m.subir_una_vez()
+    # Restauración cortada: queda un fichero a medias y no hay marca.
+    casa(m, "marca-corte", prefijo)
+    real = m.abrir_copia
+
+    def cortada(_):
+        escribir(m.HOME, "repo/a", b"datos")
+        raise RuntimeError("restauración cortada")
+
+    m.abrir_copia = cortada
+    try:
+        m.restaurar()
+        raise AssertionError("restaurar no falló")
+    except RuntimeError:
+        pass
+    marca = os.path.join(m.HOME, m.PROPIO, "restaurado")
+    assert not os.path.exists(marca), "la marca se escribió con la restauración a medias"
+    # Subir un home sin marca falla y no toca S3: el PVC se queda y resume repite la restauración.
+    en_s3 = {k: v for k, v in objetos.items() if k.startswith("/b/{}/".format(prefijo))}
+    puts_antes = len(puts)
+    try:
+        m.subir_una_vez()
+        raise AssertionError("subir un home sin marca no falló")
+    except SystemExit as e:
+        assert "el home no terminó de restaurarse: no lo subo" in str(e), e
+    assert {k: v for k, v in objetos.items() if k.startswith("/b/{}/".format(prefijo))} == en_s3
+    assert len(puts) == puts_antes
+    # Repetida: restaura entera y deja la marca.
+    m.abrir_copia = real
+    m.restaurar()
+    igual(origen, m.HOME)
+    assert os.path.isfile(marca)
+    # Home con marca: S3 tiene otra copia y no se toca.
+    escribir(m.HOME, "local.txt", b"bueno")
+    casa(m, "marca-otra", prefijo)
+    escribir(m.HOME, "otra.txt", b"de S3")
+    m.marcar_restaurado()
+    m.subir_una_vez()
+    casa(m, "marca-corte", prefijo)
+    m.restaurar()
+    assert open(os.path.join(m.HOME, "local.txt"), "rb").read() == b"bueno"
+    assert not os.path.exists(os.path.join(m.HOME, "otra.txt")), "restauró encima de un home con marca"
+    # La marca no viaja en la copia: subir el home restaurado no la incluye.
+    os.unlink(os.path.join(m.HOME, "local.txt"))
+    os.environ["ESTADO_PREFIJO"] = "pods/workspaces/marca-subida"
+    m.subir_una_vez()
+    subido = rutas("pods/workspaces/marca-subida")
+    assert "repo/a" in subido and not any(".orca-pods-estado" in r for r in subido), subido
+    # S3 vacío: arranque en limpio y también deja la marca.
+    os.environ["ESTADO_PREFIJO"] = "pods/workspaces/vacio"
+    casa(m, "marca-vacio", "pods/workspaces/vacio")
+    m.restaurar()
+    assert os.path.isfile(os.path.join(m.HOME, m.PROPIO, "restaurado"))
 
 
 def prueba_firma_de_ovh():
@@ -896,20 +967,12 @@ def prueba_restaurar_fdatasync():
             return real_syncfs(ruta)
 
         m.syncfs = sync_espia
-        if hasattr(m, "marcar_restaurado"):
-            real_marcar = m.marcar_restaurado
-
-            def marcar_espia():
-                eventos.append(("marca",))
-                return real_marcar()
-
-            m.marcar_restaurado = marcar_espia
+        real_marcar = m.marcar_restaurado
+        m.marcar_restaurado = lambda: (eventos.append(("marca",)), real_marcar())
         copia = restaurado(m, "fsync-vuelta", "fsync")
     finally:
         os.fdatasync = real
-    assert eventos == [("syncfs", copia, ("chico", "mediano", "justo", "grande"))], eventos
-    if hasattr(m, "marcar_restaurado"):
-        assert eventos[0][0] == "syncfs" and eventos[-1] == ("marca",), "la marca se escribe después del syncfs"
+    assert eventos == [("syncfs", copia, ("chico", "mediano", "justo", "grande")), ("marca",)], eventos
     llamadas = open(registro).read().splitlines() if os.path.exists(registro) else []
     assert all(r.startswith(copia + "/") for r in llamadas), llamadas
     cuentas = {}
@@ -917,6 +980,36 @@ def prueba_restaurar_fdatasync():
         rel = os.path.relpath(r, copia)
         cuentas[rel] = cuentas.get(rel, 0) + 1
     assert cuentas == {"justo": 2, "grande": 3}, cuentas
+
+
+def prueba_hilos_y_limite():
+    """INFRA-1871: ESTADO_HILOS y ESTADO_LIMITE por entorno; no se tocan los del daemon."""
+    assert cargar().HILOS == min(8, os.cpu_count() or 1)
+    assert cargar(ESTADO_HILOS="1").HILOS == 1
+    assert cargar(ESTADO_HILOS="3").HILOS == 3
+    os.environ["ESTADO_PREFIJO"] = "limite"
+    m = cargar(ESTADO_HILOS="1", ESTADO_LIMITE="20M")
+    visto = []
+    m._curl = lambda args, renovar=None: visto.append(args) or subprocess.CompletedProcess(
+        ["curl"], 0, b"200" if "-o" in args else b"", b"")
+    m.subir("/etc/hostname", "x")
+    assert m.bajar("x", "/dev/null") is True
+    assert len(visto) == 2 and all(
+        "--limit-rate" in a and a[a.index("--limit-rate") + 1] == "20M" for a in visto), visto
+    sin = cargar()
+    visto.clear()
+    sin._curl = m._curl
+    sin.subir("/etc/hostname", "x")
+    sin.bajar("x", "/dev/null")
+    assert len(visto) == 2 and not any("--limit-rate" in a for a in visto), visto
+    if shutil.which("helm"):
+        base = ["helm", "template", "orca-pods-test", RAIZ, "-f", os.path.join(RAIZ, "values-test.yaml")]
+        cm = subprocess.run(base + ["-s", "templates/configmaps.yaml"], check=True, capture_output=True,
+                            text=True).stdout
+        assert 'ORCA_PODS_WS_S3_THREADS="1"' in cm and 'ORCA_PODS_WS_S3_RATE_LIMIT="20M"' in cm, cm
+        daemon = subprocess.run(base + ["-s", "templates/daemon.yaml"], check=True, capture_output=True,
+                                text=True).stdout
+        assert "ESTADO_HILOS" not in daemon and "ESTADO_LIMITE" not in daemon
 
 
 def prueba_chart():

@@ -30,6 +30,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: helm
         run: |
@@ -116,9 +117,26 @@ jobs:
       - name: credencial Jira por rol y gh autenticado en el pod (INFRA-1867)
         run: bash tests/pod-credenciales.sh
 
+      - name: "cabida de los pods de sesión: 1Gi, preemptible, nodo local y tope por nodo (INFRA-1871)"
+        run: bash tests/recipe-cabida.sh
+
       - name: los scripts de la receta se parsean
         run: |
           set -euo pipefail
           for f in chart/orca-pods/files/recipes/*.sh image/gh-credencial.sh; do bash -n "$f"; done
           node --check chart/orca-pods/files/agentgateway-auth-proxy.js 2>/dev/null \
             || echo "aviso: node no disponible en el runner; el JS se revisa en el build de la imagen"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: PyYAML para el contrato del pin del harness (INFRA-1883)
+        run: pip install pyyaml
+      - name: Contrato del pin del harness (INFRA-1883)
+        if: github.head_ref == 'pin-harness-ref'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/scripts/contrato-pin-harness.py --base "$BASE_SHA" --head "$HEAD_SHA"
+      - name: Pruebas del contrato del pin del harness (INFRA-1883)
+        run: python3 tests/test_contrato_pin_harness.py -v

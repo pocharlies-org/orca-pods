@@ -73,6 +73,9 @@ data:
     ORCA_PODS_WS_S3_SECRET={{ .Values.daemon.state.s3.secretName | quote }}
     ORCA_PODS_WS_S3_MAX_BYTES={{ .Values.daemon.state.s3.maxBytes | int64 | quote }}
     ORCA_PODS_WS_S3_PUT_TIMEOUT={{ .Values.daemon.state.s3.putTimeout | int64 | quote }}
+    # INFRA-1871: procesos y techo de velocidad de la copia de workspaces (el daemon no los usa).
+    ORCA_PODS_WS_S3_THREADS={{ .Values.workspace.s3Threads | default 1 | quote }}
+    ORCA_PODS_WS_S3_RATE_LIMIT={{ .Values.workspace.s3RateLimit | default "20M" | quote }}
     ORCA_PODS_ESTADO_CM={{ .Release.Name }}-estado
 {{- end }}
     ORCA_PODS_WORKSPACE_SA={{ .Release.Name }}-workspace
@@ -81,6 +84,17 @@ data:
     ORCA_PODS_WS_CPU={{ .Values.workspace.resources.requests.cpu | quote }}
     ORCA_PODS_WS_MEMORY={{ .Values.workspace.resources.requests.memory | quote }}
     ORCA_PODS_WS_MEMORY_LIMIT={{ .Values.workspace.resources.limits.memory | quote }}
+    ORCA_PODS_WS_CPU_LIMIT={{ .Values.workspace.resources.limits.cpu | default "" | quote }}
+    ORCA_PODS_PRIORITY_CLASS={{ .Values.workspace.priorityClassName | default "" | quote }}
+    {{- /* INFRA-1871: nodos locales (workspace.localNodes) -> "nodo|clase|taint" separados por espacios; tope por nodo. */}}
+    {{- $nodosLocales := list }}
+    {{- $ln := .Values.workspace.localNodes | default dict }}
+    {{- range $nodo := keys $ln | sortAlpha }}
+    {{- $v := index $ln $nodo | default dict }}
+    {{- $nodosLocales = append $nodosLocales (printf "%s|%s|%s" $nodo (default "local-path" $v.storageClass) (default "role=edge:NoSchedule" $v.taint)) }}
+    {{- end }}
+    ORCA_PODS_LOCAL_NODES={{ join " " $nodosLocales | quote }}
+    ORCA_PODS_MAX_PODS_PER_NODE={{ .Values.workspace.maxPodsPerNode | default 0 | int }}
     ORCA_PODS_LITELLM_URL={{ .Values.litellm.baseUrl | quote }}
     ORCA_PODS_LITELLM_SECRET={{ .Values.litellm.secretName | quote }}
     ORCA_PODS_LITELLM_SECRET_KEY={{ .Values.litellm.secretKey | quote }}

@@ -54,6 +54,20 @@ y se libera el disco del Mac, y al reanudarlo se restaura donde caiga: quitar o 
 reanudar lo lleva al clúster o a otro Mac. `destroy` borra también la copia (pod `<nombre>-borrar`, `estado.py borrar`): si quedara, un workspace nuevo con el mismo id la restauraría.
 La restauración desde S3 (la del daemon y la de un workspace al reanudar) va acotada (INFRA-1899): `ESTADO_RESTAURAR_HILOS` (1 por defecto) separa su paralelismo del de la subida, los deltas se bajan en tandas por bytes comprimidos (32 MiB, en orden), solo los ficheros de 4 MiB o más hacen `fdatasync` por trozo y al final se hace un `syncfs`; los init que restauran llevan un límite de memoria de 512 Mi (`daemon.state.restoreResources`/`daemon.state.restoreThreads` en el chart).
 
+Lo mismo vale para un **nodo local que no es Mac** (INFRA-1871): `workspace.localNodes` declara cada nodo
+con su clase local (`storageClass: local-path`) y su taint (`taint: role=edge:NoSchedule`); un proyecto lo
+elige con `"nodeSite": "<nodo>"` en su state file o con `workspace.nodeSelector` fijando
+`kubernetes.io/hostname` a ese nodo. El PVC es local-path (reclaim Delete), se copia a S3 al suspender y se
+restaura al reanudar; si la copia falla no se borra el PVC y el error dice que el volumen se queda en el
+nodo. La restauración deja una marca dentro del volumen (fuera de la copia): si falta, se repite, y
+`suspend` no sube un home a medias. Un `nodeSite` que no es local ni Mac (p. ej. `atlantic`) usa la clase replicada del chart, sin copia a
+S3. `workspace.maxPodsPerNode` limita los pods de workspace vivos por nodo antes de crear nada (el error
+dice cuántos hay y qué hacer); `workspace.priorityClassName` y `workspace.resources.limits.cpu` salen de
+values. La reserva de memoria por pod es 1Gi. La copia a S3 de los workspaces y de sus pods de copia
+(`estado.py`) usa `workspace.s3Threads` procesos (1 por defecto) y un techo de velocidad de curl
+`workspace.s3RateLimit` (20 MB/s por defecto, `curl --limit-rate`) para no saturar discos
+HDD compartidos; el daemon no los usa.
+
 ## Imágenes
 
 - **Daemon**: la imagen del servidor Orca que mantengas (en esta casa, la que construye
