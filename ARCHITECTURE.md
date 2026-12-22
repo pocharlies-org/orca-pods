@@ -155,10 +155,21 @@ para que un secreto pendiente no impida arrancar. Los `ExternalSecret` los rende
 que deben renovarse) y los generadores desde `values.secretGenerators`. El token de git
 (`git.secretName`) se monta como volumen en cada pod de workspace, no como env: en la casa es un
 token de instalación de GitHub App (`GithubAccessToken`, 1 h, renovado cada 30 min) acotado a los
-repos y a `contents: read`, y el kubelet actualiza el fichero sin reiniciar el pod. `git.write`
+repos y a `contents: read` (más `pull_requests`, `checks`, `statuses` y `actions: read` para la puerta con `gh`),
+y el kubelet actualiza el fichero sin reiniciar el pod. `git.write`
 añade un segundo token, con escritura y para un único repo (el del workspace), montado aparte. Con
 `credential.useHttpPath` el helper usa ese token solo para `git.write.repo` y el de lectura para el
-resto (`tests/git-credential-helper.sh`).
+resto (`tests/git-credential-helper.sh`). `values.jira` da la credencial Jira por rol (INFRA-1867): el
+pod abierto con `--env JIRA_ROL=<rol> --env JIRA_CUENTA=<cuenta>` monta solo el Secret de su cuenta
+(`accounts`; el mapa rol→cuenta lo resuelve `abrir-sesion` con `registro_roles.cuentas()`, sin tabla
+duplicada en values) en `~/.company/jira/roles/<cuenta>` con 0400 y `JIRA_AGENT_IDENTITY=strict`; sin rol
+nada. Las anotaciones `orca-pods/jira-role` y `orca-pods/jira-cuenta` del Service (siempre, vacías si no
+hay rol), del PVC y del pod fijan la pareja al crear: reutilizar un pod, PVC o Service con otro rol (o sin
+rol) falla; el Service es lo único que sobrevive al suspender un workspace local-path, así que
+`k8s-resume.sh` toma de él la pareja y falla si falta o no lleva las anotaciones, y `k8s-destroy.sh` borra el
+Service el último. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`, el real queda en `gh.real`): lee
+`GIT_TOKEN_FILE` o `GIT_WRITE_TOKEN_FILE` en cada uso y se lo pasa solo al proceso hijo (`pr create` y
+`pr ready` con el de escritura; la puerta con el de lectura).
 
 ## CI y tests
 
@@ -170,6 +181,7 @@ resto (`tests/git-credential-helper.sh`).
   `tests/chart-daemon.sh`: las extensiones del daemon (por defecto ninguna aparece; con ellas, cada
   una llega a su sitio) y `helm lint` con todas. `tests/recipe-mac.sh` cubre además los Secrets por
   proyecto de la receta y `tests/recipe-panel.sh`, el exportador de sesiones con un panel de mentira.
+  `tests/pod-credenciales.sh` cubre la credencial Jira por rol y el envoltorio de gh.
 - `.github/workflows/build.yml`: imagen de workspace al registro (buildkitd del clúster, patrón de
   la casa) + tag `keep-<digest12>`. El pin del digest en `values-test.yaml` es por PR, no automático.
 - `.github/workflows/pr-review.yml`: juez de la casa (advisory).

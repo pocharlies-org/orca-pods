@@ -49,6 +49,42 @@ proyecto() {
   [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!2:-}"
 }
 
+# INFRA-1867: credencial Jira del rol (una sola cuenta por pod). El lanzador (abrir-sesion de
+# charlies-harness) resuelve rol -> cuenta con registro_roles.cuentas() y pasa JIRA_CUENTA; la receta
+# no duplica la tabla. ORCA_PODS_JIRA_ACCOUNTS es "cuenta:secret:0|1" (1 = el Secret trae jira_url).
+# Deja en J_CUENTA, J_SECRET y J_URL la credencial de la cuenta; falla cerrado si no está en la
+# matriz o el nombre no es DNS-1123.
+jira_resolver() {
+  local cuenta="${ORCA_PODS_JIRA_CUENTA:-}" e rest
+  J_CUENTA="" J_SECRET="" J_URL=""
+  [[ "$cuenta" =~ ^[a-z][a-z0-9-]*$ ]] || die "cuenta Jira no válida: ${cuenta:-vacía}"
+  [ -n "${ORCA_PODS_JIRA_ACCOUNTS:-}" ] || die "no hay cuentas Jira configuradas (jira.accounts): no se puede montar la credencial de la cuenta $cuenta"
+  for e in ${ORCA_PODS_JIRA_ACCOUNTS:-}; do
+    case "$e" in
+      "$cuenta":*)
+        rest="${e#*:}"; J_SECRET="${rest%%:*}"; J_URL="${rest#*:}"
+        [ "$J_URL" != "$rest" ] || J_URL=0 ;;
+    esac
+  done
+  [ -n "$J_SECRET" ] || die "la cuenta Jira $cuenta no tiene Secret en jira.accounts"
+  [[ "$J_SECRET" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || die "nombre de Secret Jira no válido: $J_SECRET"
+  case "$J_URL" in 0|1) ;; *) die "jiraUrl no válido para $cuenta: $J_URL" ;; esac
+  J_CUENTA="$cuenta"
+}
+
+# jira_exigir: valida la pareja rol/cuenta que llega al pod y deja J_CUENTA, J_SECRET y J_URL. Sin rol
+# ni cuenta no hace nada (pod sin credencial). Un rol sin cuenta o al revés falla con qué hacer.
+jira_exigir() {
+  if [ -z "${ORCA_PODS_JIRA_ROLE:-}" ] && [ -z "${ORCA_PODS_JIRA_CUENTA:-}" ]; then
+    J_CUENTA="" J_SECRET="" J_URL=""
+    return 0
+  fi
+  [ -n "${ORCA_PODS_JIRA_ROLE:-}" ] || die "JIRA_CUENTA=${ORCA_PODS_JIRA_CUENTA} sin JIRA_ROL: la cuenta Jira va con su rol al abrir el pod"
+  [[ "$ORCA_PODS_JIRA_ROLE" =~ ^[a-z][a-z0-9-]*$ ]] || die "rol no válido para credencial Jira: $ORCA_PODS_JIRA_ROLE"
+  [ -n "${ORCA_PODS_JIRA_CUENTA:-}" ] || die "el rol $ORCA_PODS_JIRA_ROLE llega sin JIRA_CUENTA: abre con el abrir-sesion actualizado de charlies-harness (pasa la cuenta de registro_roles) o cierra el pod con orca-pod.sh cerrar y vuelve a abrirlo"
+  jira_resolver
+}
+
 # INFRA-1868: <owner>/<repo> de un repoUrl de GitHub por https (con o sin .git) o falla. Otro
 # servidor, otro esquema o más tramos no valen: el credential helper solo contesta a github.com.
 repo_de_url() {
@@ -169,17 +205,26 @@ node_selector_yaml() {
 }
 
 pvc_manifest() {
-  local name="$1" sc="" clase="${ORCA_PODS_STORAGE_CLASS:-}"
+  local name="$1" sc="" clase="${ORCA_PODS_STORAGE_CLASS:-}" rol_ann=""
+  jira_exigir
   # En un Mac no hay Longhorn: el volumen es local de ese Mac (local-path) y al suspender se copia a S3.
   # Es la única excepción a la clase replicada del chart; un proyecto no puede elegir otra.
   [ -n "$(mac_node)" ] && clase="local-path"
   [ -n "$clase" ] && sc="  storageClassName: ${clase}"
+  # INFRA-1867: el rol y la cuenta viajan en el PVC para que abrir o reanudar con otro rol falle
+  # en pvc_preparar.
+  if [ -n "${ORCA_PODS_JIRA_ROLE:-}" ]; then
+    rol_ann="  annotations:
+    orca-pods/jira-role: \"${ORCA_PODS_JIRA_ROLE}\"
+    orca-pods/jira-cuenta: \"${J_CUENTA}\"
+"
+  fi
   cat <<EOF
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: ${name}
-  labels:
+${rol_ann}  labels:
     app.kubernetes.io/name: orca-pods-workspace
     orca-pods/instance: "${name}"
 spec:
@@ -199,7 +244,8 @@ EOF
 # pvc_preparar <nombre>: crea el PVC si no existe y escribe 1 (hay que restaurar desde S3); si existe
 # escribe 0, y para si el destino no puede usarlo (un volumen de Mac solo sirve en ese Mac).
 pvc_preparar() {
-  local name="$1" mac clase nodo
+  local name="$1" mac clase nodo rol_pvc="" cuenta_pvc=""
+  jira_exigir
   mac="$(mac_node)"
   if clase="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>/dev/null)"; then
     if [ "$clase" = "local-path" ]; then
@@ -208,6 +254,11 @@ pvc_preparar() {
         || die "el volumen de $name sigue en $nodo (su copia a S3 no salió al suspender): reanúdalo en $nodo"
     elif [ -n "$mac" ]; then
       die "el volumen de $name está en el clúster: llevar al Mac un workspace del clúster no está soportado"
+    fi
+    rol_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-role}' 2>/dev/null || true)"
+    cuenta_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-cuenta}' 2>/dev/null || true)"
+    if [ "$rol_pvc" != "${ORCA_PODS_JIRA_ROLE:-}" ] || [ "$cuenta_pvc" != "${J_CUENTA:-}" ]; then
+      die "el PVC $name es del rol ${rol_pvc:-ninguno} (cuenta ${cuenta_pvc:-ninguna}), no de ${ORCA_PODS_JIRA_ROLE:-ninguno} (cuenta ${J_CUENTA:-ninguna}): ciérralo antes de abrirlo con otro rol"
     fi
     echo 0
   else
@@ -331,14 +382,34 @@ borrar_copia() {
   echo "destroy: copia de $name en S3 borrada" >&2
 }
 
+# svc_jira_anotaciones <nombre>: la pareja rol/cuenta que el Service guarda (sobrevive al suspender en
+# local-path). 0 = existe con las dos claves (aunque estén vacías), 1 = no existe, 2 = existe sin ambas.
+# Un error de la API no es «no existe»: muere para que create/resume no sigan a ciegas.
+svc_jira_anotaciones() {
+  local name="$1" json
+  if ! json="$(kubectl -n "$NS" get svc "$name" --ignore-not-found -o json 2>&1)"; then
+    die "no se pudo leer el Service $name: $json"
+  fi
+  [ -n "$json" ] || return 1
+  jq -e '(.metadata.annotations // {}) | (has("orca-pods/jira-role") and has("orca-pods/jira-cuenta"))' >/dev/null <<<"$json" || return 2
+  SVC_JIRA_ROL="$(jq -r '.metadata.annotations["orca-pods/jira-role"]' <<<"$json")"
+  SVC_JIRA_CUENTA="$(jq -r '.metadata.annotations["orca-pods/jira-cuenta"]' <<<"$json")"
+  return 0
+}
+
 svc_manifest() {
-  local name="$1" port="$2"
+  local name="$1" port="$2" jira_ann
+  jira_exigir
+  jira_ann="  annotations:
+    orca-pods/jira-role: \"${ORCA_PODS_JIRA_ROLE:-}\"
+    orca-pods/jira-cuenta: \"${J_CUENTA:-}\"
+"
   cat <<EOF
 apiVersion: v1
 kind: Service
 metadata:
   name: ${name}
-  labels:
+${jira_ann}  labels:
     app.kubernetes.io/name: orca-pods-workspace
     orca-pods/instance: "${name}"
 spec:
@@ -357,7 +428,8 @@ EOF
 # Uso: pod_manifest <nombre> <repo_url> <repo_ref> <puerto> <pairing_address>
 pod_manifest() {
   local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5" restaurar="${6:-0}"
-  local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol=""
+  local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol="" jira_ann=""
+  jira_exigir
 
   # Secrets de git, LiteLLM y /orca/turno: los del proyecto (state file) o los de la instancia (env.sh), para el
   # mínimo privilegio por proyecto. Los locales sombrean las de env.sh solo dentro de esta función.
@@ -387,6 +459,11 @@ pod_manifest() {
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""
   [ -n "$(mac_node)" ] && mac_label='    orca-pods/mac-workspace: "true"'
+  # INFRA-1867: el pod lleva su rol y su cuenta para que reuse_or_recreate no reutilice el de otro.
+  jira_ann="  annotations:
+    orca-pods/jira-role: \"${ORCA_PODS_JIRA_ROLE:-}\"
+    orca-pods/jira-cuenta: \"${J_CUENTA:-}\"
+"
 
   if [ -n "${ORCA_PODS_GIT_SECRET:-}" ]; then
     # Token de git como volumen, no como env: si el Secret se renueva (un generador de
@@ -415,7 +492,8 @@ pod_manifest() {
     - name: git-token
       secret:
         secretName: ${ORCA_PODS_GIT_SECRET}
-        optional: true"
+        optional: true
+        defaultMode: 0400"
     if [ -n "${ORCA_PODS_GIT_WRITE_SECRET:-}" ]; then
       env_extra="${env_extra}
         - name: GIT_WRITE_REPO
@@ -430,7 +508,8 @@ pod_manifest() {
     - name: git-write-token
       secret:
         secretName: ${ORCA_PODS_GIT_WRITE_SECRET}
-        optional: true"
+        optional: true
+        defaultMode: 0400"
     fi
   fi
   if [ -n "${ORCA_PODS_TURNO_SECRET:-}" ]; then
@@ -448,7 +527,31 @@ pod_manifest() {
     - name: turno-token
       secret:
         secretName: ${ORCA_PODS_TURNO_SECRET}
-        optional: true"
+        optional: true
+        defaultMode: 0400"
+  fi
+  # INFRA-1867: rol del pod (ORCA_PODS_JIRA_ROLE y JIRA_CUENTA, salen de --env al abrir). Solo recibe la
+  # credencial de la cuenta Jira de su rol, montada readOnly 0400 en roles/<cuenta>; strict para que
+  # un --rol sin credencial montada falle en vez de caer al operador. Sin rol, ninguna; con rol y sin
+  # cuenta o sin cuentas configuradas, falla cerrado.
+  if [ -n "${ORCA_PODS_JIRA_ROLE:-}" ]; then
+    env_extra="${env_extra}
+        - name: JIRA_AGENT_IDENTITY
+          value: \"strict\""
+    git_mount="${git_mount}
+        - name: jira-cred
+          mountPath: /home/orca/.company/jira/roles/${J_CUENTA}
+          readOnly: true"
+    git_vol="${git_vol}
+    - name: jira-cred
+      secret:
+        secretName: ${J_SECRET}
+        defaultMode: 0400
+        items:
+          - {key: username, path: user}
+          - {key: api_token, path: api.token}"
+    [ "$J_URL" = 0 ] || git_vol="${git_vol}
+          - {key: jira_url, path: jira_url}"
   fi
   if [ -n "${ORCA_PODS_LITELLM_URL:-}" ]; then
     env_extra="${env_extra}
@@ -554,7 +657,7 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: ${name}
-  labels:
+${jira_ann}  labels:
     app.kubernetes.io/name: orca-pods-workspace
     app.kubernetes.io/instance: ${name}
     orca-pods/instance: "${name}"
@@ -639,9 +742,15 @@ EOF
 
 # El pod ya existe: si está Ready se deja (create es idempotente); si no, se borra para recrearlo.
 reuse_or_recreate() {
-  local name="$1"
+  local name="$1" rol_pod="" cuenta_pod=""
+  jira_exigir
   if kubectl -n "$NS" get pod "$name" >/dev/null 2>&1; then
     if [ "$(kubectl -n "$NS" get pod "$name" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = "True" ]; then
+      rol_pod="$(kubectl -n "$NS" get pod "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-role}' 2>/dev/null || true)"
+      cuenta_pod="$(kubectl -n "$NS" get pod "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-cuenta}' 2>/dev/null || true)"
+      if [ "$rol_pod" != "${ORCA_PODS_JIRA_ROLE:-}" ] || [ "$cuenta_pod" != "${J_CUENTA:-}" ]; then
+        die "el pod $name es del rol ${rol_pod:-ninguno} (cuenta ${cuenta_pod:-ninguna}), no de ${ORCA_PODS_JIRA_ROLE:-ninguno} (cuenta ${J_CUENTA:-ninguna}): ciérralo con orca-pod.sh cerrar antes de abrirlo con otro rol"
+      fi
       echo "el pod $name ya está Ready; se reutiliza" >&2
       return 0
     fi

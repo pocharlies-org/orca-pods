@@ -16,11 +16,18 @@ case "${1:-}" in
   abrir)
     dir="${2:?abrir <carpeta-proyecto>}"
     shift 2
-    id="" envs=()
+    id="" envs=() jira_rol="" jira_cuenta=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --id) id="${2:?--id ID}" ;;
-        --env) [[ "${2:-}" =~ ^[A-Z_][A-Z0-9_]*= ]] || die "--env CLAVE=VALOR: ${2:-}"; envs+=("$2") ;;
+        --env)
+          [[ "${2:-}" =~ ^[A-Z_][A-Z0-9_]*= ]] || die "--env CLAVE=VALOR: ${2:-}"
+          envs+=("$2")
+          # INFRA-1867: el rol y su cuenta Jira (JIRA_CUENTA, la resuelve abrir-sesion con
+          # registro_roles.cuentas()) deciden la única credencial Jira del pod.
+          if [[ "$2" == JIRA_ROL=* ]]; then jira_rol="${2#JIRA_ROL=}"; fi
+          if [[ "$2" == JIRA_CUENTA=* ]]; then jira_cuenta="${2#JIRA_CUENTA=}"; fi
+          ;;
         *) die "opción desconocida: $1" ;;
       esac
       shift 2
@@ -28,7 +35,13 @@ case "${1:-}" in
     cd "$dir"
     [ -f "$STATE_FILE" ] || die "$dir no declara la receta: falta $STATE_FILE"
     [ -n "$id" ] || id="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-    json="$(ORCA_RECIPE_ID=k8s-pod ORCA_VM_INSTANCE_ID="$id" bash "$R/k8s-create.sh")"
+    if [ -z "$jira_rol" ] && [ -n "$jira_cuenta" ]; then
+      die "JIRA_CUENTA=$jira_cuenta sin JIRA_ROL: la cuenta Jira va con su rol al abrir el pod"
+    fi
+    if [ -n "$jira_rol" ] && [ -z "$jira_cuenta" ]; then
+      die "el rol $jira_rol llega sin JIRA_CUENTA: abre con el abrir-sesion actualizado de charlies-harness (pasa la cuenta de registro_roles) o cierra el pod con orca-pod.sh cerrar y vuelve a abrirlo"
+    fi
+    json="$(ORCA_RECIPE_ID=k8s-pod ORCA_VM_INSTANCE_ID="$id" ORCA_PODS_JIRA_ROLE="$jira_rol" ORCA_PODS_JIRA_CUENTA="$jira_cuenta" bash "$R/k8s-create.sh")"
     pod="$(printf '%s' "$json" | jq -er .userData.resourceId)"
     root="$(printf '%s' "$json" | jq -er .projectRoot)"
     # Un environment que ya responde se conserva (puede tener workers); si no, se vuelve a emparejar.

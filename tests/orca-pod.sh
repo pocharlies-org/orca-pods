@@ -36,6 +36,7 @@ ORCA_PODS_RECIPES_CM=rc
 ORCA_PODS_WS_CPU=1
 ORCA_PODS_WS_MEMORY=1Gi
 ORCA_PODS_WS_MEMORY_LIMIT=2Gi
+ORCA_PODS_JIRA_ACCOUNTS="maker:jira-maker:0"
 E
 touch "$T/kubeconfig"
 export PATH="$T/bin:$PATH" ORCA_PODS_KUBECONFIG="$T/kubeconfig" ORCA_PODS_ENV="$T/env.sh" FAKE_LOG="$T/log" FAKE_ROOT="$T/repo" ORCA_CLI_COMMAND="$T/bin/orca-ide"
@@ -45,11 +46,11 @@ estado() { printf '%s' "$1" > "$T/proyecto/scripts/orca-vm/k8s-state.json"; : > 
 abrir() { bash "$R/orca-pod.sh" abrir "$T/proyecto" "$@" 2>"$T/err"; }
 
 estado '{"repoUrl":"https://g/r.git"}'
-check "abrir: environment y projectRoot" "$(abrir --id SC-1-devops --env JIRA_ROL=devops --env COMPANY_AGENT=company-devops)" \
+check "abrir: environment y projectRoot" "$(abrir --id SC-1-devops --env JIRA_ROL=devops --env JIRA_CUENTA=maker --env COMPANY_AGENT=company-devops)" \
   "{\"environment\":\"orca-k8s-pod-sc-1-devops\",\"projectRoot\":\"$T/repo\"}"
 check "abrir: empareja el environment" "$(grep -c '^orca-ide environment add --name orca-k8s-pod-sc-1-devops ' "$FAKE_LOG")" 1
 check "abrir: registra el proyecto en el pod" "$(grep -c "^orca-ide repo add --path $T/repo --environment orca-k8s-pod-sc-1-devops" "$FAKE_LOG")" 1
-check "el rol queda como entorno en el pod" "$(jq -r '.env.COMPANY_AGENT + " " + .env.JIRA_ROL' "$T/repo/.claude/settings.local.json")" "company-devops devops"
+check "el rol queda como entorno en el pod" "$(jq -r '.env.COMPANY_AGENT + " " + .env.JIRA_ROL + " " + .env.JIRA_CUENTA' "$T/repo/.claude/settings.local.json")" "company-devops devops maker"
 check "el settings del rol es 0600" "$(stat -c %a "$T/repo/.claude/settings.local.json")" 600
 check "el settings no ensucia el repo del pod" "$(git -C "$T/repo" status --porcelain)" ""
 check "sin poder escribir el rol: falla sin salida" "$(FAKE_EXEC_FAIL=1 abrir --env COMPANY_AGENT=company-devops || echo error)" error

@@ -113,9 +113,12 @@ jobs:
       - name: un pod por orden (orca-pod.sh), sin repo y con el rol dentro del pod (INFRA-1835)
         run: bash tests/orca-pod.sh
 
+      - name: credencial Jira por rol y gh autenticado en el pod (INFRA-1867)
+        run: bash tests/pod-credenciales.sh
+
       - name: los scripts de la receta se parsean
         run: |
           set -euo pipefail
-          for f in chart/orca-pods/files/recipes/*.sh; do bash -n "$f"; done
+          for f in chart/orca-pods/files/recipes/*.sh image/gh-credencial.sh; do bash -n "$f"; done
           node --check chart/orca-pods/files/agentgateway-auth-proxy.js 2>/dev/null \
             || echo "aviso: node no disponible en el runner; el JS se revisa en el build de la imagen"

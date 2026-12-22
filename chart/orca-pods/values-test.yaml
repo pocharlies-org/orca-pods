@@ -7,8 +7,8 @@ image:
     # Imagen del servidor Orca que construye k8s-orca-pocharlies (su build.yml).
     repository: harbor.lan.e-dani.com/homelab/orca@sha256:7ad6610ea68c703379543df910e6d60afc4b891f5b2e19fe7e47ee42e1bc53e2
   workspace:
-    # Imagen de este repo (su build.yml): run 49541560899 sobre 1c5d65f4 (tag keep-dd62b7bf24db), amd64+arm64.
-    repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:dd62b7bf24dbe992a1354c80809ce6c94fe9cffea0f7d53ce079fdc86a4b28bf
+    # Imagen de este repo (su build.yml): run 51003928510 sobre 965f4ee (tag keep-3116f3bec5ef), amd64+arm64.
+    repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:3116f3bec5ef251cf611d147cb5a724ed13caad8901796caeac41a7d2d5b0787
   kubectl:
     downloadUrl: https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
   # Imagen oficial de Litestream 0.5.14 (digest leído con crane el 14-12).
@@ -103,9 +103,10 @@ hindsight:
     -----END CERTIFICATE-----
 
 # Tokens de git de los pods de workspace, renovados cada 30 min por External Secrets (caducan a 1 h).
-# Lectura: la GitHub App de solo lectura del cto (3818825), solo para charlies-harness.
-# Escritura: la App sc-pocharlies-developer (4654106), reducida en el generador a orca-pods y
-# contents:write, sin pull_requests (security y coordinador, 13-12). El helper elige por ruta.
+# Lectura: la GitHub App de solo lectura del cto (3818825), charlies-harness (alta del harness) y
+# orca-pods (PRs, checks y actions para la puerta; INFRA-1836/INFRA-1867).
+# Escritura: la App sc-pocharlies-developer (4654106), reducida en el generador a orca-pods con
+# contents:write y pull_requests:write (sin workflows; INFRA-1836). El helper y gh eligen por uso.
 git:
   secretName: orca-pods-test-git
   secretKey: token
@@ -114,15 +115,36 @@ git:
     secretKey: token
     repo: pocharlies-org/orca-pods
 
+# INFRA-1867: credencial Jira por rol. Un ExternalSecret por cuenta (items jira-agent-<cuenta> de
+# 1Password, los mismos del MCP); el rol lo resuelve abrir-sesion con registro_roles.cuentas() y
+# pasa JIRA_CUENTA al abrir el pod (sin tabla duplicada en values).
+jira:
+  accounts:
+    maker: {secretName: orca-pods-test-jira-maker, jiraUrl: true}
+    cto: {secretName: orca-pods-test-jira-cto}
+    tech-lead: {secretName: orca-pods-test-jira-tech-lead}
+    architect: {secretName: orca-pods-test-jira-architect, jiraUrl: true}
+    qa: {secretName: orca-pods-test-jira-qa}
+    it: {secretName: orca-pods-test-jira-it, jiraUrl: true}
+    security: {secretName: orca-pods-test-jira-security, jiraUrl: true}
+    pm: {secretName: orca-pods-test-jira-pm}
+    secretaria: {secretName: orca-pods-test-jira-secretaria, jiraUrl: true}
+    supervisor: {secretName: orca-pods-test-jira-supervisor, jiraUrl: true}
+
+
 secretGenerators:
   - kind: GithubAccessToken
     name: orca-pods-test-git
     spec:
       appID: "3818825"
       installID: "134786226"
-      repositories: [charlies-harness]
+      repositories: [charlies-harness, orca-pods]
       permissions:
         contents: read
+        pull_requests: read
+        checks: read
+        statuses: read
+        actions: read
       auth:
         privateKey:
           secretRef:
@@ -136,6 +158,7 @@ secretGenerators:
       repositories: [orca-pods]
       permissions:
         contents: write
+        pull_requests: write
       auth:
         privateKey:
           secretRef:
@@ -146,7 +169,7 @@ harness:
   # Charlies harness (pocharlies-org/charlies-harness, SC-7822): marketplace `charlies-harness`,
   # plugin `harness`. Lo instala su alta.sh al crear el workspace y lo actualiza al retomarlo.
   # INFRA-1868: guarda fijada por despliegue. El marketplace y el alta van a la misma ref inmutable
-  # (SHA de commit, aquí 0.6.85) y autoUpdate queda apagado: ni el marketplace ni una sesión pueden
+  # (SHA de commit, aquí 0.6.94) y autoUpdate queda apagado: ni el marketplace ni una sesión pueden
   # mover la versión de la guarda; cambiarla es un despliegue nuevo (PR de values).
   managedSettings:
     extraKnownMarketplaces:
@@ -154,7 +177,7 @@ harness:
         source:
           source: github
           repo: pocharlies-org/charlies-harness
-          ref: 6ac4b42ff35589affec8930e225deda155107a58
+          ref: 12e1065220c41f6b6a3226a1c768a44d6fbe1f18
         autoUpdate: false
     enabledPlugins:
       harness@charlies-harness: true
@@ -166,7 +189,7 @@ harness:
       CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE: "1"
   setup:
     repoUrl: https://github.com/pocharlies-org/charlies-harness.git
-    ref: 6ac4b42ff35589affec8930e225deda155107a58
+    ref: 12e1065220c41f6b6a3226a1c768a44d6fbe1f18
     script: alta.sh
 
 externalSecrets:
@@ -228,6 +251,91 @@ externalSecrets:
             apiVersion: generators.external-secrets.io/v1alpha1
             kind: GithubAccessToken
             name: orca-pods-test-git-write
+  # INFRA-1867: credenciales Jira por cuenta/rol de los pods de workspace (una por cuenta; los items
+  # jira-agent-* de 1Password son los mismos del MCP). El pod de un rol solo monta la de su cuenta.
+
+  - name: orca-pods-test-jira-maker
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-maker, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-maker, property: api_token}
+      - secretKey: jira_url
+        remoteRef: {key: jira-agent-maker, property: jira_url}
+  - name: orca-pods-test-jira-cto
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-cto, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-cto, property: api_token}
+  - name: orca-pods-test-jira-tech-lead
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-tech-lead, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-tech-lead, property: api_token}
+  - name: orca-pods-test-jira-architect
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-architect, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-architect, property: api_token}
+      - secretKey: jira_url
+        remoteRef: {key: jira-agent-architect, property: jira_url}
+  - name: orca-pods-test-jira-qa
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-qa, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-qa, property: api_token}
+  - name: orca-pods-test-jira-it
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-it, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-it, property: api_token}
+      - secretKey: jira_url
+        remoteRef: {key: jira-agent-it, property: jira_url}
+  - name: orca-pods-test-jira-security
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-security, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-security, property: api_token}
+      - secretKey: jira_url
+        remoteRef: {key: jira-agent-security, property: jira_url}
+  - name: orca-pods-test-jira-pm
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-pm, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-pm, property: api_token}
+  - name: orca-pods-test-jira-secretaria
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-secretaria, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-secretaria, property: api_token}
+      - secretKey: jira_url
+        remoteRef: {key: jira-agent-secretaria, property: jira_url}
+  - name: orca-pods-test-jira-supervisor
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-supervisor, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-supervisor, property: api_token}
+      - secretKey: jira_url
+        remoteRef: {key: jira-agent-supervisor, property: jira_url}
   # Credencial de Hindsight para los pods de workspace (INFRA-1869): la misma de las mesas, sin copia propia.
   - name: orca-pods-test-hindsight
     storeName: onepassword-connect
