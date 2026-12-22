@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # INFRA-1776 (P1): extensiones del daemon. Con los valores por defecto no aparece ninguna; con ellas, cada
-# una llega a su sitio (homePath a ESTADO_HOME y al montaje; claves ssh; alta del harness; extra*; env.sh).
+# una llega a su sitio (homePath a ESTADO_HOME y al montaje; claves ssh; extra*; env.sh).
 # Sin clúster: solo `helm template`.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +29,6 @@ daemon:
   homePath: /home/otro
   pathPrefix: /opt/lanzadores
   sshSecret: {name: claves-ssh}
-  harnessSetup: true
   envSh: {ORCA_ACTIVADOR_URL: "http://activador:8080"}
   podAnnotations: {ejemplo.com/clave: v1}
   shareProcessNamespace: true
@@ -55,13 +54,13 @@ check "por defecto: sin HOME en orca (el de la imagen)" "$(n 'name: HOME$' "$T/d
 check "por defecto: .ssh fuera de la copia" "$(helm template t "$CHART" -f "$T/base.yaml" -s templates/daemon.yaml 2>/dev/null | grep -c 'value: "/logs,/.config/orca/logs,/k8s,/src,/proyectos,/orca/workspaces,/.cache,.ssh"')" 3
 check "por defecto: 30 s para terminar" "$(n 'terminationGracePeriodSeconds: 30$' "$T/def.out")" 1
 check "bases restauradas solo para su dueño, como las crea Orca" "$(n '^              umask 077$' "$T/def.out")" 1
-check "por defecto: sin ssh-claves ni harness-alta" "$(n 'name: (ssh-claves|harness-alta)$' "$T/def.out")" 0
+check "por defecto: sin ssh-claves" "$(n 'name: ssh-claves$' "$T/def.out")" 0
 check "por defecto: sin shareProcessNamespace" "$(n 'shareProcessNamespace' "$T/def.out")" 0
 
 # Con las extensiones.
 check "homePath: ESTADO_HOME en los tres contenedores del estado" "$(grep -A1 'name: ESTADO_HOME$' "$T/ext.out" | grep -c 'value: "/home/otro"')" 3
 check "homePath: HOME del contenedor orca" "$(awk '/- name: orca$/{o=1} o&&/name: HOME$/{getline; print; exit}' "$T/ext.out" | grep -c '"/home/otro"')" 1
-check "homePath: home montado en /home/otro (3 de estado + orca + alta)" "$(n 'mountPath: "/home/otro"' "$T/ext.out")" 5
+check "homePath: home montado en /home/otro (3 de estado + orca)" "$(n 'mountPath: "/home/otro"' "$T/ext.out")" 4
 check "homePath: restauración de bases en el home nuevo" "$(n 'lista=/home/otro/.orca-pods-estado/dbs.txt' "$T/ext.out")" 1
 check "por defecto: Litestream lleva los *.db" "$(grep -A1 'name: ESTADO_BASES$' "$T/def.out" | grep -c 'value: "\*.db"')" 3
 check "state.databases y state.exclude" "$(n 'value: "(.config/orca/\*.db,.codex/\*.sqlite|logs,/.netrc)"' "$T/ext.out")" 6
@@ -70,9 +69,6 @@ check "por defecto: sin affinity" "$(n 'affinity:' "$T/def.out")" 0
 check "affinity" "$(n '^      affinity:$|^          ejemplo: 1$' "$T/ext.out")" 2
 check "sshSecret: init ssh-claves y su Secret" "$(n 'name: ssh-claves$|secretName: claves-ssh$' "$T/ext.out")" 2
 check "sshSecret: ~/.ssh de passwd montado en orca, escribible (known_hosts)" "$(awk '/- name: orca$/{o=1} o&&/name: ssh$/{getline; m=$0; getline; if (m ~ /mountPath: \/home\/orca\/.ssh/ && $0 !~ /readOnly/) print "si"; exit}' "$T/ext.out")" si
-check "harnessSetup: init harness-alta con el script compartido y el repo del harness" "$(n 'name: harness-alta$|recipes/harness-alta.sh|https://example.com/harness.git' "$T/ext.out")" 3
-check "harnessSetup: credencial por el helper compartido" "$(n 'value: /opt/orca-pods/recipes/git-credencial.sh' "$T/ext.out")" 1
-check "harnessSetup: token de git montado en el alta" "$(n 'secretName: git$' "$T/ext.out")" 1
 check "envSh: línea en env.sh" "$(n 'ORCA_ACTIVADOR_URL="http://activador:8080"' "$T/ext-cm.out")" 1
 check "podAnnotations" "$(n 'ejemplo.com/clave: v1' "$T/ext.out")" 1
 check "shareProcessNamespace" "$(n 'shareProcessNamespace: true' "$T/ext.out")" 1
@@ -80,9 +76,12 @@ check "extraVolumes/extraVolumeMounts" "$(n 'name: extra-v$|mountPath: /extra$' 
 check "extraInitContainers/extraContainers" "$(n 'name: extra-(init|sidecar)$' "$T/ext.out")" 2
 check "por defecto: PATH de siempre" "$(n 'value: /opt/orca-pods/bin:/usr/local/bin:/usr/bin:/bin$' "$T/def.out")" 1
 check "pathPrefix delante del PATH" "$(n 'value: /opt/lanzadores:/opt/orca-pods/bin:' "$T/ext.out")" 1
-check "kubeconfig de la ServiceAccount montado para la receta" "$(n 'mountPath: /opt/orca-pods/kubeconfig$' "$T/def.out")" 1
+check "env.sh y kubeconfig de la receta, en una carpeta que el kubelet refresca" "$(grep -A1 'mountPath: /opt/orca-pods/conf$' "$T/def.out" | grep -c 'readOnly: true') $(n 'subPath:' "$T/def.out")" "1 0"
+check "un cambio de los workspaces no recrea el daemon (INFRA-1874)" "$(r -f "$T/base.yaml" --set workspace.pvcSize=30Gi --set harness.setup.ref=v9.9.9 \
+  --set harness.managedSettings.env.X=1 --set-string image.workspace.repository=otra -s templates/daemon.yaml | cmp - "$T/def.out" && echo igual)" igual
+check "el daemon no lleva los managed settings de los workspaces" "$(n 'managed-settings|/etc/claude-code' "$T/def.out")" 0
 check "kubeconfig con el token de la ServiceAccount" "$(n 'tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token$' "$T/ext-cm.out")" 1
-check "k8s-lib.sh exporta ese kubeconfig" "$(grep -c 'ORCA_PODS_KUBECONFIG="${ORCA_PODS_KUBECONFIG:-/opt/orca-pods/kubeconfig}"' "$(dirname "$CHART")/orca-pods/files/recipes/k8s-lib.sh")" 1
+check "k8s-lib.sh exporta ese kubeconfig" "$(grep -c 'ORCA_PODS_KUBECONFIG="${ORCA_PODS_KUBECONFIG:-/opt/orca-pods/conf/kubeconfig}"' "$(dirname "$CHART")/orca-pods/files/recipes/k8s-lib.sh")" 1
 check "Secrets reservados en env.sh: los del daemon, no los que da la instancia" "$(grep -c 'ORCA_PODS_RESERVED_SECRETS="claves-ssh git-otro s3"' "$T/ext-cm.out")" 1
 check "por defecto: replicas 1" "$(n '^  replicas: 1$' "$T/def.out")" 1
 check "replicas 0: instancia parada" "$(helm template t "$CHART" -f "$T/base.yaml" --set daemon.replicas=0 -s templates/daemon.yaml 2>/dev/null | grep -c '^  replicas: 0$')" 1

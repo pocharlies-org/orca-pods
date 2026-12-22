@@ -10,7 +10,6 @@
 {{- $s3 := eq .Values.daemon.state.mode "s3" }}
 {{- $home := .Values.daemon.homePath }}
 {{- $ssh := .Values.daemon.sshSecret }}
-{{- $alta := and .Values.daemon.harnessSetup .Values.harness.setup.repoUrl }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -29,13 +28,10 @@ spec:
       app.kubernetes.io/component: daemon
   template:
     metadata:
+      {{- with .Values.daemon.podAnnotations }}
       annotations:
-        # env.sh va montado con subPath y el kubelet no lo actualiza: un cambio de ConfigMap reinicia
-        # el daemon (los pods de workspace siguen corriendo, C3).
-        checksum/config: {{ include (print $.Template.BasePath "/configmaps.yaml") . | sha256sum }}
-        {{- with .Values.daemon.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-        {{- end }}
+      {{- end }}
       labels:
         {{- include "orca-pods.labels" . | nindent 8 }}
         app.kubernetes.io/component: daemon
@@ -188,36 +184,6 @@ spec:
             - {name: ssh, mountPath: {{ $ssh.mountPath }}}
             - {name: ssh-secreto, mountPath: /opt/orca-pods/ssh-secreto, readOnly: true}
         {{- end }}
-        {{- if $alta }}
-        # Alta del harness también en el daemon (como en los workspaces, in-pod-setup.sh): instala o
-        # actualiza los plugins en el ~/.claude del home antes de que arranquen las mesas.
-        - name: harness-alta
-          image: {{ .Values.image.daemon.repository | quote }}
-          imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
-          command: ["/bin/bash", "/opt/orca-pods/recipes/harness-alta.sh"]
-          env:
-            - {name: HOME, value: {{ $home | quote }}}
-            - {name: HARNESS_SETUP_REPO, value: {{ .Values.harness.setup.repoUrl | quote }}}
-            - {name: HARNESS_SETUP_REF, value: {{ .Values.harness.setup.ref | quote }}}
-            - {name: HARNESS_SETUP_SCRIPT, value: {{ .Values.harness.setup.script | quote }}}
-            {{- if .Values.git.secretName }}
-            - {name: GIT_TOKEN_FILE, value: "/var/run/orca-pods/git/{{ .Values.git.secretKey }}"}
-            - {name: GIT_CONFIG_COUNT, value: "1"}
-            - {name: GIT_CONFIG_KEY_0, value: credential.helper}
-            - {name: GIT_CONFIG_VALUE_0, value: /opt/orca-pods/recipes/git-credencial.sh}
-            {{- end }}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: [ALL]
-          volumeMounts:
-            - {name: home, mountPath: {{ $home | quote }}}
-            - {name: recipes, mountPath: /opt/orca-pods/recipes, readOnly: true}
-            - {name: managed-settings, mountPath: /etc/claude-code, readOnly: true}
-            {{- if .Values.git.secretName }}
-            - {name: git-token, mountPath: /var/run/orca-pods/git, readOnly: true}
-            {{- end }}
-        {{- end }}
         {{- with .Values.daemon.extraInitContainers }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -282,19 +248,13 @@ spec:
             - name: recipes
               mountPath: /opt/orca-pods/recipes
               readOnly: true
+            # La carpeta entera y no fichero a fichero: así el kubelet la refresca y un cambio de los workspaces (imagen,
+            # ref del harness, nodos) vale para el siguiente pod sin recrear el daemon, que cortaría las mesas (INFRA-1874).
             - name: pod-env
-              mountPath: /opt/orca-pods/env.sh
-              subPath: env.sh
-              readOnly: true
-            - name: pod-env
-              mountPath: /opt/orca-pods/kubeconfig
-              subPath: kubeconfig
+              mountPath: /opt/orca-pods/conf
               readOnly: true
             - name: kubectl-bin
               mountPath: /opt/orca-pods/bin
-            - name: managed-settings
-              mountPath: /etc/claude-code
-              readOnly: true
             {{- if $ssh.name }}
             # Escribible: ssh añade a known_hosts.
             - name: ssh
@@ -316,9 +276,6 @@ spec:
             name: {{ .Release.Name }}-env
         - name: kubectl-bin
           emptyDir: {}
-        - name: managed-settings
-          configMap:
-            name: {{ .Release.Name }}-managed-settings
         {{- if $ssh.name }}
         - name: ssh
           emptyDir: {sizeLimit: 1Mi}
@@ -326,12 +283,6 @@ spec:
           secret:
             secretName: {{ $ssh.name }}
             defaultMode: 0400
-        {{- end }}
-        {{- if and $alta .Values.git.secretName }}
-        - name: git-token
-          secret:
-            secretName: {{ .Values.git.secretName }}
-            optional: true
         {{- end }}
         {{- with .Values.daemon.extraVolumes }}
         {{- toYaml . | nindent 8 }}
