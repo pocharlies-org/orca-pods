@@ -4,6 +4,7 @@
 #   orca-pod.sh abrir <carpeta-proyecto> [--id ID] [--env CLAVE=VALOR]...
 #       stdout: {"environment": "<pod>", "projectRoot": "<ruta en el pod>"}. El mismo ID reutiliza el pod.
 #       --env va a .claude/settings.local.json del projectRoot; si no se puede escribir, sale con error.
+#   orca-pod.sh nombre <ID>      el environment que daría `abrir` con ese ID, sin tocar nada
 #   orca-pod.sh cerrar <environment>
 set -euo pipefail
 R="$(cd "$(dirname "$0")" && pwd)"
@@ -65,6 +66,9 @@ PY
     fi
     jq -cn --arg pod "$pod" --arg root "$root" '{environment: $pod, projectRoot: $root}' >&3
     ;;
+  nombre)
+    ORCA_RECIPE_ID=k8s-pod ORCA_VM_INSTANCE_ID="${2:?nombre <ID>}" instance_name >&3
+    ;;
   cerrar)
     pod="${2:?cerrar <environment>}"
     # Solo los pods que abre este script: `cerrar` nunca toca el daemon ni otro recurso del namespace.
@@ -74,5 +78,5 @@ PY
       "$ORCA" environment rm --environment "$pod" >/dev/null
     fi
     ;;
-  *) die "uso: orca-pod.sh abrir <carpeta-proyecto> [--id ID] [--env CLAVE=VALOR]... | cerrar <environment>" ;;
+  *) die "uso: orca-pod.sh abrir <carpeta-proyecto> [--id ID] [--env CLAVE=VALOR]... | nombre <ID> | cerrar <environment>" ;;
 esac
