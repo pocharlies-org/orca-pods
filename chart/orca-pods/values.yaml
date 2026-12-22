@@ -224,6 +224,11 @@ panel:
   # Ruta, en el contenedor del daemon, del fichero con el token compartido del panel. No llega a ningún workspace.
   tokenFile: ""
 
+# Activador de tickets de la casa (INFRA-1870): la receta pone `url` en cada pod de workspace como ACTIVADOR_URL. Con ella el
+# harness le avisa del fin de turno y espera por él la puerta de sus PR. Vacío = el pod no la lleva.
+activador:
+  url: ""
+
 # managed-settings.json de Claude Code, montado en los pods de workspace en
 # /etc/claude-code/managed-settings.json. Aquí va el marketplace del harness y sus plugins.
 # El daemon no lo lleva: sus mesas usan el Claude y el harness de su home (INFRA-1874).

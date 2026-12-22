@@ -141,6 +141,10 @@ check "sin turnoSecret: ni volumen ni token" "$(turno '{}' http://f:1 | grep -c 
 check "turnoSecret: volumen, fichero y FACHADA_URL" \
   "$(turno '{"turnoSecret":"turno-p","gitWriteSecret":"orca-ws-gitw-r","gitWriteRepo":"pocharlies-org/r"}' http://f:1 | awk '/secretName: turno-p/{s=1} /value: \/var\/run\/orca-pods\/turno\/token/{f=1} /value: "http:\/\/f:1"/{u=1} /mountPath: \/var\/run\/orca-pods\/turno/{m=1} END{print s+f+u+m}')" 4
 check "turnoSecret sin fachadaUrl: rechazado" "$(turno '{"turnoSecret":"turno-p","gitWriteSecret":"orca-ws-gitw-r","gitWriteRepo":"pocharlies-org/r"}' '' >/dev/null && echo acepta || echo rechaza)" rechaza
+activador() { ( . "$R/k8s-lib.sh"; exec 1>&3; ORCA_PODS_ACTIVADOR_URL="$1" pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null | grep -A1 'name: ACTIVADOR_URL$' | tail -1 | tr -d ' '; }
+echo '{}' > "$T/state.json"
+check "activador.url: el pod la lleva como ACTIVADOR_URL" "$(activador http://a:1)" 'value:"http://a:1"'
+check "sin activador.url: el pod no la lleva" "$(activador '')" ""
 check "turnoSecret reservado: rechazado" "$(rechaza '{"turnoSecret":"claves-ssh"}')" rechaza
 check "sin el kubeconfig de la SA: la receta no arranca" "$( ( ORCA_PODS_KUBECONFIG="$T/no-existe"; . "$R/k8s-lib.sh"; echo arranca ) 2>/dev/null || echo para)" para
 # INFRA-1869: credencial de Hindsight en el pod (dictamen security §5): por subPath en ~/.hindsight-hooks.env
