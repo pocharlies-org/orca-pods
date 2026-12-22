@@ -57,17 +57,23 @@ litellm:
   secretName: orca-pods-test-litellm
 
 workspace:
-  pvcSize: 20Gi
+  # local-path no impone el tamaño.
+  pvcSize: 10Gi
   # INFRA-1871: atlantic como nodo por defecto (mismo camino que producción, #271): por nodeSelector a un
   # nodo de workspace.localNodes, sin nodeSite; disco local-path + copia a S3. Decisión de Dani (22-12): las
-  # sesiones van a atlantic con disco local y sin preemptible.
+  # sesiones van a atlantic con disco local y `resident` (sin preemptible).
   nodeSelector:
     kubernetes.io/hostname: atlantic
-  # INFRA-1871: techo de CPU de los pods de workspace (C1); el mismo de producción. Sin priorityClassName:
-  # atlantic no lleva preemptible.
+  # INFRA-1871: prioridad resident (preemptionPolicy Never) y CPU de los pods de workspace (cifras del
+  # architect, adjunto 45538 de INFRA-1776); las mismas de producción.
+  priorityClassName: resident
   resources:
+    requests:
+      cpu: 150m
+      memory: 1Gi
     limits:
-      cpu: "4"
+      cpu: "2"
+      memory: 4Gi
   # INFRA-1871: atlantic es nodo local (volumen local-path y copia a S3 al suspender/restaurar al reanudar),
   # sin taint declarado: la receta no escribe toleración. El proyecto lo elige con `nodeSite: atlantic` o por
   # el nodeSelector. Tope de producción por nodo.

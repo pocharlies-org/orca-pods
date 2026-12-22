@@ -98,10 +98,11 @@ V
   cm -f "$CHART/values-test.yaml" > "$T/cm.yaml"
   check "C1 values-test: reserva de memoria 1Gi" "$(envval ORCA_PODS_WS_MEMORY)" 1Gi
   check "C1 values-test: límite de memoria 4Gi sin cambiar" "$(envval ORCA_PODS_WS_MEMORY_LIMIT)" 4Gi
-  check "C1 values-test: request de CPU 250m sin cambiar" "$(envval ORCA_PODS_WS_CPU)" 250m
-  check "C1 values-test: sin priorityClassName (atlantic sin preemptible)" "$(envval ORCA_PODS_PRIORITY_CLASS)" ""
+  check "C1 values-test: request de CPU 150m" "$(envval ORCA_PODS_WS_CPU)" 150m
+  check "C1 values-test: priorityClassName resident" "$(envval ORCA_PODS_PRIORITY_CLASS)" resident
   check "C1 values-test: NODE_SELECTOR a atlantic" "$(envval ORCA_PODS_NODE_SELECTOR)" "kubernetes.io/hostname=atlantic,"
-  check "C1 values-test: limits.cpu de los values" "$(envval ORCA_PODS_WS_CPU_LIMIT)" 4
+  check "C1 values-test: limits.cpu de los values" "$(envval ORCA_PODS_WS_CPU_LIMIT)" 2
+  check "C1 values-test: pvcSize 10Gi" "$(envval ORCA_PODS_PVC_SIZE)" 10Gi
   check "C1 values-test: nodo local atlantic (local-path, sin taint)" "$(envval ORCA_PODS_LOCAL_NODES)" "atlantic|local-path"
   check "C1 values-test: tope por nodo" "$(envval ORCA_PODS_MAX_PODS_PER_NODE)" 16
   cm -f "$CHART/values-test.yaml" --set-string workspace.localNodes.atlantic.taint=role=edge:NoSchedule > "$T/cm.yaml"
