@@ -63,6 +63,15 @@ workspace:
   # probar el paso OVH -> casa por GitOps.
   nodeSelector:
     kubernetes.io/hostname: ubuntu
+  # INFRA-1868: la misma lista fija que fija k8s-orca-pocharlies (tests/test_render.py) y que va en
+  # los values de producción; la receta la recibe por env.sh (ORCA_PODS_FIXED_*_SECRETS).
+  fixedSecrets:
+    dgx-messages:
+      litellmSecret: orca-ws-litellm-messages
+    skirmshop-mails:
+      litellmSecret: orca-ws-litellm-soporte-skirmshop
+      turnoSecret: orca-atlantic-turno
+  repoOwner: pocharlies-org
 
 agentgateway:
   enabled: true
@@ -72,6 +81,9 @@ agentgateway:
   # Cliente propio de esta instancia (dictamen de security, 13-12), declarado en keycloak-next.
   clientId: orca-pods-test-agentgateway
 
+# URL de la fachada para los proyectos con turnoSecret de la lista fija (la misma que producción).
+turno:
+  fachadaUrl: http://orca-atlantic-fachada.paseo.svc.cluster.local:19920
 # Credencial de Hindsight en cada pod de workspace (INFRA-1869, dictamen nota-security-identidad.md §5):
 # la misma credencial compartida de las mesas (item orca-atlantic-home-hindsight-hooks-env) y su CA pública.
 hindsight:
@@ -228,13 +240,17 @@ secretGenerators:
 harness:
   # Charlies harness (pocharlies-org/charlies-harness, SC-7822): marketplace `charlies-harness`,
   # plugin `harness`. Lo instala su alta.sh al crear el workspace y lo actualiza al retomarlo.
+  # INFRA-1868: guarda fijada por despliegue. El marketplace y el alta van a la misma ref inmutable
+  # (SHA de commit, aquí 0.6.85) y autoUpdate queda apagado: ni el marketplace ni una sesión pueden
+  # mover la versión de la guarda; cambiarla es un despliegue nuevo (PR de values).
   managedSettings:
     extraKnownMarketplaces:
       charlies-harness:
         source:
           source: github
           repo: pocharlies-org/charlies-harness
-        autoUpdate: true
+          ref: 6ac4b42ff35589affec8930e225deda155107a58
+        autoUpdate: false
     enabledPlugins:
       harness@charlies-harness: true
     env:
@@ -245,7 +261,7 @@ harness:
       CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE: "1"
   setup:
     repoUrl: https://github.com/pocharlies-org/charlies-harness.git
-    ref: main
+    ref: 6ac4b42ff35589affec8930e225deda155107a58
     script: alta.sh
 
 externalSecrets:

@@ -10,6 +10,8 @@ set -euo pipefail
 name="$(instance_name)"
 repo_url="$(url_del_repo)"
 repo_ref="$(cfg repoRef main)"
+# INFRA-1868: guarda de Secrets antes de crear PVC, Service o pod.
+guarda_secrets_proyecto "$repo_url"
 port="$(cfg port "${ORCA_PODS_PORT:-6767}")"
 pairing="ws://${name}.${NS}.svc.cluster.local:${port}"
 mac="$(mac_node)"
