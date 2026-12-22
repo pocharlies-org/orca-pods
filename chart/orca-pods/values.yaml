@@ -149,6 +149,17 @@ workspace:
       memory: 512Mi
     limits:
       memory: 4Gi
+  # INFRA-1868: lista fija de Secrets de LiteLLM y /orca/turno por repo (nombre del repo de repoUrl).
+  # La receta (k8s-lib.sh, guarda_secrets_proyecto) solo deja que un proyecto pida los suyos; vacío =
+  # ninguno. gitSecret, gitWriteSecret y gitWriteRepo salen del nombre del repo del propio proyecto.
+  # Ejemplo:
+  #   mi-repo: {litellmSecret: mi-litellm}
+  #   otro-repo: {litellmSecret: mi-litellm-otro, turnoSecret: mi-turno}
+  fixedSecrets: {}
+  # Dueño de GitHub de los repos de los proyectos de la instancia: si un proyecto declara Secrets en
+  # su state file, su repoUrl tiene que ser https://github.com/<repoOwner>/<repo> y la escritura de
+  # ese mismo repo. Vacío = no se admiten Secrets declarados.
+  repoOwner: ""
 
 # Proxy local de AgentGateway para los MCP del harness (los MCP de Claude apuntan a 127.0.0.1:8790).
 # Deshabilitado por defecto: actívalo solo si el harness usa AgentGateway.
@@ -197,19 +208,22 @@ hindsight:
 # managed-settings.json de Claude Code, montado en los pods (daemon y workspaces) en
 # /etc/claude-code/managed-settings.json. Aquí va el marketplace del harness y sus plugins.
 # La instalación no la hace la sesión: la hace `harness.setup` al arrancar el pod del workspace.
+# INFRA-1868: en producción la fuente va atada a la misma ref inmutable (SHA de commit o etiqueta)
+# que `harness.setup.ref` y `autoUpdate: false`, para que la guarda no cambie sin despliegue.
 # Ejemplo:
 #   extraKnownMarketplaces:
 #     mi-harness:
-#       source: {source: github, repo: mi-org/mi-marketplace}
-#       autoUpdate: true
+#       source: {source: github, repo: mi-org/mi-marketplace, ref: <sha de 40 hex>}
+#       autoUpdate: false
 #   enabledPlugins:
 #     mi-plugin@mi-harness: true
 #   env: {DISABLE_AUTOUPDATER: "1", FORCE_AUTOUPDATE_PLUGINS: "1"}
 harness:
   managedSettings: {}
   # Alta del harness: en cada arranque del pod de workspace (create y resume) se clona este repo
-  # (con el token de git de la instancia) y se ejecuta su script, que instala los plugins en el
-  # ~/.claude del PVC si faltan y, si ya están, solo los actualiza. Vacío = sin alta.
+  # (con el token de git de la instancia) en `ref` y se ejecuta su script, que instala los plugins en
+  # el ~/.claude del PVC si faltan y, si ya están, solo los actualiza. Vacío = sin alta.
+  # `ref` admite rama, etiqueta o SHA de commit; en producción va fijada a una ref inmutable.
   setup:
     repoUrl: ""
     ref: main

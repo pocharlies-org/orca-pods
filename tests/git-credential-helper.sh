@@ -30,9 +30,15 @@ mapfile -t envs < <(printf '%s\n' "$manifest" | awk -v here="$here" '
 echo lectura >"$tmp/read"
 echo escritura >"$tmp/write"
 fill() {
-  printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$1" \
+  printf 'protocol=%s\nhost=%s\npath=%s\n\n' "${2:-https}" "${3:-github.com}" "$1" \
     | env -i PATH="$PATH" HOME="$tmp" "${envs[@]}" GIT_TOKEN_FILE="$tmp/read" GIT_WRITE_TOKEN_FILE="$tmp/write" \
         git credential fill | sed -n 's/^password=//p'
+}
+# Lo que contesta el helper directamente a un servidor u otro esquema: tiene que ser nada.
+helper() {
+  printf 'protocol=%s\nhost=%s\npath=pocharlies-org/orca-pods.git\n\n' "$1" "$2" \
+    | env -i PATH="$PATH" HOME="$tmp" "${envs[@]}" GIT_TOKEN_FILE="$tmp/read" GIT_WRITE_TOKEN_FILE="$tmp/write" \
+        bash "$here/chart/orca-pods/files/recipes/git-credencial.sh"
 }
 
 fail=0
@@ -45,4 +51,12 @@ check pocharlies-org/orca-pods escritura
 check pocharlies-org/charlies-harness.git lectura
 check pocharlies-org/orca-pods-otro.git lectura
 check otra-org/orca-pods.git lectura
+# INFRA-1868: otro servidor u otro esquema no recibe token.
+check_host() {
+  local got; got="$(helper "$1" "$2")"
+  if [ -z "$got" ]; then echo "ok   $1 $2 -> sin token"; else echo "FAIL $1 $2 -> '$got' (esperado vacío)"; fail=1; fi
+}
+check_host https evil.example
+check_host http github.com
+check_host https github.com.evil.example
 exit "$fail"

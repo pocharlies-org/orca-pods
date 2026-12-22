@@ -115,13 +115,16 @@ ORCA_PODS_GIT_SECRET=git-instancia
 ORCA_PODS_GIT_WRITE_SECRET=gitw-instancia
 ORCA_PODS_GIT_WRITE_REPO=org/instancia
 ORCA_PODS_LITELLM_SECRET=litellm-instancia
+ORCA_PODS_FIXED_LITELLM_SECRETS="r=litellm-p"
+ORCA_PODS_FIXED_TURNO_SECRETS="r=turno-p"
+ORCA_PODS_REPO_OWNER=pocharlies-org
 E
-secretos() { ( . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null \
+secretos() { ( . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://github.com/pocharlies-org/r.git main 6767 ws://x ) 2>/dev/null \
   | awk '/secretName:/{print $2} /- name: ANTHROPIC_AUTH_TOKEN/{a=1} a&&/name: litellm/{print $2; a=0} /- name: GIT_WRITE_REPO$/{w=1} w&&/value:/{gsub(/"/,"",$2); print $2; w=0}' | sort -u | tr '\n' ' '; }
 echo '{"repoUrl":"x"}' > "$T/state.json"
 check "sin override: los Secrets de la instancia" "$(secretos)" "git-instancia gitw-instancia litellm-instancia org/instancia "
-echo '{"repoUrl":"x","gitSecret":"git-p","gitWriteSecret":"gitw-p","gitWriteRepo":"org/p","litellmSecret":"litellm-p"}' > "$T/state.json"
-check "override del proyecto: sus Secrets, ninguno de la instancia" "$(secretos)" "git-p gitw-p litellm-p org/p "
+echo '{"repoUrl":"https://github.com/pocharlies-org/r.git","gitSecret":"orca-ws-git-r","gitWriteSecret":"orca-ws-gitw-r","gitWriteRepo":"pocharlies-org/r","litellmSecret":"litellm-p"}' > "$T/state.json"
+check "override del proyecto: sus Secrets, ninguno de la instancia" "$(secretos)" "litellm-p orca-ws-git-r orca-ws-gitw-r pocharlies-org/r "
 # Lo del state file va tal cual al YAML del pod: nombres DNS-1123, <owner>/<repo>, sin comillas ni saltos.
 rechaza() { echo "$1" > "$T/state.json"; ( . "$R/k8s-lib.sh"; pod_manifest n1 "${2:-https://g/r}" main 6767 ws://x >/dev/null ) 2>/dev/null && echo acepta || echo rechaza; }
 check "Secret con mayúsculas o comillas: rechazado" "$(rechaza '{"gitSecret":"Git\"x"}')" rechaza
@@ -130,13 +133,14 @@ check "repoUrl con comillas: rechazado" "$(rechaza '{}' 'https://g/r"x')" rechaz
 check "repoUrl con salto de línea: rechazado" "$(rechaza '{}' "$(printf 'https://g/r\nx: 1')")" rechaza
 echo 'ORCA_PODS_RESERVED_SECRETS="orca-home claves-ssh"' >> "$T/env.sh"
 check "Secret reservado del daemon: rechazado" "$(rechaza '{"litellmSecret":"orca-home"}')" rechaza
-check "valores válidos: aceptados" "$(rechaza '{"gitSecret":"git-p.v1","gitWriteRepo":"org/p.x_y"}')" acepta
+check "valores válidos: aceptados" \
+  "$(rechaza '{"repoUrl":"https://github.com/pocharlies-org/p.x-y.git","gitSecret":"orca-ws-git-p.x-y","gitWriteSecret":"orca-ws-gitw-p.x-y","gitWriteRepo":"pocharlies-org/p.x-y"}' 'https://github.com/pocharlies-org/p.x-y.git')" acepta
 # Token de /orca/turno: solo el proyecto que lo pide, como fichero, con FACHADA_URL; sin URL, no arranca.
-turno() { echo "$1" > "$T/state.json"; ( . "$R/k8s-lib.sh"; exec 1>&3; ORCA_PODS_FACHADA_URL="$2" pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null; }
+turno() { echo "$1" > "$T/state.json"; ( . "$R/k8s-lib.sh"; exec 1>&3; ORCA_PODS_FACHADA_URL="$2" pod_manifest n1 https://github.com/pocharlies-org/r.git main 6767 ws://x ) 2>/dev/null; }
 check "sin turnoSecret: ni volumen ni token" "$(turno '{}' http://f:1 | grep -c 'turno')" 0
 check "turnoSecret: volumen, fichero y FACHADA_URL" \
-  "$(turno '{"turnoSecret":"turno-p"}' http://f:1 | awk '/secretName: turno-p/{s=1} /value: \/var\/run\/orca-pods\/turno\/token/{f=1} /value: "http:\/\/f:1"/{u=1} /mountPath: \/var\/run\/orca-pods\/turno/{m=1} END{print s+f+u+m}')" 4
-check "turnoSecret sin fachadaUrl: rechazado" "$(turno '{"turnoSecret":"turno-p"}' '' >/dev/null && echo acepta || echo rechaza)" rechaza
+  "$(turno '{"turnoSecret":"turno-p","gitWriteSecret":"orca-ws-gitw-r","gitWriteRepo":"pocharlies-org/r"}' http://f:1 | awk '/secretName: turno-p/{s=1} /value: \/var\/run\/orca-pods\/turno\/token/{f=1} /value: "http:\/\/f:1"/{u=1} /mountPath: \/var\/run\/orca-pods\/turno/{m=1} END{print s+f+u+m}')" 4
+check "turnoSecret sin fachadaUrl: rechazado" "$(turno '{"turnoSecret":"turno-p","gitWriteSecret":"orca-ws-gitw-r","gitWriteRepo":"pocharlies-org/r"}' '' >/dev/null && echo acepta || echo rechaza)" rechaza
 check "turnoSecret reservado: rechazado" "$(rechaza '{"turnoSecret":"claves-ssh"}')" rechaza
 check "sin el kubeconfig de la SA: la receta no arranca" "$( ( ORCA_PODS_KUBECONFIG="$T/no-existe"; . "$R/k8s-lib.sh"; echo arranca ) 2>/dev/null || echo para)" para
 # INFRA-1869: credencial de Hindsight en el pod (dictamen security §5): por subPath en ~/.hindsight-hooks.env
