@@ -169,7 +169,7 @@ harness:
   # Charlies harness (pocharlies-org/charlies-harness, SC-7822): marketplace `charlies-harness`,
   # plugin `harness`. Lo instala su alta.sh al crear el workspace y lo actualiza al retomarlo.
   # INFRA-1868: guarda fijada por despliegue. El marketplace y el alta van a la misma ref inmutable
-  # (SHA de commit, aquí 0.6.85) y autoUpdate queda apagado: ni el marketplace ni una sesión pueden
+  # (SHA de commit, aquí 0.6.94) y autoUpdate queda apagado: ni el marketplace ni una sesión pueden
   # mover la versión de la guarda; cambiarla es un despliegue nuevo (PR de values).
   managedSettings:
     extraKnownMarketplaces:
@@ -177,7 +177,7 @@ harness:
         source:
           source: github
           repo: pocharlies-org/charlies-harness
-          ref: 6ac4b42ff35589affec8930e225deda155107a58
+          ref: 12e1065220c41f6b6a3226a1c768a44d6fbe1f18
         autoUpdate: false
     enabledPlugins:
       harness@charlies-harness: true
@@ -189,7 +189,7 @@ harness:
       CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE: "1"
   setup:
     repoUrl: https://github.com/pocharlies-org/charlies-harness.git
-    ref: 6ac4b42ff35589affec8930e225deda155107a58
+    ref: 12e1065220c41f6b6a3226a1c768a44d6fbe1f18
     script: alta.sh
 
 externalSecrets:
