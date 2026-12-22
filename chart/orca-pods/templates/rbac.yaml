@@ -32,6 +32,11 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-daemon
+{{- with .Values.recipeClient }}
+  - kind: ServiceAccount
+    name: {{ required "recipeClient.serviceAccount es obligatorio" .serviceAccount }}
+    namespace: {{ .namespace }}
+{{- end }}
 
 {{- if .Values.macs.configNamespace }}
 ---

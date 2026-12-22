@@ -1,4 +1,11 @@
 {{/*
+  Lo que la receta necesita donde corre (sus scripts y env.sh), en el namespace del release y, con recipeClient, también en el
+  de ese cliente: un volumen no cruza namespaces. `ns` vacío = el del release.
+*/}}
+{{- define "orca-pods.receta" -}}
+{{- $ns := .ns -}}
+{{- with .raiz -}}
+{{/*
   Los scripts de la receta viajan con el chart (carpeta files/recipes) y se montan en el daemon
   en /opt/orca-pods/recipes. Cada proyecto los referencia desde su orca.yaml por esa ruta.
 */}}
@@ -6,6 +13,9 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ .Release.Name }}-recipes
+  {{- with $ns }}
+  namespace: {{ . }}
+  {{- end }}
   labels:
     {{- include "orca-pods.labels" . | nindent 4 }}
 data:
@@ -20,6 +30,9 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ .Release.Name }}-env
+  {{- with $ns }}
+  namespace: {{ . }}
+  {{- end }}
   labels:
     {{- include "orca-pods.labels" . | nindent 4 }}
 data:
@@ -125,6 +138,15 @@ data:
     ORCA_PODS_RESERVED_SECRETS={{ $out | uniq | sortAlpha | join " " | quote }}
 {{- range $k, $v := .Values.daemon.envSh }}
     {{ $k }}={{ $v | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+{{ include "orca-pods.receta" (dict "raiz" . "ns" "") }}
+{{- if .Values.recipeClient }}
+{{- $ns := required "recipeClient.namespace es obligatorio" .Values.recipeClient.namespace }}
+{{- if eq $ns .Release.Namespace }}{{ fail "recipeClient.namespace es el del release: su daemon ya tiene la receta" }}{{ end }}
+---
+{{ include "orca-pods.receta" (dict "raiz" . "ns" $ns) }}
 {{- end }}
 ---
 {{/*

@@ -26,6 +26,11 @@ namespace:
   # sin PSA, un values envenenado podría crear uno privileged). Vacío = no se renderiza.
   psaEnforce: ""
 
+# Otro daemon de Orca, fuera de este namespace, que también abre aquí sus workspaces (INFRA-1886): {namespace, serviceAccount}.
+# Recibe en su namespace copia de los ConfigMaps de la receta (`<release>-recipes` y `<release>-env`), que monta él en
+# /opt/orca-pods/recipes y /opt/orca-pods/conf, y su ServiceAccount entra en el RoleBinding de la receta. Vacío = ninguno.
+recipeClient: {}
+
 # Workspaces en nodos dedicados a Macs (taint dedicated=mac): un proyecto con `nodeSite` en su state
 # file lanza su workspace en ese nodo, con volumen local (al suspender se copia a S3 y se borra; exige
 # daemon.state.mode=s3), solo si el ConfigMap del panel lo permite:
