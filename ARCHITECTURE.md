@@ -17,6 +17,10 @@ un pod por workspace»).
   que el kubelet refresca, y valen para el siguiente pod de workspace. `estado.py` entra con el siguiente
   arranque del daemon y el proxy con el siguiente pod de workspace. `managed-settings.json` solo va en los workspaces: con él, las mesas del
   daemon se quedarían en la ref fija del harness.
+  Con `recipeClient` (INFRA-1886) otro daemon de Orca, de otro namespace, abre aquí sus workspaces: la plantilla
+  `orca-pods.receta` pinta también en su namespace los ConfigMaps de los scripts y de `env.sh`, iguales a los del release, y
+  su ServiceAccount entra en el RoleBinding de la receta. Los pods, los PVC y los Secrets siguen solo en el namespace del
+  release. En esta casa es el `orca-atlantic` de hoy (ns `paseo`) hasta que lo sustituya el daemon del chart.
 - `chart/orca-pods/files/recipes/` — los scripts de la receta (contrato de Orca: `create`,
   `suspend`, `resume`, `destroy` + `in-pod-setup.sh` + `k8s-lib.sh`). stdout reservado al JSON de
   la receta. Sin valores de clúster: leen `env.sh` (ConfigMap del chart) y el state file del proyecto.
@@ -142,11 +146,10 @@ un pod por workspace»).
   `x86-host-runtime-pocharlies`); ExternalSecrets con un store (opcional, por values).
 - **Hacia dentro**: la Application `orca-pods-test` de `k8s-gitops-pocharlies` (tronco
   `deploy/prod`) instala la instancia de prueba en el namespace `orca-pods-test` con
-  `chart/orca-pods/values-test.yaml`. Los proyectos que declaren la receta (piloto en
-  `examples/`). Ningún otro consumidor hoy.
+  `chart/orca-pods/values-test.yaml`, y `orca-atlantic-pods` la de producción en `orca` con los values de
+  `k8s-orca-pocharlies`. Los proyectos que declaren la receta (piloto en `examples/`).
 - **No es**: un operador/controlador propio (la receta es la extensión oficial de Orca), ni una
   copia de la fachada ni de los contratos de orca-atlantic, ni el harness (otro repo: Charlies harness).
-  `orca-atlantic` y `paseo-home` no dependen de este repo ni este de ellos.
 
 ## Secretos
 
