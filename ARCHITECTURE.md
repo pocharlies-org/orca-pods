@@ -189,7 +189,11 @@ Ninguna credencial en imágenes, chart, scripts ni commits (C6). Los pods leen S
 desde values (`litellm.secretName`, `agentgateway.secretName`), referenciados con `optional: true`
 para que un secreto pendiente no impida arrancar. Los `ExternalSecret` los renderiza el chart desde
 `values.externalSecrets` (store por nombre, `deletionPolicy: Retain`; `refreshInterval` para los
-que deben renovarse) y los generadores desde `values.secretGenerators`. El token de git
+que deben renovarse) y los generadores desde `values.secretGenerators`. La ServiceAccount de los
+workspaces no monta su token (`automountServiceAccountToken: false`), salvo uno proyectado de una hora en
+`/var/run/orca-pods/modelos`, en solo lectura: el plugin harness lee con él el modelo de cada subagente, en el
+ConfigMap `control-nexus/model-routing`. Su permiso es solo ese `get` y vive en dgx-infra
+(`k8s/control-nexus/dashboard-model-routing-rbac.yaml`, DGX-2449). Los pods de copia no lo llevan. El token de git
 (`git.secretName`) se monta como volumen en cada pod de workspace, no como env: en la casa es un
 token de instalación de GitHub App (`GithubAccessToken`, 1 h, renovado cada 30 min) acotado a los
 repos y a `contents: read` (más `pull_requests`, `checks`, `statuses` y `actions: read` para la puerta con `gh`),
