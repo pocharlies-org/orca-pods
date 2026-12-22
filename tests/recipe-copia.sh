@@ -42,9 +42,8 @@ case "$1 $2" in
       *jira-cuenta*) awk -F'"' '/jira-cuenta:/{print $2}' "$f";;
       *) printf '%s' "$3";;
     esac;;
-  "get pods") printf '{"items":[]}';;
   "get pod")
-    case "$*" in *status.phase*) case "$3" in *-reclamar) printf '%s' "$FAKE_COPIA";; *) printf Succeeded;; esac;; *) exit 1;; esac;;
+    case "$*" in *status.phase*) printf '%s' "$FAKE_COPIA";; *) exit 1;; esac;;
   "delete pod"|"delete pvc")
     [ "$2" = pvc ] && rm -f "$E/PersistentVolumeClaim-$3" "$E/nodo-$3" || rm -f "$E/Pod-$3";;
   exec*) case "$*" in *recipe.json*) printf '{"pairingCode":"orca://pair?code=x","projectRoot":"/home/orca/repo"}\n';; esac;;

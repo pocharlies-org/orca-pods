@@ -9,9 +9,10 @@ un pod por workspace»).
 
 ## Componentes
 
-- `chart/orca-pods/` — el chart. Plantillas: StatefulSet + Service del daemon, SA/Role/RoleBinding
-  (el Role mínimo de la receta, solo en el namespace; con `macs.configNamespace`, además un Role de solo
-  `get` sobre un ConfigMap del panel), ConfigMaps (scripts de la receta, `env.sh`
+- `chart/orca-pods/` — el chart. Plantillas: StatefulSet + Service del daemon, SA/Role/RoleBinding y,
+  con `workspace.localNodes`, ClusterRole/ClusterRoleBinding de solo `get` sobre esos nodos (el Role de
+  la receta, en el namespace; con `macs.configNamespace`, además un Role de solo `get` sobre un ConfigMap
+  del panel), ConfigMaps (scripts de la receta, `env.sh`
   con lo del clúster, `managed-settings.json`, proxy de AgentGateway) y ExternalSecrets por values.
   Un cambio de ConfigMap no recrea el daemon (INFRA-1874): `env.sh` y los scripts se montan como carpetas,
   que el kubelet refresca, y valen para el siguiente pod de workspace. `estado.py` entra con el siguiente
@@ -19,7 +20,7 @@ un pod por workspace»).
   daemon se quedarían en la ref fija del harness.
   Con `recipeClient` (INFRA-1886) otro daemon de Orca, de otro namespace, abre aquí sus workspaces: la plantilla
   `orca-pods.receta` pinta también en su namespace los ConfigMaps de los scripts y de `env.sh`, iguales a los del release, y
-  su ServiceAccount entra en el RoleBinding de la receta. Los pods, los PVC y los Secrets siguen solo en el namespace del
+  su ServiceAccount entra en el RoleBinding y el ClusterRoleBinding de la receta. Los pods, los PVC y los Secrets siguen solo en el namespace del
   release. En esta casa es el `orca-atlantic` de hoy (ns `paseo`) hasta que lo sustituya el daemon del chart.
 - `chart/orca-pods/files/recipes/` — los scripts de la receta (contrato de Orca: `create`,
   `suspend`, `resume`, `destroy` + `in-pod-setup.sh` + `k8s-lib.sh`). stdout reservado al JSON de
@@ -176,7 +177,7 @@ un pod por workspace»).
   el sidecar no llegó a subir con `estado.py subir` (mismo bucket y credencial que el estado del daemon,
   `<prefijo>/workspaces/<nombre>`) y el PVC se borra solo
   si la subida sale; si falla, no se borra (con `local-path` borrarlo destruiría los datos), el error
-  dice que la copia no salió y que el volumen se queda en el nodo, y `resume` solo vale allí. Al
+  dice que la copia no salió y que el volumen se queda en el nodo, y `resume` solo vale en ese nodo mientras responda. Al
   reanudarlo, el pod lleva un initContainer `estado.py restaurar` y el workspace vuelve donde caiga
   (ese nodo u otro); la marca `.orca-pods-estado/restaurado` dentro del volumen (fuera de la copia)
   decide si restaura: una restauración cortada se repite entera y un home ya bueno no se pisa con una
