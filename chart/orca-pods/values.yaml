@@ -216,6 +216,14 @@ hindsight:
   # CA de Hindsight (PEM, pública; no es un secreto). Vacío = sin ConfigMap ni CA montada.
   caBundle: ""
 
+# Panel de sesiones de la casa (INFRA-1873): con `url`, cada pod de workspace le sirve sus sesiones de Claude en el
+# puerto `exportador`, con el programa que da el propio panel (`<url>/exportador.py`) y un token que solo abre ese pod,
+# derivado del compartido. Vacío = los pods no exponen nada.
+panel:
+  url: ""
+  # Ruta, en el contenedor del daemon, del fichero con el token compartido del panel. No llega a ningún workspace.
+  tokenFile: ""
+
 # managed-settings.json de Claude Code, montado en los pods de workspace en
 # /etc/claude-code/managed-settings.json. Aquí va el marketplace del harness y sus plugins.
 # El daemon no lo lleva: sus mesas usan el Claude y el harness de su home (INFRA-1874).

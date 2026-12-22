@@ -99,6 +99,8 @@ data:
     ORCA_PODS_HINDSIGHT_SECRET={{ .Values.hindsight.secretName | quote }}
     ORCA_PODS_HINDSIGHT_SECRET_KEY={{ .Values.hindsight.secretKey | quote }}
     ORCA_PODS_HINDSIGHT_CA_CM={{ if .Values.hindsight.caBundle }}{{ .Release.Name }}-hindsight-ca{{ end }}
+    ORCA_PODS_PANEL_URL={{ .Values.panel.url | quote }}
+    ORCA_PODS_PANEL_TOKEN_FILE={{ .Values.panel.tokenFile | quote }}
     ORCA_PODS_HARNESS_SETUP_REPO={{ .Values.harness.setup.repoUrl | quote }}
     ORCA_PODS_HARNESS_SETUP_REF={{ .Values.harness.setup.ref | quote }}
     ORCA_PODS_HARNESS_SETUP_SCRIPT={{ .Values.harness.setup.script | quote }}

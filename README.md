@@ -89,6 +89,13 @@ diciendo cómo cerrarlo, y `resume` recupera la pareja de las anotaciones. `gh` 
 que lee el token de lectura o de escritura del proyecto en cada uso (`gh pr create --draft` y
 `gh pr ready` con el de escritura; `gh pr checks` y `company-aprobar estado` con el de lectura).
 
+## Panel de sesiones
+
+Con `panel.url` y `panel.tokenFile`, cada pod de workspace sirve al panel de la casa las sesiones de Claude que viven en
+su disco: descarga el exportador del propio panel (`<url>/exportador.py`) y lo deja en el puerto `exportador` (19915),
+que es por el que el panel descubre el pod. El token es propio de cada pod (HMAC-SHA256 del compartido con su nombre): el
+compartido se queda en el daemon. Si el panel no contesta, la sesión arranca igual. Sin `panel.url` no se expone nada.
+
 ## Prueba en esta casa
 
 Application `orca-pods-test` (repo `k8s-gitops-pocharlies`, tronco `deploy/prod`) instala el chart

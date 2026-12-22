@@ -106,7 +106,10 @@ un pod por workspace»).
    corre en create y en resume; `harness-alta.sh` trae solo esa ref (`fetch --depth 1`), hace checkout
    de ella y registra el marketplace en la misma ref como `owner/repo#ref`, la forma que casa con
    `extraKnownMarketplaces`, fijada en producción junto a `autoUpdate` apagado, INFRA-1868)
-   y arranca `orca-ide serve --recipe-json`; el JSON queda en `~/.orca/recipe.json`.
+   y arranca `orca-ide serve --recipe-json`; el JSON queda en `~/.orca/recipe.json`. Con `panel.url`
+   deja además en marcha el exportador de sesiones del panel (`<url>/exportador.py`, puerto `exportador`,
+   token derivado por pod en `panel_pod_vars`; INFRA-1873): el panel observa los pods del namespace y lee
+   de ahí las sesiones, que viven en el PVC del workspace.
 3. El script lo lee por `kubectl exec`, añade `userData` (`resourceId`, `namespace`, `pvcName`) y lo
    devuelve a Orca. El emparejamiento va por el Service interno del pod
    (`ws://<pod>.<ns>.svc.cluster.local:<puerto>`).
@@ -133,7 +136,8 @@ un pod por workspace»).
   tope, y le pone la label `orca-pods/mac-workspace=true` que exige la ClusterPolicy
   `mac-dedicated-only` de k8s-infra;
   LiteLLM o cualquier puerta compatible con Anthropic (`litellm.baseUrl`); AgentGateway + Keycloak
-  opcionales (`agentgateway.*`); ExternalSecrets con un store (opcional, por values).
+  opcionales (`agentgateway.*`); un panel de sesiones opcional (`panel.*`; en esta casa, `claude-rc-status` de
+  `x86-host-runtime-pocharlies`); ExternalSecrets con un store (opcional, por values).
 - **Hacia dentro**: la Application `orca-pods-test` de `k8s-gitops-pocharlies` (tronco
   `deploy/prod`) instala la instancia de prueba en el namespace `orca-pods-test` con
   `chart/orca-pods/values-test.yaml`. Los proyectos que declaren la receta (piloto en
@@ -174,7 +178,8 @@ del pod. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`, el real q
   copia hostil, bases SQLite, workspaces y que las rutas de repos del exclude no entran en la copia).
   `tests/chart-daemon.sh`: las extensiones del daemon (por defecto ninguna aparece; con ellas, cada
   una llega a su sitio) y `helm lint` con todas. `tests/recipe-mac.sh` cubre además los Secrets por
-  proyecto de la receta. `tests/pod-credenciales.sh` cubre la credencial Jira por rol y el envoltorio de gh.
+  proyecto de la receta y `tests/recipe-panel.sh`, el exportador de sesiones con un panel de mentira.
+  `tests/pod-credenciales.sh` cubre la credencial Jira por rol y el envoltorio de gh.
 - `.github/workflows/build.yml`: imagen de workspace al registro (buildkitd del clúster, patrón de
   la casa) + tag `keep-<digest12>`. El pin del digest en `values-test.yaml` es por PR, no automático.
 - `.github/workflows/pr-review.yml`: juez de la casa (advisory).

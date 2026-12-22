@@ -433,8 +433,9 @@ pod_manifest() {
   # INFRA-1868: ata los Secrets del proyecto a su repo y a la lista fija de la instancia.
   guarda_secrets_proyecto "$repo_url"
   local ORCA_PODS_GIT_SECRET="$g" ORCA_PODS_GIT_WRITE_SECRET="$gw" ORCA_PODS_GIT_WRITE_REPO="$gwr" ORCA_PODS_LITELLM_SECRET="$ll" ORCA_PODS_TURNO_SECRET="$tu"
-  local h_mount h_vol
+  local h_mount h_vol p_env p_port
   hindsight_pod_vars
+  panel_pod_vars "$name"
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""
   [ -n "$(mac_node)" ] && mac_label='    orca-pods/mac-workspace: "true"'
@@ -671,10 +672,10 @@ ${sc_yaml}
         - name: ORCA_PODS_PORT
           value: "${port}"
         - name: PAIRING_ADDRESS
-          value: "${pairing}"${env_extra}
+          value: "${pairing}"${env_extra}${p_env}
       ports:
         - name: ws
-          containerPort: ${port}
+          containerPort: ${port}${p_port}
       readinessProbe:
         tcpSocket:
           port: ws
@@ -809,6 +810,28 @@ hindsight_pod_vars() {
         name: ${ca}
         defaultMode: 0440"
   fi
+}
+
+# panel_pod_vars <nombre>
+# INFRA-1873: con ORCA_PODS_PANEL_URL el pod sirve sus sesiones al panel de la casa en el puerto `exportador`
+# (in-pod-setup.sh), que es por el que el panel lo descubre. Su token solo abre este pod: HMAC-SHA256 del compartido con el
+# nombre del pod; el compartido no sale del daemon. Deja p_env/p_port en el llamante (pod_manifest las declara locales).
+panel_pod_vars() {
+  p_env="" p_port=""
+  [ -n "${ORCA_PODS_PANEL_URL:-}" ] || return 0
+  local tok
+  tok="$(python3 -I -c 'import hmac, sys
+clave = open(sys.argv[1]).read().strip().encode() or sys.exit("token vacío")
+print(hmac.new(clave, sys.argv[2].encode(), "sha256").hexdigest())' "${ORCA_PODS_PANEL_TOKEN_FILE:-}" "$1")" \
+    || die "sin el token del panel (panel.tokenFile): ${ORCA_PODS_PANEL_TOKEN_FILE:-vacío}"
+  p_env="
+        - name: ORCA_PODS_PANEL_URL
+          value: \"${ORCA_PODS_PANEL_URL}\"
+        - name: ORCA_PODS_PANEL_TOKEN
+          value: \"${tok}\""
+  p_port="
+        - name: exportador
+          containerPort: 19915"
 }
 
 # userData de la receta: identifica el recurso para suspend/resume/destroy.
