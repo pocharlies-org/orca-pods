@@ -450,6 +450,7 @@ ws_s3_env() {
         - {name: ESTADO_PUT_TIMEOUT, value: "${ORCA_PODS_WS_S3_PUT_TIMEOUT}"}
         - {name: ESTADO_HILOS, value: "${ORCA_PODS_WS_S3_THREADS:-1}"}
         - {name: ESTADO_LIMITE, value: "${ORCA_PODS_WS_S3_RATE_LIMIT:-20M}"}
+        - {name: ESTADO_RESTAURAR_HILOS, value: "1"}
         - name: LITESTREAM_ACCESS_KEY_ID
           valueFrom: {secretKeyRef: {name: "${ORCA_PODS_WS_S3_SECRET}", key: LITESTREAM_ACCESS_KEY_ID}}
         - name: LITESTREAM_SECRET_ACCESS_KEY
@@ -846,6 +847,9 @@ pod_manifest() {
       command: [\"python3\", \"-I\", \"/opt/orca-pods/estado/estado.py\", \"restaurar\"]
       env:
 $(ws_s3_env "$name")
+      resources:
+        limits:
+          memory: 512Mi
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:

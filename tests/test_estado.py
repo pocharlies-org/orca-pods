@@ -827,6 +827,161 @@ def prueba_firma_de_ovh():
     assert consultas and all(q == sorted(q) for q in consultas), consultas
 
 
+def prueba_restaurar_acotado():
+    """INFRA-1899: ESTADO_RESTAURAR_HILOS fija solo el paralelismo de la restauración (abrir_copia); las tandas
+    de deltas se agrupan por bytes comprimidos conservando el orden y la subida sigue con HILOS."""
+    m = cargar(ESTADO_RESTAURAR_HILOS="1")
+    assert m.HILOS_RESTAURAR == 1 and m.HILOS == min(8, os.cpu_count() or 1), (m.HILOS_RESTAURAR, m.HILOS)
+    assert cargar().HILOS_RESTAURAR == m.HILOS, "sin la variable, la restauración usa HILOS"
+    assert cargar(ESTADO_RESTAURAR_HILOS="999").HILOS_RESTAURAR == m.HILOS, "no pasa de HILOS"
+    assert cargar(ESTADO_RESTAURAR_HILOS="0").HILOS_RESTAURAR == 1
+
+    def tar_gz(ficheros):
+        b = io.BytesIO()
+        with tarfile.open(fileobj=b, mode="w:gz") as t:
+            for rel, datos in ficheros.items():
+                info = tarfile.TarInfo(rel)
+                info.size, info.mode, info.mtime = len(datos), 0o644, 1700000000
+                t.addfile(info, io.BytesIO(datos))
+        return b.getvalue()
+
+    def copia(prefijo, base, deltas):
+        m = {"version": 1, "escritor": "x", "base": [], "deltas": [], "dbs": []}
+        for i in range(base):
+            datos = tar_gz({"base-{}/f{}".format(i, i): b"x" * 100})
+            objeto = "objetos/g/b{:05d}.tar.gz".format(i)
+            objetos["/b/{}/{}".format(prefijo, objeto)] = (datos, '"e"')
+            m["base"].append([objeto, len(datos)])
+        for i, tam in enumerate(deltas):
+            datos = tar_gz({"deltas-{}/f{}".format(i, i): b"x" * 100})
+            objeto = "objetos/g/d{:05d}.tar.gz".format(i)
+            objetos["/b/{}/{}".format(prefijo, objeto)] = (datos, '"e"')
+            m["deltas"].append([objeto, tam])
+        return m
+
+    def espiar(m, eventos):
+        reales = {}
+        for nombre in ("ProcessPoolExecutor", "ThreadPoolExecutor"):
+            real = getattr(m.concurrent.futures, nombre)
+            reales[nombre] = real
+
+            def fabrica(*a, _real=real, _n=nombre, **k):
+                p = _real(*a, **k)
+                eventos.append((_n, p._max_workers))
+                if _n == "ThreadPoolExecutor":
+                    om = p.map
+
+                    def map_espia(fn, *its, _om=om, **k2):
+                        eventos.extend(("tanda", [x[1] for x in it]) for it in its if isinstance(it, list))
+                        return _om(fn, *its, **k2)
+
+                    p.map = map_espia
+                return p
+
+            setattr(m.concurrent.futures, nombre, fabrica)
+        return reales
+
+    def desespiar(m, reales):
+        for nombre, real in reales.items():
+            setattr(m.concurrent.futures, nombre, real)
+
+    def objeto(i):
+        return "objetos/g/d{:05d}.tar.gz".format(i)
+
+    # 32 MiB por tanda: d0 (20) sola; d1 (20) + d2 (1); d3 (35, mayor que el tope) sola; d4 (2) sola.
+    tamanos = [20 * 2 ** 20, 20 * 2 ** 20, 1 * 2 ** 20, 35 * 2 ** 20, 2 * 2 ** 20]
+    esperadas = [[objeto(0)], [objeto(1), objeto(2)], [objeto(3)], [objeto(4)]]
+    for hilos in (1, 2):
+        m = cargar(ESTADO_RESTAURAR_HILOS=str(hilos))
+        casa(m, "acotada-{}".format(hilos), "acotada-{}".format(hilos))
+        eventos, orden = [], []
+        m.syncfs = lambda ruta: eventos.append(("syncfs", ruta))
+        real_abrir = m.Abridor.abrir
+
+        def abrir_espia(self, origen):
+            with tarfile.open(origen, "r:gz") as t:
+                orden.extend(x.name for x in t.getmembers() if x.name.startswith("deltas-"))
+            return real_abrir(self, origen)
+
+        m.Abridor.abrir = abrir_espia
+        reales = espiar(m, eventos)
+        try:
+            m.abrir_copia(copia("acotada-{}".format(hilos), 2, tamanos))
+        finally:
+            desespiar(m, reales)
+            m.Abridor.abrir = real_abrir
+        assert [e for e in eventos if e[0] == "ProcessPoolExecutor"] == [("ProcessPoolExecutor", hilos)], eventos
+        assert [e for e in eventos if e[0] == "ThreadPoolExecutor"] == [("ThreadPoolExecutor", max(8, 4 * hilos))], eventos
+        assert [e[1] for e in eventos if e[0] == "tanda"] == esperadas, eventos
+        assert [e for e in eventos if e[0] == "syncfs"] == [("syncfs", m.HOME)], eventos
+        assert orden == ["deltas-{}/f{}".format(i, i) for i in range(5)], orden
+        assert os.path.exists(os.path.join(m.HOME, "base-0/f0"))
+        assert all(os.path.exists(os.path.join(m.HOME, "deltas-{0}/f{0}".format(i))) for i in range(5))
+
+    # La subida no cambia: hacer_base sigue con HILOS aunque la restauración esté en 1.
+    m = cargar(ESTADO_RESTAURAR_HILOS="1")
+    casa(m, "subida-acotada", "subida-acotada")
+    escribir(m.HOME, "u", b"x")
+    eventos = []
+    reales = espiar(m, eventos)
+    try:
+        m.hacer_base()
+    finally:
+        desespiar(m, reales)
+    assert eventos and eventos[0] == ("ProcessPoolExecutor", m.HILOS), eventos
+
+
+def prueba_restaurar_fdatasync():
+    """INFRA-1899: fdatasync solo en ficheros >= FDATASYNC_MIN (cada trozo), un syncfs al final de abrir_copia
+    antes de devolver, y la subida no llama a ninguna de las dos cosas."""
+    m = cargar()
+    home = casa(m, "fsync", "fsync")
+    m.PARTE_BYTES = 2 * 2 ** 20  # el de 4 MiB y el de 5 MiB van en trozos
+    escribir(home, "chico", b"dato" * 100)             # 400 B: sin fdatasync
+    escribir(home, "mediano", b"m" * (2 * 2 ** 20))    # 2 MiB: por debajo del umbral
+    escribir(home, "justo", b"j" * (4 * 2 ** 21 // 2))  # 4 MiB: en el umbral, sí (2 trozos)
+    escribir(home, "grande", b"g" * (5 * 2 ** 20))     # 5 MiB: sí (3 trozos)
+    real, registro = os.fdatasync, os.path.join(TMP, "fdatasync.log")
+
+    def espia(fd):
+        # Los procesos hijos del pool no comparten memoria con el padre: se apunta en un fichero.
+        try:
+            ruta = os.readlink("/proc/self/fd/{}".format(fd))
+        except OSError:
+            ruta = "<cerrado>"
+        with open(registro, "a") as f:
+            f.write(ruta + "\n")
+        return real(fd)
+
+    if os.path.exists(registro):
+        os.unlink(registro)
+    os.fdatasync = espia
+    try:
+        m.subir_una_vez()
+        assert not os.path.exists(registro), "la subida no llama a fdatasync"
+        eventos, real_syncfs = [], m.syncfs
+
+        def sync_espia(ruta):
+            presentes = [n for n in ("chico", "mediano", "justo", "grande") if os.path.exists(os.path.join(ruta, n))]
+            eventos.append(("syncfs", ruta, tuple(presentes)))
+            return real_syncfs(ruta)
+
+        m.syncfs = sync_espia
+        real_marcar = m.marcar_restaurado
+        m.marcar_restaurado = lambda: (eventos.append(("marca",)), real_marcar())
+        copia = restaurado(m, "fsync-vuelta", "fsync")
+    finally:
+        os.fdatasync = real
+    assert eventos == [("syncfs", copia, ("chico", "mediano", "justo", "grande")), ("marca",)], eventos
+    llamadas = open(registro).read().splitlines() if os.path.exists(registro) else []
+    assert all(r.startswith(copia + "/") for r in llamadas), llamadas
+    cuentas = {}
+    for r in llamadas:
+        rel = os.path.relpath(r, copia)
+        cuentas[rel] = cuentas.get(rel, 0) + 1
+    assert cuentas == {"justo": 2, "grande": 3}, cuentas
+
+
 def prueba_hilos_y_limite():
     """INFRA-1871: ESTADO_HILOS y ESTADO_LIMITE por entorno; no se tocan los del daemon."""
     assert cargar().HILOS == min(8, os.cpu_count() or 1)

@@ -52,6 +52,7 @@ en values, `daemon.state.mode: s3` y que el panel tenga ese Mac encendido y con 
 El volumen es local de ese Mac mientras corre; al suspenderlo se copia a S3 (`<prefijo>/workspaces/<nombre>`)
 y se libera el disco del Mac, y al reanudarlo se restaura donde caiga: quitar o cambiar `nodeSite` antes de
 reanudar lo lleva al clúster o a otro Mac. `destroy` borra también la copia (pod `<nombre>-borrar`, `estado.py borrar`): si quedara, un workspace nuevo con el mismo id la restauraría.
+La restauración desde S3 (la del daemon y la de un workspace al reanudar) va acotada (INFRA-1899): `ESTADO_RESTAURAR_HILOS` (1 por defecto) separa su paralelismo del de la subida, los deltas se bajan en tandas por bytes comprimidos (32 MiB, en orden), solo los ficheros de 4 MiB o más hacen `fdatasync` por trozo y al final se hace un `syncfs`; los init que restauran llevan un límite de memoria de 512 Mi (`daemon.state.restoreResources`/`daemon.state.restoreThreads` en el chart).
 
 Lo mismo vale para un **nodo local que no es Mac** (INFRA-1871): `workspace.localNodes` declara cada nodo
 con su clase local (`storageClass: local-path`) y, si tiene, su taint (`taint: role=edge:NoSchedule`,
