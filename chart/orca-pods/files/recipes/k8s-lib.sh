@@ -936,6 +936,9 @@ ${prio_yaml}${sc_yaml}
           readOnly: true
         - name: managed-settings
           mountPath: /etc/claude-code
+          readOnly: true
+        - name: modelos
+          mountPath: /var/run/orca-pods/modelos
           readOnly: true${git_mount}${h_mount}${sidecar}
   volumes:
     - name: home
@@ -947,7 +950,14 @@ ${prio_yaml}${sc_yaml}
         defaultMode: 0755
     - name: managed-settings
       configMap:
-        name: ${ORCA_PODS_MANAGED_SETTINGS_CM}${git_vol}${h_vol}${sidecar_vol}${init_vol}
+        name: ${ORCA_PODS_MANAGED_SETTINGS_CM}
+    # DGX-2449: el plugin harness lee con este token el ConfigMap control-nexus/model-routing, con el modelo de cada
+    # subagente. Su Role (dgx-infra) solo da \`get\` de ese objeto; el automount sigue apagado.
+    - name: modelos
+      projected:
+        sources:
+          - serviceAccountToken: {path: token, expirationSeconds: 3600}
+          - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}${git_vol}${h_vol}${sidecar_vol}${init_vol}
 EOF
 }
 
