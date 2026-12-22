@@ -10,8 +10,10 @@ Orca en Kubernetes por pods, instalable y portable (nace en INFRA-1748). Tres pa
    Los scripts de la receta viajan con el chart y se montan en el daemon.
 3. **Harness** — la imagen lleva Claude Code limpio y el CLI de Orca, **sin harness**. Un
    `managed-settings.json` (ConfigMap) registra el marketplace del harness
-   (`extraKnownMarketplaces`, `autoUpdate: true`) y activa el plugin (`enabledPlugins`); Claude
-   Code lo instala al arrancar la sesión. El plugin es otro repo (p. ej. Charlies harness).
+   (`extraKnownMarketplaces`) y activa el plugin (`enabledPlugins`); Claude Code lo instala al
+   arrancar la sesión. El plugin es otro repo (p. ej. Charlies harness). En producción el
+   marketplace y `harness.setup.ref` van atados a la misma ref inmutable (commit o etiqueta) y
+   `autoUpdate` no está activo (INFRA-1868): la guarda solo cambia con un despliegue.
 
 Nada del clúster queda fijo en las plantillas: clase de almacenamiento, nodeSelector, imágenes,
 marketplace, URL de LiteLLM y nombres de secretos entran por values. La CI lo comprueba.
@@ -69,8 +71,12 @@ de workspace (un token que se renueva vale sin reiniciar), nunca en el state fil
 
 Por proyecto: el state file de la receta puede traer `gitSecret`, `gitWriteSecret`, `gitWriteRepo`,
 `litellmSecret` y `turnoSecret` (token de `/orca/turno` de la fachada, con `turno.fachadaUrl`), que mandan
-sobre los de la instancia. Las claves ssh del daemon llegan con
-`daemon.sshSecret` (copiadas con 0600 a su `~/.ssh`, fuera del estado).
+sobre los de la instancia. La receta comprueba antes de crear el pod que `gitSecret` es
+`orca-ws-git-<repo de repoUrl>`, que `gitWriteSecret`/`gitWriteRepo` son del mismo repo que `repoUrl`
+y que `litellmSecret`/`turnoSecret`, si se piden, están en la lista fija por repo de la instancia
+(`workspace.fixedSecrets` en values); si no cuadra, sale con error sin crear pod ni PVC. Un proyecto
+sin Secrets propios (p. ej. OpenMontage o `sinRepo`) sigue abriendo con los de la instancia. Las
+claves ssh del daemon llegan con `daemon.sshSecret` (copiadas con 0600 a su `~/.ssh`, fuera del estado).
 
 ## Prueba en esta casa
 

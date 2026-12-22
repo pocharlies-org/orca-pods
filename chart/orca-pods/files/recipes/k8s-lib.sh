@@ -49,6 +49,61 @@ proyecto() {
   [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!2:-}"
 }
 
+# INFRA-1868: <owner>/<repo> de un repoUrl (sin .git) o falla si no se puede derivar.
+repo_de_url() {
+  local u="$1"
+  u="${u%.git}"; u="${u%/}"
+  case "$u" in
+    *://*) u="${u#*://}"; u="${u#*/}" ;;
+    *@*:*) u="${u#*:}" ;;
+  esac
+  [[ "$u" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+  printf '%s' "$u"
+}
+
+# proyecto_declarado <clave>: lo que trae el state file del proyecto (vacío si no la declara), sin
+# heredar el valor de env.sh.
+proyecto_declarado() {
+  [ -f "$STATE_FILE" ] && jq -r --arg k "$1" '.[$k] // empty' "$STATE_FILE" 2>/dev/null || true
+}
+
+# guarda_secrets_proyecto <repo_url> <gitSecret> <gitWriteSecret> <gitWriteRepo> <litellmSecret> <turnoSecret>
+# INFRA-1868: la receta no crea el pod si un Secret que declara el state file del proyecto no cuadra con
+# su repo. Se comprueban solo los campos declarados en el state file (no los heredados de la instancia:
+# un proyecto sin Secrets propios, como OpenMontage o sinRepo, sigue abriendo):
+#  - gitSecret == orca-ws-git-<repo de repoUrl>
+#  - gitWriteRepo == <owner>/<repo> de repoUrl y gitWriteSecret == orca-ws-gitw-<repo de gitWriteRepo>
+#  - litellmSecret/turnoSecret, si se piden, en la lista fija de la instancia (values workspace.fixedSecrets
+#    -> ORCA_PODS_FIXED_*_SECRETS; la misma que fija k8s-orca-pocharlies en tests/test_render.py).
+guarda_secrets_proyecto() {
+  local repo_url="$1" gw="$3" gwr="$4"
+  local dg dgw dgwr dll dtu repo="" nombre=""
+  dg="$(proyecto_declarado gitSecret)"
+  dgw="$(proyecto_declarado gitWriteSecret)"
+  dgwr="$(proyecto_declarado gitWriteRepo)"
+  dll="$(proyecto_declarado litellmSecret)"
+  dtu="$(proyecto_declarado turnoSecret)"
+  [ -n "$repo_url" ] && repo="$(repo_de_url "$repo_url" || true)"
+  nombre="${repo#*/}"
+  if [ -n "$dg" ]; then
+    [ -n "$repo" ] || die "repoUrl sin <owner>/<repo> para atar gitSecret: $repo_url"
+    [ "$dg" = "orca-ws-git-${nombre}" ] || die "gitSecret de $repo no es orca-ws-git-${nombre}: $dg"
+  fi
+  if [ -n "$dgw$dgwr" ]; then
+    [ -n "$repo" ] || die "repoUrl sin <owner>/<repo> para atar la escritura: $repo_url"
+    [ "$gwr" = "$repo" ] || die "gitWriteRepo no es el repo de repoUrl ($repo): ${gwr:-vacío}"
+    [ "$gw" = "orca-ws-gitw-${nombre}" ] || die "gitWriteSecret de $repo no es orca-ws-gitw-${nombre}: ${gw:-vacío}"
+  fi
+  if [ -n "$dll" ]; then
+    [[ " ${ORCA_PODS_FIXED_LITELLM_SECRETS:-} " == *" ${nombre}=${dll} "* ]] \
+      || die "litellmSecret no permitido para ${nombre:-sin repo}: $dll"
+  fi
+  if [ -n "$dtu" ]; then
+    [[ " ${ORCA_PODS_FIXED_TURNO_SECRETS:-} " == *" ${nombre}=${dtu} "* ]] \
+      || die "turnoSecret no permitido para ${nombre:-sin repo}: $dtu"
+  fi
+}
+
 # El repoUrl del proyecto. Con sinRepo=true va vacío: el workspace es un repo vacío y la sesión clona lo que necesite.
 url_del_repo() {
   [ "$(cfg sinRepo)" != true ] || return 0
@@ -316,6 +371,8 @@ pod_manifest() {
   for v in "$repo_url" "$repo_ref"; do
     [[ "$v" != *[\"\\\$\`$'\n'$'\r']* ]] || die "repoUrl/repoRef con comillas, barras, \$, \` o saltos de línea"
   done
+  # INFRA-1868: ata los Secrets del proyecto a su repo y a la lista fija de la instancia.
+  guarda_secrets_proyecto "$repo_url" "$g" "$gw" "$gwr" "$ll" "$tu"
   local ORCA_PODS_GIT_SECRET="$g" ORCA_PODS_GIT_WRITE_SECRET="$gw" ORCA_PODS_GIT_WRITE_REPO="$gwr" ORCA_PODS_LITELLM_SECRET="$ll" ORCA_PODS_TURNO_SECRET="$tu"
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""

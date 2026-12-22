@@ -73,7 +73,13 @@ un pod por workspace»).
   `daemon.podAnnotations`, `shareProcessNamespace`, `extraVolumes`,
   `extraVolumeMounts`, `extraInitContainers`, `extraContainers`. En la receta, el state file de un
   proyecto puede traer `gitSecret`, `gitWriteSecret`, `gitWriteRepo`, `litellmSecret` y `turnoSecret`: mandan sobre
-  los de la instancia (`proyecto()` en `k8s-lib.sh`), para dar a cada proyecto solo sus credenciales. La receta usa siempre la ServiceAccount del
+  los de la instancia (`proyecto()` en `k8s-lib.sh`), para dar a cada proyecto solo sus credenciales.
+  La guarda de `pod_manifest` (`guarda_secrets_proyecto`, INFRA-1868) deriva del repo del proyecto y
+  rechaza antes de crear nada: `gitSecret` debe ser `orca-ws-git-<repo de repoUrl>`, `gitWriteSecret`
+  debe ser `orca-ws-gitw-<repo>` y `gitWriteRepo` el mismo repo que `repoUrl`, y `litellmSecret`/
+  `turnoSecret`, si se declaran, uno de la lista fija por repo de la instancia (`workspace.fixedSecrets`
+  -> `ORCA_PODS_FIXED_*_SECRETS`, la misma que fija k8s-orca-pocharlies); un proyecto sin Secrets
+  propios (sinRepo, OpenMontage) hereda los de la instancia y pasa. La receta usa siempre la ServiceAccount del
   daemon (`/opt/orca-pods/kubeconfig`, del ConfigMap env), aunque el home traiga otro `~/.kube/config`.
   Un proyecto no puede pedir los Secrets del daemon: el chart escribe en `env.sh`
   `ORCA_PODS_RESERVED_SECRETS` (los de `daemon.extraVolumes`, `sshSecret`, el del estado y los de
@@ -91,7 +97,9 @@ un pod por workspace»).
 2. Dentro del pod, `in-pod-setup.sh` clona el repo (token de git por un credential helper que lee
    el Secret `git.secretName` montado como volumen en cada uso; nunca en el state file ni en el PVC), ejecuta el alta del harness
    (`harness.setup`: instala el plugin en el `~/.claude` del PVC si falta, si no solo lo actualiza;
-   corre en create y en resume) y arranca `orca-ide serve --recipe-json`; el JSON queda en `~/.orca/recipe.json`.
+   corre en create y en resume; `harness-alta.sh` hace checkout de la ref exacta —commit o etiqueta— y
+   registra el marketplace en esa misma ref, fijada en producción junto a `autoUpdate` apagado, INFRA-1868)
+   y arranca `orca-ide serve --recipe-json`; el JSON queda en `~/.orca/recipe.json`.
 3. El script lo lee por `kubectl exec`, añade `userData` (`resourceId`, `namespace`, `pvcName`) y lo
    devuelve a Orca. El emparejamiento va por el Service interno del pod
    (`ws://<pod>.<ns>.svc.cluster.local:<puerto>`).

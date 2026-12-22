@@ -90,6 +90,17 @@ data:
     ORCA_PODS_HARNESS_SETUP_REPO={{ .Values.harness.setup.repoUrl | quote }}
     ORCA_PODS_HARNESS_SETUP_REF={{ .Values.harness.setup.ref | quote }}
     ORCA_PODS_HARNESS_SETUP_SCRIPT={{ .Values.harness.setup.script | quote }}
+    {{- /* INFRA-1868: lista fija por repo de litellmSecret/turnoSecret para la guarda de pod_manifest. */}}
+    {{- $fijos := .Values.workspace.fixedSecrets | default dict }}
+    {{- $llfijos := list }}{{- $tufijos := list }}
+    {{- range $repo := keys $fijos | sortAlpha }}
+      {{- with index $fijos $repo }}
+        {{- if .litellmSecret }}{{ $llfijos = append $llfijos (printf "%s=%s" $repo .litellmSecret) }}{{ end }}
+        {{- if .turnoSecret }}{{ $tufijos = append $tufijos (printf "%s=%s" $repo .turnoSecret) }}{{ end }}
+      {{- end }}
+    {{- end }}
+    ORCA_PODS_FIXED_LITELLM_SECRETS={{ $llfijos | join " " | quote }}
+    ORCA_PODS_FIXED_TURNO_SECRETS={{ $tufijos | join " " | quote }}
     {{- /* Secrets que un proyecto no puede pedir en su state file: los del daemon (extraVolumes, ssh,
       estado) y los de externalSecrets, menos los que la instancia ya da a todo workspace. */}}
     {{- $res := list .Values.daemon.sshSecret.name .Values.daemon.state.s3.secretName }}
