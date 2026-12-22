@@ -4,7 +4,7 @@
 # a serve.log. Lo invoca el pod como command; las variables vienen del manifiesto del pod.
 set -euo pipefail
 
-: "${REPO_URL:?}" "${REPO_REF:?}" "${ORCA_PODS_PORT:?}" "${PAIRING_ADDRESS:?}"
+: "${REPO_URL?}" "${REPO_REF:?}" "${ORCA_PODS_PORT:?}" "${PAIRING_ADDRESS:?}"
 mkdir -p "$HOME/.orca"
 # El recipe.json de una ejecución anterior (PVC persistente) no debe leerse como el de esta.
 rm -f "$HOME/.orca/recipe.json"
@@ -12,7 +12,13 @@ rm -f "$HOME/.orca/recipe.json"
 # Credencial de git: el credential helper viene en el env del pod (k8s-lib.sh, pod_manifest) y lee
 # el fichero del Secret montado en cada uso; el token nunca va en la URL, en .git/config ni en el PVC.
 export GIT_TERMINAL_PROMPT=0
-if [ ! -d "$HOME/repo/.git" ]; then
+if [ -z "$REPO_URL" ]; then
+  # sinRepo: un repo vacío con un commit, que Orca puede registrar como proyecto.
+  if ! git -C "$HOME/repo" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    git init -q -b "$REPO_REF" "$HOME/repo"
+    git -C "$HOME/repo" -c user.name=orca -c user.email=orca@localhost commit -q --allow-empty -m "workspace sin repo"
+  fi
+elif [ ! -d "$HOME/repo/.git" ]; then
   [ -s "${GIT_TOKEN_FILE:-/nonexistent}" ] || echo "sin token de git: el clone de un repo privado fallará" >&2
   git clone --branch "$REPO_REF" --single-branch "$REPO_URL" "$HOME/repo"
 else
@@ -22,6 +28,12 @@ fi
 
 # Harness: en cada arranque del pod (create y resume), idempotente; ninguna sesión lo instala.
 bash "$(dirname "${BASH_SOURCE[0]}")/harness-alta.sh"
+# Sin estos dos, un Claude recién instalado se para en el primer arranque y ningún worker recibe su tarea.
+claude_json="$HOME/.claude.json"
+[ -s "$claude_json" ] || echo '{}' >"$claude_json"
+jq --arg d "$HOME/repo" '.hasCompletedOnboarding = true | .projects[$d].hasTrustDialogAccepted = true' \
+  "$claude_json" >"$claude_json.tmp"
+mv "$claude_json.tmp" "$claude_json"
 # Con --recipe-json el lanzador deja orcad-server desligado (lo adopta tini, PID 1) y sale con 0
 # (medido en orca-pods-test, 13-12). El contenedor vive lo que viva orcad: tail --pid lo sigue y
 # de paso saca serve.log a los logs del contenedor; un TERM del kubelet se le pasa a orcad.

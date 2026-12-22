@@ -47,6 +47,15 @@ proyecto() {
   [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!2:-}"
 }
 
+# El repoUrl del proyecto. Con sinRepo=true va vacío: el workspace es un repo vacío y la sesión clona lo que necesite.
+url_del_repo() {
+  [ "$(cfg sinRepo)" != true ] || return 0
+  local url
+  url="$(cfg repoUrl)"
+  [ -n "$url" ] || die "repoUrl vacío: ponlo en $STATE_FILE (o en ORCA_PODS_REPOURL), o sinRepo"
+  printf '%s' "$url"
+}
+
 instance_name() {
   local id="${ORCA_VM_INSTANCE_ID:?ORCA_VM_INSTANCE_ID (lo pone Orca)}"
   sanitize "orca-${ORCA_RECIPE_ID:-ws}-${id}"

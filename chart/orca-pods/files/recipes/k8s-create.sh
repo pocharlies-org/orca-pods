@@ -8,8 +8,7 @@ set -euo pipefail
 . "$(dirname "$0")/k8s-lib.sh"
 
 name="$(instance_name)"
-repo_url="$(cfg repoUrl)"
-[ -n "$repo_url" ] || die "repoUrl vacío: ponlo en $STATE_FILE (o en ORCA_PODS_REPOURL)"
+repo_url="$(url_del_repo)"
 repo_ref="$(cfg repoRef main)"
 port="$(cfg port "${ORCA_PODS_PORT:-6767}")"
 pairing="ws://${name}.${NS}.svc.cluster.local:${port}"
