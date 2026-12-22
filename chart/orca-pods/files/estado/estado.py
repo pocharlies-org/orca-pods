@@ -69,7 +69,7 @@ DELTAS_MINIMO = 2 ** 30  # otra base cuando los deltas pasan de esto y de un cua
 DELTAS_NUMERO = 10000  # …o son tantos que alargan la restauración
 ESPERA_BASE = 600.0  # segundos hasta volver a intentar una base que ha fallado
 # INFRA-1871: procesos y techo de velocidad de la copia. El chart los baja en los pods de workspace y sus
-# pods de copia (HDD de sauvage); el daemon usa los de siempre.
+# pods de copia (discos HDD compartidos); el daemon usa los de siempre.
 HILOS = int(os.environ.get("ESTADO_HILOS") or min(8, os.cpu_count() or 1))
 LIMITE = os.environ.get("ESTADO_LIMITE", "")  # --limit-rate de curl (p. ej. 20M); vacío = sin techo
 LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")  # binario; vacío = este proceso no lo lleva (los tests)
