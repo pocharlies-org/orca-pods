@@ -91,12 +91,16 @@ data:
     ORCA_PODS_WS_MEMORY_LIMIT={{ .Values.workspace.resources.limits.memory | quote }}
     ORCA_PODS_WS_CPU_LIMIT={{ .Values.workspace.resources.limits.cpu | default "" | quote }}
     ORCA_PODS_PRIORITY_CLASS={{ .Values.workspace.priorityClassName | default "" | quote }}
-    {{- /* INFRA-1871: nodos locales (workspace.localNodes) -> "nodo|clase|taint" separados por espacios; tope por nodo. */}}
+    {{- /* INFRA-1871: nodos locales (workspace.localNodes) -> "nodo|clase" o "nodo|clase|taint" (el taint es opcional y sin default), separados por espacios; tope por nodo. */}}
     {{- $nodosLocales := list }}
     {{- $ln := .Values.workspace.localNodes | default dict }}
     {{- range $nodo := keys $ln | sortAlpha }}
     {{- $v := index $ln $nodo | default dict }}
-    {{- $nodosLocales = append $nodosLocales (printf "%s|%s|%s" $nodo (default "local-path" $v.storageClass) (default "role=edge:NoSchedule" $v.taint)) }}
+    {{- $entrada := printf "%s|%s" $nodo (default "local-path" $v.storageClass) }}
+    {{- if $v.taint }}
+    {{- $entrada = printf "%s|%s" $entrada $v.taint }}
+    {{- end }}
+    {{- $nodosLocales = append $nodosLocales $entrada }}
     {{- end }}
     ORCA_PODS_LOCAL_NODES={{ join " " $nodosLocales | quote }}
     ORCA_PODS_MAX_PODS_PER_NODE={{ .Values.workspace.maxPodsPerNode | default 0 | int }}

@@ -53,6 +53,16 @@ un pod por workspace»).
     semilla `seedClaim`), luego Litestream cada base SQLite. Un prefijo con el formato anterior (un solo
     `ficheros.tar.gz`) se restaura igual y pasa al nuevo con la primera copia. Lo que baja de S3 no es de fiar: no se
     escribe a través de enlaces, y se ignoran las rutas y enlaces que salen del home y lo excluido.
+    La restauración va acotada (INFRA-1899): `ESTADO_RESTAURAR_HILOS` fija su propio paralelismo
+    (`HILOS_RESTAURAR`, nunca más de `HILOS`): procesos base, hilos de descarga de deltas
+    `max(8, 4 * HILOS_RESTAURAR)` y tandas de deltas consecutivos agrupadas por bytes comprimidos
+    (`DELTAS_TANDA_BYTES` = 32 MiB, como mucho 1.000 objetos y al menos uno, en orden), sin tocar el de la subida;
+    `Abridor.fichero` hace `flush` y `fdatasync` solo en ficheros de 4 MiB o más (`FDATASYNC_MIN`, también en cada
+    trozo), y los pequeños quedan al límite de memoria del init, con un único `syncfs` de `HOME` al final de
+    `abrir_copia` antes de devolver (para que la marca de restaurado o el índice no se escriban antes que los datos);
+    los init `estado-restaurar` y `estado-restaurar-db` llevan `daemon.state.restoreResources` (límite de 512 Mi
+    por defecto) y `ESTADO_RESTAURAR_HILOS` (`daemon.state.restoreThreads`, 1 por defecto). La receta pasa los
+    mismos límites (`ESTADO_RESTAURAR_HILOS=1` y 512 Mi) al init `restaurar` de un workspace.
   - **Un solo escritor.** En el caso normal lo garantiza el StatefulSet de una réplica (el pod nuevo no se crea hasta
     que el viejo termina). Para el `--force` sobre un nodo vivo: un lease por clave, el `lock.json` de Litestream
     (0.5.14, TTL 30 s, `If-None-Match: *` para tomarlo, `If-Match` para renovarlo) para cada base y el mismo mecanismo
@@ -108,6 +118,9 @@ un pod por workspace»).
   Un proyecto no puede pedir los Secrets del daemon: el chart escribe en `env.sh`
   `ORCA_PODS_RESERVED_SECRETS` (los de `daemon.extraVolumes`, `sshSecret`, el del estado y los de
   `externalSecrets`, menos los que la instancia ya da a todo workspace) y `pod_manifest` los rechaza.
+  Esos mismos values salen también en el ConfigMap `<release>-admission` (INFRA-1894): los nombres de Secret que puede
+  llevar cada pod de workspace. Lo lee la policy de admisión del clúster (k8s-infra-pocharlies,
+  `platform/kyverno/orca-pods-admission.yaml`), que deniega si falta; las dos ServiceAccounts del daemon no pueden escribirlo.
 - `image/Dockerfile` — imagen de workspace: FROM la imagen del daemon (ARG por digest) + Claude Code
   con versión fijada (ARG), `DISABLE_AUTOUPDATER=1` y `FORCE_AUTOUPDATE_PLUGINS=1`. Sin harness.
 - `examples/piloto/orca.yaml` — receta de ejemplo para un proyecto (los scripts se referencian por
@@ -152,14 +165,16 @@ un pod por workspace»).
   digest en values); un registro de imágenes (Harbor, la CI); una StorageClass de volúmenes
   REPLICADOS (nunca local: ataría los pods al nodo y rompería la reanudación en otro nodo), con una
   excepción declarada: los nodos locales que no son Mac (`workspace.localNodes`, INFRA-1871: p. ej.
-  un nodo edge con taint `role=edge:NoSchedule`) y los MacBook (`nodeSite` de INFRA-1794, nodos k3s con
-  taint `dedicated=mac`). Un proyecto elige el nodo con `nodeSite` en su state file o con
+  un nodo con disco local, con o sin taint; `taint` es opcional y sin él no se tolera nada) y los MacBook
+  (`nodeSite` de INFRA-1794, nodos k3s con taint `dedicated=mac`). Un proyecto elige el nodo con `nodeSite` en su state file o con
   `workspace.nodeSelector` fijando `kubernetes.io/hostname`; si es local, el volumen es de su clase
-  local (`local-path`, reclaim Delete) y la receta tolera su taint. Al suspenderlo, un pod de una vez
-  (`<nombre>-subir`, en el nodo del volumen: tolera `role=edge` y nunca la toleración ni la label de
-  Mac en un nodo local; en un Mac, `dedicated=mac` y la label `orca-pods/mac-workspace=true`) sube a S3 lo
-  que el sidecar no llegó a subir con `estado.py subir` (mismo bucket y credencial que el estado del
-  daemon, `<prefijo>/workspaces/<nombre>`) y el PVC se borra solo
+  local (`local-path`, reclaim Delete) y la receta tolera su taint si lo declara (sin taint, ninguna
+  toleración, tampoco en el pod de copia). Al suspenderlo, un pod de una vez
+  (`<nombre>-subir`, en el nodo del volumen: en un nodo local tolera su taint si lo declara —sin
+  taint, ninguna toleración— y nunca la toleración ni la label de Mac; en un Mac, `dedicated=mac` y la
+  label `orca-pods/mac-workspace=true`) sube a S3 lo que
+  el sidecar no llegó a subir con `estado.py subir` (mismo bucket y credencial que el estado del daemon,
+  `<prefijo>/workspaces/<nombre>`) y el PVC se borra solo
   si la subida sale; si falla, no se borra (con `local-path` borrarlo destruiría los datos), el error
   dice que la copia no salió y que el volumen se queda en el nodo, y `resume` solo vale allí. Al
   reanudarlo, el pod lleva un initContainer `estado.py restaurar` y el workspace vuelve donde caiga
@@ -199,7 +214,11 @@ Ninguna credencial en imágenes, chart, scripts ni commits (C6). Los pods leen S
 desde values (`litellm.secretName`, `agentgateway.secretName`), referenciados con `optional: true`
 para que un secreto pendiente no impida arrancar. Los `ExternalSecret` los renderiza el chart desde
 `values.externalSecrets` (store por nombre, `deletionPolicy: Retain`; `refreshInterval` para los
-que deben renovarse) y los generadores desde `values.secretGenerators`. El token de git
+que deben renovarse) y los generadores desde `values.secretGenerators`. La ServiceAccount de los
+workspaces no monta su token (`automountServiceAccountToken: false`), salvo uno proyectado de una hora en
+`/var/run/orca-pods/modelos`, en solo lectura: el plugin harness lee con él el modelo de cada subagente, en el
+ConfigMap `control-nexus/model-routing`. Su permiso es solo ese `get` y vive en dgx-infra
+(`k8s/control-nexus/dashboard-model-routing-rbac.yaml`, DGX-2449). Los pods de copia no lo llevan. El token de git
 (`git.secretName`) se monta como volumen en cada pod de workspace, no como env: en la casa es un
 token de instalación de GitHub App (`GithubAccessToken`, 1 h, renovado cada 30 min) acotado a los
 repos y a `contents: read` (más `pull_requests`, `checks`, `statuses` y `actions: read` para la puerta con `gh`),
@@ -220,7 +239,7 @@ Service el último. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`
 
 La credencial de S3 vale para todo el bucket (el estado del daemon y las copias de todas las sesiones): la tienen `restaurar`,
 `copiar` y los pods de una vez, nunca el contenedor de la sesión, que no comparte procesos con ellos ni ve
-`.orca-pods-estado` (la tapa un `emptyDir` de solo lectura). Un proyecto no puede pedir ese Secret (`ORCA_PODS_RESERVED_SECRETS`).
+`.orca-pods-estado` (la tapa el ConfigMap `estado`, en solo lectura: la política de admisión del clúster no admite `emptyDir`). Un proyecto no puede pedir ese Secret (`ORCA_PODS_RESERVED_SECRETS`).
 
 ## CI y tests
 

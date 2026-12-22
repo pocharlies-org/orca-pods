@@ -57,17 +57,32 @@ litellm:
   secretName: orca-pods-test-litellm
 
 workspace:
-  pvcSize: 20Gi
-  # Decisión de Dani (22-12): las sesiones van a atlantic, con disco local (local-path y copia a S3) y sin prioridad
-  # preemptible. ubuntu es el otro nodo permitido: a él va una sesión si atlantic no responde (INFRA-1903).
+  # local-path no impone el tamaño.
+  pvcSize: 10Gi
+  # INFRA-1871: atlantic como nodo por defecto (mismo camino que producción, #271): por nodeSelector a un
+  # nodo de workspace.localNodes, sin nodeSite; disco local-path + copia a S3. Decisión de Dani (22-12): las
+  # sesiones van a atlantic con disco local y `resident` (sin preemptible).
   nodeSelector:
     kubernetes.io/hostname: atlantic
+  # INFRA-1871: prioridad resident (preemptionPolicy Never) y CPU de los pods de workspace (cifras del
+  # architect, adjunto 45538 de INFRA-1776); las mismas de producción.
+  priorityClassName: resident
   resources:
+    requests:
+      cpu: 150m
+      memory: 1Gi
     limits:
-      cpu: "4"
+      cpu: "2"
+      memory: 4Gi
+  # INFRA-1871: atlantic es nodo local (volumen local-path y copia a S3 al suspender/restaurar al reanudar),
+  # sin taint declarado: la receta no escribe toleración. El proyecto lo elige con `nodeSite: atlantic` o por
+  # el nodeSelector. ubuntu es el otro nodo permitido: a él va una sesión si atlantic no responde (INFRA-1903).
+  # Tope de producción por nodo.
   localNodes:
-    atlantic: {storageClass: local-path}
-    ubuntu: {storageClass: local-path}
+    atlantic:
+      storageClass: local-path
+    ubuntu:
+      storageClass: local-path
   maxPodsPerNode: 16
   # INFRA-1868: la misma lista fija que fija k8s-orca-pocharlies (tests/test_render.py) y que va en
   # los values de producción; la receta la recibe por env.sh (ORCA_PODS_FIXED_*_SECRETS).
@@ -183,7 +198,7 @@ harness:
         source:
           source: github
           repo: pocharlies-org/charlies-harness
-          ref: 9fa62f05a324b19a5601c32b71500c0e4dc3a3d8
+          ref: 3f1ad24869b2c7651bbf79528e80adfb378fba7f
         autoUpdate: false
     enabledPlugins:
       harness@charlies-harness: true
@@ -195,7 +210,7 @@ harness:
       CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE: "1"
   setup:
     repoUrl: https://github.com/pocharlies-org/charlies-harness.git
-    ref: 9fa62f05a324b19a5601c32b71500c0e4dc3a3d8
+    ref: 3f1ad24869b2c7651bbf79528e80adfb378fba7f
     script: alta.sh
 
 externalSecrets:

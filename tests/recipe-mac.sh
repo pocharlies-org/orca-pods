@@ -112,6 +112,8 @@ pod() { ( . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws
 check "Mac con S3: initContainer restaurar con su prefijo" \
   "$(pod | awk '/- name: restaurar/{r=1} /ESTADO_PREFIJO, value: "pfx\/workspaces\/n1"/{p=1} /name: estado$/{v=1} END{print r+p+v}')" 3
 check "Mac con S3: restaurar también con el PVC ya creado" "$(pod | grep -c 'initContainers')" 1
+check "INFRA-1899: restaurar de workspace con 1 proceso y límite de 512Mi" \
+  "$(pod | sed -n '/- name: restaurar$/,/- name: copiar$/p' | grep -cE 'ESTADO_RESTAURAR_HILOS, value: "1"|memory: 512Mi$')" 2
 echo '{"repoUrl":"x"}' > "$T/state.json"
 check "volumen del clúster: sin initContainer restaurar" "$(pod | grep -c 'initContainers')" 0
 

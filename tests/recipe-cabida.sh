@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # INFRA-1871: cabida de los pods de sesión en la receta y el chart.
 # C1: helm template muestra 1Gi de reserva, priorityClassName y limits.cpu de los values (probado con 1 y 1.5).
-# C2/C5: nodo local no Mac (localNodes: local-path, taint role=edge:NoSchedule, copia a S3 al suspender y
-#   restauración al reanudar), nodeSite de clúster (atlantic, Longhorn, sin copia) y Mac (label y toleración
-#   dedicated=mac solo en el pod que sube su copia).
+# C2/C5: nodo local no Mac (localNodes: local-path, con taint opcional role=edge:NoSchedule, copia a S3 al
+#   suspender y restauración al reanudar), nodeSite de clúster (atlantic, Longhorn, sin copia) y Mac (label y
+#   toleración dedicated=mac solo en el pod que sube su copia).
 # C3: si la copia a S3 falla, no se borra el PVC y el error dice que el volumen se queda en el nodo.
 # C4: tope de pods por nodo antes de crear nada, con cuántos hay y qué hacer.
 # Sin clúster: kubectl de mentira y helm template.
@@ -99,11 +99,15 @@ V
   cm -f "$CHART/values-test.yaml" > "$T/cm.yaml"
   check "C1 values-test: reserva de memoria 1Gi" "$(envval ORCA_PODS_WS_MEMORY)" 1Gi
   check "C1 values-test: límite de memoria 4Gi sin cambiar" "$(envval ORCA_PODS_WS_MEMORY_LIMIT)" 4Gi
-  check "C1 values-test: request de CPU 250m sin cambiar" "$(envval ORCA_PODS_WS_CPU)" 250m
-  check "C1 values-test: sin priorityClassName (Dani, 22-12)" "$(envval ORCA_PODS_PRIORITY_CLASS)" ""
-  check "C1 values-test: limits.cpu de los values" "$(envval ORCA_PODS_WS_CPU_LIMIT)" 4
-  check "C1 values-test: nodos locales atlantic y ubuntu" "$(envval ORCA_PODS_LOCAL_NODES | tr ' ' '\n' | cut -d'|' -f1,2 | tr '\n' ' ')" "atlantic|local-path ubuntu|local-path "
+  check "C1 values-test: request de CPU 150m" "$(envval ORCA_PODS_WS_CPU)" 150m
+  check "C1 values-test: priorityClassName resident" "$(envval ORCA_PODS_PRIORITY_CLASS)" resident
+  check "C1 values-test: NODE_SELECTOR a atlantic" "$(envval ORCA_PODS_NODE_SELECTOR)" "kubernetes.io/hostname=atlantic,"
+  check "C1 values-test: limits.cpu de los values" "$(envval ORCA_PODS_WS_CPU_LIMIT)" 2
+  check "C1 values-test: pvcSize 10Gi" "$(envval ORCA_PODS_PVC_SIZE)" 10Gi
+  check "C1 values-test: nodos locales atlantic y ubuntu (local-path, sin taint)" "$(envval ORCA_PODS_LOCAL_NODES)" "atlantic|local-path ubuntu|local-path"
   check "C1 values-test: tope por nodo" "$(envval ORCA_PODS_MAX_PODS_PER_NODE)" 16
+  cm -f "$CHART/values-test.yaml" --set-string workspace.localNodes.atlantic.taint=role=edge:NoSchedule > "$T/cm.yaml"
+  check "C1 chart: taint opcional, con taint se conserva" "$(envval ORCA_PODS_LOCAL_NODES)" "atlantic|local-path|role=edge:NoSchedule ubuntu|local-path"
   check "C1 values-test: copia de workspace con 1 proceso" "$(envval ORCA_PODS_WS_S3_THREADS)" 1
   check "C1 values-test: copia de workspace limitada a 20 MB/s" "$(envval ORCA_PODS_WS_S3_RATE_LIMIT)" 20M
   cm -f "$CHART/values-test.yaml" --set-string workspace.resources.limits.cpu=1 > "$T/cm.yaml"
@@ -131,6 +135,7 @@ fi
 
 # Variantes de env.sh (se leen al hacer source; los override van al final del fichero).
 ENV_LOCAL_SEL="$(env_con lsel 'ORCA_PODS_NODE_SELECTOR=kubernetes.io/hostname=sauvage,')"
+ENV_SIN_TAINT="$(env_con sintaint 'ORCA_PODS_LOCAL_NODES="atlantic|local-path"' 'ORCA_PODS_NODE_SELECTOR=kubernetes.io/hostname=atlantic,')"
 ENV_NORMAL="$(env_con normal 'ORCA_PODS_NODE_SELECTOR=kubernetes.io/hostname=otro,')"
 ENV_PANEL="$(env_con panel 'ORCA_PODS_MACS_CONFIG_NS=panel')"
 ENV_TOPE1="$(env_con tope1 'ORCA_PODS_MAX_PODS_PER_NODE=1')"
@@ -166,6 +171,12 @@ check "C2 sitio por nodeSelector: hostname sauvage también es nodo local" \
 check "C2 PVC por nodeSelector local: clase local-path" "$(pvc "$ENV_LOCAL_SEL" | awk '/storageClassName:/{print $2}')" local-path
 check "C2 pod por nodeSelector local: toleración role=edge y sin label de Mac" \
   "$(pod "$ENV_LOCAL_SEL" | awk '/key: role/{k=1} /value: edge/{v=1} /key: dedicated/{d=1} /orca-pods\/mac-workspace/{m=1} END{print k+v, d+0, m+0}')" "2 0 0"
+echo '{"repoUrl":"x","nodeSite":"atlantic"}' > "$T/state.json"
+check "C2 sitio: nodo local sin taint" "$(sitio "$ENV_SIN_TAINT")" "atlantic|local|local-path"
+check "C2 PVC en nodo local sin taint: clase local-path" "$(pvc "$ENV_SIN_TAINT" | awk '/storageClassName:/{print $2}')" local-path
+check "C2 pod en nodo local sin taint: atlantic, sin tolerations ni label de Mac, con restaurar" \
+  "$(pod "$ENV_SIN_TAINT" | awk '/kubernetes.io\/hostname:/{gsub(/"/,"",$2); n=$2} /tolerations:/{t=1} /key: role/{r=1} /key: dedicated/{d=1} /orca-pods\/mac-workspace/{m=1} /name: restaurar/{i=1} END{print n, t+0, r+0, d+0, m+0, i+0}')" "atlantic 0 0 0 0 1"
+echo '{"repoUrl":"x"}' > "$T/state.json"
 check "C5 nodeSelector de nodo normal: clúster, clase replicada, sin toleraciones" \
   "$( ( export ORCA_PODS_ENV="$ENV_NORMAL"; . "$R/k8s-lib.sh"; sitio_resolver; exec 1>&3; printf '%s|%s\n' "$NODO_OBJETIVO" "$SITIO_TIPO"; pvc_manifest n1; echo ---; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null | awk '$0=="otro|"{print; next} /storageClassName:/{print "sc=" $2} /tolerations:/{t=1} END{print "tol=" (t?1:0)}')" \
   "otro|
@@ -192,7 +203,7 @@ check "panel con mapa vacío: nodeSite no local sigue siendo Mac (compatibilidad
   "$( ( export FAKE_DESIRED=''; sitio "$ENV_PANEL" ) )" "mac-air|mac|"
 
 # --- C2/C3: copia a S3 al suspender y liberación del PVC ---
-copia() { : > "$FAKE_LOG"; ( . "$R/k8s-lib.sh"; copiar_y_liberar n1 && echo ok >&3 ) 2>"$T/copia.err"; }
+copia() { local env="${COPA_ENV:-}"; : > "$FAKE_LOG"; ( [ -z "$env" ] || export ORCA_PODS_ENV="$env"; . "$R/k8s-lib.sh"; copiar_y_liberar n1 && echo ok >&3 ) 2>"$T/copia.err"; }
 echo '{"repoUrl":"x","nodeSite":"sauvage"}' > "$T/state.json"
 check "C2 copia local-path en sauvage: sale y borra el PVC" "$(FAKE_PVC_CLASS=local-path FAKE_PVC_NODE=sauvage FAKE_FASE=Succeeded copia)" ok
 check "C2 copia: borra el PVC de n1" "$(grep -c 'delete pvc n1' "$FAKE_LOG")" 1
@@ -205,6 +216,9 @@ check "C2 pod de copia: copia a S3 con 1 proceso y 20 MB/s" \
 check "C2 pod de copia en Mac: toleración dedicated=mac y label de Mac, sin role=edge" \
   "$(FAKE_PVC_CLASS=local-path FAKE_PVC_NODE=mac-air FAKE_FASE=Succeeded copia; awk '/name: n1-subir/{c=1} c&&/key: dedicated/{d=1} c&&/value: mac/{v=1} c&&/orca-pods\/mac-workspace: "true"/{m=1} c&&/key: role/{r=1} END{print d+v+m, r+0}' "$FAKE_LOG")" "ok
 3 0"
+check "C2 copia en nodo local sin taint: sale y borra el PVC" "$(COPA_ENV="$ENV_SIN_TAINT" FAKE_PVC_CLASS=local-path FAKE_PVC_NODE=atlantic FAKE_FASE=Succeeded copia)" ok
+check "C2 pod de copia en nodo local sin taint: sin tolerations ni label de Mac" \
+  "$(awk '/name: n1-subir/{c=1} c&&/tolerations:/{t=1} c&&/key: role/{r=1} c&&/orca-pods\/mac-workspace/{m=1} c&&/estado.py", "subir"/{s=1} END{print t+0, r+0, m+0, s+0}' "$FAKE_LOG")" "0 0 0 1"
 check "C2 pod de borrado de copia: sin toleración ni label de Mac" \
   "$( : > "$FAKE_LOG"; ( . "$R/k8s-lib.sh"; borrar_copia n1 ) 2>/dev/null; awk '/name: n1-borrar/{c=1} c&&/key: dedicated/{d=1} c&&/orca-pods\/mac-workspace/{m=1} END{print d+0, m+0}' "$FAKE_LOG")" "0 0"
 echo '{"repoUrl":"x","nodeSite":"sauvage"}' > "$T/state.json"

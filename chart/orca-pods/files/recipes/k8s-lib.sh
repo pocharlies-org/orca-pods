@@ -2,7 +2,7 @@
 # Compartido por los scripts de la receta k8s de orca-pods (INFRA-1748).
 # La receta es de Orca: stdout reservado al JSON del resultado; todo lo demás va a stderr.
 # Los valores del clúster vienen de env.sh (ConfigMap del chart) y del state file, salvo los de los nodos
-# locales y los Macs: StorageClass local, taint (role=edge en un nodo local; dedicated=mac en un Mac),
+# locales y los Macs: StorageClass local, taint (opcional en un nodo local; dedicated=mac en un Mac),
 # label orca-pods/mac-workspace (INFRA-1794) y copia a S3 al suspender (INFRA-1871).
 
 ORCA_PODS_ENV="${ORCA_PODS_ENV:-/opt/orca-pods/conf/env.sh}"
@@ -165,7 +165,7 @@ instance_name() {
 # INFRA-1794/INFRA-1871: `nodeSite` (state file del proyecto de Orca, o ORCA_PODS_NODESITE) nombra el nodo
 # donde va el workspace. Tres clases de sitio:
 #  - local (workspace.localNodes, p. ej. sauvage): volumen de la clase local de ese nodo (local-path),
-#    toleración de su taint (role=edge:NoSchedule), copia a S3 al suspender y restauración al reanudar.
+#    toleración de su taint si lo declara, copia a S3 al suspender y restauración al reanudar.
 #  - Mac (INFRA-1794): nodos con taint dedicated=mac; el panel (desired.orca_macs) decide si está encendido y
 #    con hueco, la ClusterPolicy mac-dedicated-only exige la label orca-pods/mac-workspace=true, y el volumen
 #    es local-path con copia a S3.
@@ -175,8 +175,9 @@ instance_name() {
 # aplica el camino local.
 node_site() { cfg nodeSite; }
 
-# local_node_entry <nodo>: "clase|taint" si el nodo está en ORCA_PODS_LOCAL_NODES (entradas "nodo|clase|taint"
-# separadas por espacios, de workspace.localNodes); el taint es clave=valor:efecto.
+# local_node_entry <nodo>: "clase" o "clase|taint" si el nodo está en ORCA_PODS_LOCAL_NODES (entradas
+# "nodo|clase[|taint]" separadas por espacios, de workspace.localNodes); el taint es clave=valor:efecto y es
+# opcional: sin él no hay toleración.
 local_node_entry() {
   local n="${1:-}" e
   [ -n "$n" ] || return 1
@@ -349,7 +350,7 @@ tope_nodo() {
 }
 
 node_selector_yaml() {
-  local site tipo e key val eff
+  local site tipo e key val eff taint
   site="$(node_site)"
   tipo="$(sitio_tipo)"
   if [ -n "$site" ]; then
@@ -364,13 +365,19 @@ node_selector_yaml() {
   case "$tipo" in
     local)
       e="$(local_node_entry "$(objetivo_nodo)")"
-      key="${e#*|}"
-      val="${key#*=}"; eff="${val#*:}"; val="${val%%:*}"; key="${key%%=*}"
-      echo "  tolerations:"
-      echo "    - key: ${key}"
-      echo "      operator: Equal"
-      echo "      value: ${val}"
-      echo "      effect: ${eff}"
+      case "$e" in
+        *'|'*)
+          taint="${e#*|}"
+          if [ -n "$taint" ]; then
+            val="${taint#*=}"; eff="${val#*:}"; val="${val%%:*}"; key="${taint%%=*}"
+            echo "  tolerations:"
+            echo "    - key: ${key}"
+            echo "      operator: Equal"
+            echo "      value: ${val}"
+            echo "      effect: ${eff}"
+          fi
+          ;;
+      esac
       ;;
     mac)
       echo "  tolerations:"
@@ -488,6 +495,7 @@ ws_s3_env() {
         - {name: ESTADO_HILOS, value: "${ORCA_PODS_WS_S3_THREADS:-1}"}
         - {name: ESTADO_LIMITE, value: "${ORCA_PODS_WS_S3_RATE_LIMIT:-20M}"}
         - {name: ESTADO_EXCLUIR, value: "${ORCA_PODS_WS_S3_EXCLUDE:-}"}
+        - {name: ESTADO_RESTAURAR_HILOS, value: "1"}
         - name: LITESTREAM_ACCESS_KEY_ID
           valueFrom: {secretKeyRef: {name: "${ORCA_PODS_WS_S3_SECRET}", key: LITESTREAM_ACCESS_KEY_ID}}
         - name: LITESTREAM_SECRET_ACCESS_KEY
@@ -498,7 +506,7 @@ EOF
 # estado_pod_manifest <nombre> <subir|reclamar|borrar> [nodo]: pod de una vez con estado.py sobre la copia del
 # workspace en S3. `subir` monta el home de un workspace ya parado (sus bases cerradas) para llevar a S3 lo que el
 # sidecar `copiar` no llegó a subir, y corre en el nodo del volumen (lo fija el PV local): en un nodo local tolera su
-# taint y NO lleva la toleración ni la label de Mac (la ClusterPolicy mac-dedicated-only las rechaza); en un Mac, al
+# taint si lo tiene y NO lleva la toleración ni la label de Mac (la ClusterPolicy mac-dedicated-only las rechaza); en un Mac, al
 # revés. `reclamar` (comprueba que la copia está entera y la firma) y `borrar` no montan nada y corren en cualquier nodo del clúster.
 estado_pod_manifest() {
   local name="$1" orden="$2" nodo="${3:-}" e="" taint key val eff home_mount="" home_vol="" mac_label="" tolera=""
@@ -508,10 +516,16 @@ estado_pod_manifest() {
       persistentVolumeClaim:
         claimName: ${name}"
     if [ -n "$nodo" ] && e="$(local_node_entry "$nodo")"; then
-      taint="${e#*|}"
-      val="${taint#*=}"; eff="${val#*:}"; val="${val%%:*}"; key="${taint%%=*}"
-      tolera="  tolerations:
+      case "$e" in
+        *'|'*)
+          taint="${e#*|}"
+          if [ -n "$taint" ]; then
+            val="${taint#*=}"; eff="${val#*:}"; val="${val%%:*}"; key="${taint%%=*}"
+            tolera="  tolerations:
     - {key: ${key}, operator: Equal, value: ${val}, effect: ${eff}}"
+          fi
+          ;;
+      esac
     else
       mac_label='    orca-pods/mac-workspace: "true"'
       tolera="  tolerations:
@@ -896,7 +910,8 @@ pod_manifest() {
   # un volumen del clúster (Longhorn) no hay initContainer.
   # Después, el sidecar `copiar` (INFRA-1903) sube cada cambio mientras la sesión trabaja. Arranca antes que Orca y para
   # después: el plazo del pod cubre la parada de Orca y la última subida. La credencial de S3 no llega al contenedor de
-  # la sesión, que tampoco ve la carpeta del índice y de la marca.
+  # la sesión, que tampoco ve la carpeta del índice y de la marca: la tapa el ConfigMap `estado`, porque la política de
+  # admisión del clúster (orca-pods-workspace-create) no deja poner un emptyDir.
   if [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] && volumen_local; then
     init="
   initContainers:
@@ -905,6 +920,9 @@ pod_manifest() {
       command: [\"python3\", \"-I\", \"/opt/orca-pods/estado/estado.py\", \"restaurar\"]
       env:
 $(ws_s3_env "$name")
+      resources:
+        limits:
+          memory: 512Mi
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
@@ -934,11 +952,9 @@ $(ws_s3_env "$name")
     init_vol="
     - name: estado
       configMap:
-        name: ${ORCA_PODS_ESTADO_CM}
-    - name: estado-tapado
-      emptyDir: {}"
+        name: ${ORCA_PODS_ESTADO_CM}"
     init_mount="
-        - {name: estado-tapado, mountPath: /home/orca/.orca-pods-estado, readOnly: true}"
+        - {name: estado, mountPath: /home/orca/.orca-pods-estado, readOnly: true}"
     plazo=120
   fi
 
@@ -1015,6 +1031,9 @@ ${prio_yaml}${sc_yaml}
           readOnly: true
         - name: managed-settings
           mountPath: /etc/claude-code
+          readOnly: true
+        - name: modelos
+          mountPath: /var/run/orca-pods/modelos
           readOnly: true${git_mount}${h_mount}${init_mount}${sidecar}
   volumes:
     - name: home
@@ -1026,7 +1045,14 @@ ${prio_yaml}${sc_yaml}
         defaultMode: 0755
     - name: managed-settings
       configMap:
-        name: ${ORCA_PODS_MANAGED_SETTINGS_CM}${git_vol}${h_vol}${sidecar_vol}${init_vol}
+        name: ${ORCA_PODS_MANAGED_SETTINGS_CM}
+    # DGX-2449: el plugin harness lee con este token el ConfigMap control-nexus/model-routing, con el modelo de cada
+    # subagente. Su Role (dgx-infra) solo da \`get\` de ese objeto; el automount sigue apagado.
+    - name: modelos
+      projected:
+        sources:
+          - serviceAccountToken: {path: token, expirationSeconds: 3600}
+          - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}${git_vol}${h_vol}${sidecar_vol}${init_vol}
 EOF
 }
 

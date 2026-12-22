@@ -99,6 +99,13 @@ daemon:
     mode: pvc
     # Tamaño máximo del disco local (emptyDir) en modo s3.
     localSize: 20Gi
+    # INFRA-1899: paralelismo y memoria de los init que restauran desde S3. La restauración va aparte de la
+    # subida: con 1 proceso (e hilos) y el límite de memoria no llena de páginas sucias el disco del nodo.
+    # El límite de 512Mi es el punto de partida, ajustable tras medir.
+    restoreThreads: 1
+    restoreResources:
+      limits:
+        memory: 512Mi
     # PVC del modo pvc a usar como semilla la primera vez (S3 vacío); vacío = sin semilla.
     seedClaim: ""
     # Lo que no se copia a S3, además de sockets, temporales y los locks de Orca. Un patrón con `/` es una
@@ -165,7 +172,8 @@ workspace:
   # al reanudar (exige daemon.state.mode=s3). Se elige con `nodeSite: <nodo>` en el state file del
   # proyecto o con workspace.nodeSelector fijando kubernetes.io/hostname a ese nodo. Cada entrada:
   #   sauvage: {storageClass: local-path, taint: "role=edge:NoSchedule"}
-  # Vacío = sin nodos locales.
+  # `taint` es opcional (clave=valor:efecto) y no tiene default: si falta, no se escribe ninguna toleración
+  # (tampoco en el pod de copia). Vacío = sin nodos locales.
   localNodes: {}
   # Tope de pods de workspace vivos por nodo (0 = sin tope), leído de los values y sin panel de Macs: se
   # comprueba en el nodo destino (nodeSite o kubernetes.io/hostname del nodeSelector) antes de crear nada
@@ -173,7 +181,7 @@ workspace:
   maxPodsPerNode: 0
   # INFRA-1871: copia a S3 de los workspaces y de sus pods de copia (estado.py): procesos en paralelo y
   # techo de velocidad de curl (--limit-rate, p. ej. 20M = 20 MB/s; un valor vacío vuelve a 20M). Bajos para
-  # no saturar discos HDD compartidos con local-path y containerd (sauvage). El daemon no los usa.
+  # no saturar discos HDD compartidos con local-path y containerd. El daemon no los usa.
   s3Threads: 1
   s3RateLimit: "20M"
   # INFRA-1903: lo que no se copia de una sesión en un nodo local, con la sintaxis de daemon.state.exclude: lo que se

@@ -10,6 +10,8 @@
 {{- $s3 := eq .Values.daemon.state.mode "s3" }}
 {{- $home := .Values.daemon.homePath }}
 {{- $ssh := .Values.daemon.sshSecret }}
+{{- /* INFRA-1899: los init que restauran desde S3 nunca van sin límite de memoria, aunque values lo deje vacío. */}}
+{{- $restoreResources := .Values.daemon.state.restoreResources | default (dict "limits" (dict "memory" "512Mi")) }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -72,6 +74,10 @@ spec:
           command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "restaurar"]
           env:
             {{- include "orca-pods.estadoEnv" . | nindent 12 }}
+            - name: ESTADO_RESTAURAR_HILOS
+              value: {{ .Values.daemon.state.restoreThreads | default 1 | quote }}
+          resources:
+            {{- toYaml $restoreResources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -109,6 +115,8 @@ spec:
               : > "$lista"
           env:
             {{- include "orca-pods.estadoEnv" . | nindent 12 }}
+          resources:
+            {{- toYaml $restoreResources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

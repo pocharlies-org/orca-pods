@@ -101,7 +101,8 @@ check "ni la credencial ni el entorno de S3 en la sesión ni en el proxy" \
   "$( (contenedor orca; contenedor auth-proxy) | grep -cE '"s3"|LITESTREAM|ESTADO_')" 0
 check "la sesión no comparte procesos con el sidecar" "$(grep -c shareProcessNamespace "$T/pod.yaml")" 0
 check "la carpeta del índice y de la marca, tapada en la sesión" \
-  "$(contenedor orca | grep -c 'name: estado-tapado, mountPath: /home/orca/.orca-pods-estado, readOnly: true')" 1
+  "$(contenedor orca | grep -c 'name: estado, mountPath: /home/orca/.orca-pods-estado, readOnly: true')" 1
+check "sin emptyDir ni hostPath: la política de admisión del clúster los rechaza" "$(grep -cE 'emptyDir|hostPath' "$T/pod.yaml")" 0
 check "plazo para la última subida" "$(grep -c 'terminationGracePeriodSeconds: 120$' "$T/pod.yaml")" 1
 check "auth-proxy arranca con el tini de la imagen: atiende SIGTERM" "$(contenedor auth-proxy | grep -cE '^      command:') $(contenedor auth-proxy | grep -c '^      args: \["node"')" "0 1"
 check "el Service sigue sirviendo si el sidecar falla" \
@@ -109,7 +110,7 @@ check "el Service sigue sirviendo si el sidecar falla" \
 sed 's/^ORCA_PODS_LOCAL_NODES=.*/ORCA_PODS_LOCAL_NODES=/' "$T/env.sh" > "$T/env-replicada.sh"
 ORCA_PODS_ENV="$T/env-replicada.sh" pod > "$T/pod.yaml"
 check "volumen replicado: ni sidecar ni carpeta tapada, y el plazo de siempre" \
-  "$(grep -cE 'name: (copiar|restaurar|estado-tapado)' "$T/pod.yaml") $(grep -c 'terminationGracePeriodSeconds: 30$' "$T/pod.yaml")" "0 1"
+  "$(grep -cE 'name: (copiar|restaurar)|mountPath: /home/orca/.orca-pods-estado' "$T/pod.yaml") $(grep -c 'terminationGracePeriodSeconds: 30$' "$T/pod.yaml")" "0 1"
 
 # --- reanudar ---
 abre() { ( cd "$T/proyecto"; ORCA_PODS_JIRA_ROLE=devops ORCA_PODS_JIRA_CUENTA=maker bash "$R/k8s-create.sh" ) >/dev/null 2>"$T/err"; }
