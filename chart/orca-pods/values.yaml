@@ -183,6 +183,15 @@ turno:
   secretKey: token
   fachadaUrl: ""
 
+# Credencial Jira por rol en los pods de workspace (INFRA-1867). El pod de un rol (abierto con
+# `orca-pod.sh abrir --env JIRA_ROL=<rol>`) recibe SOLO el Secret de la cuenta Jira que le toca,
+# montado readOnly 0400 en ~/.company/jira/roles/<cuenta>; sin rol no recibe ninguna. `accounts`
+# va por cuenta Jira (secretName con claves username y api_token; jiraUrl: true si además trae
+# jira_url) y `roles` es el mapa rol->cuenta de la casa (CUENTA_DEL_ROL). Vacío = sin credencial Jira.
+jira:
+  accounts: {}
+  roles: {}
+
 # managed-settings.json de Claude Code, montado en los pods (daemon y workspaces) en
 # /etc/claude-code/managed-settings.json. Aquí va el marketplace del harness y sus plugins.
 # La instalación no la hace la sesión: la hace `harness.setup` al arrancar el pod del workspace.

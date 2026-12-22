@@ -49,6 +49,30 @@ proyecto() {
   [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!2:-}"
 }
 
+# INFRA-1867: credencial Jira del rol (una sola cuenta por pod). ORCA_PODS_JIRA_ROLES es "rol:cuenta" y
+# ORCA_PODS_JIRA_ACCOUNTS "cuenta:secret:0|1" (1 = el Secret trae jira_url). Deja en J_CUENTA, J_SECRET y
+# J_URL la credencial que le toca al rol; falla cerrado si el rol no está en la matriz o el nombre no es DNS-1123.
+jira_resolver() {
+  local rol="$1" e rest
+  J_CUENTA="" J_SECRET="" J_URL=""
+  [[ "$rol" =~ ^[a-z][a-z0-9-]*$ ]] || die "rol no válido para credencial Jira: $rol"
+  for e in ${ORCA_PODS_JIRA_ROLES:-}; do
+    case "$e" in "$rol":*) J_CUENTA="${e#*:}" ;; esac
+  done
+  [ -n "$J_CUENTA" ] || die "el rol $rol no está en la matriz de credenciales Jira (jira.roles)"
+  [[ "$J_CUENTA" =~ ^[a-z][a-z0-9-]*$ ]] || die "cuenta Jira no válida: $J_CUENTA"
+  for e in ${ORCA_PODS_JIRA_ACCOUNTS:-}; do
+    case "$e" in
+      "$J_CUENTA":*)
+        rest="${e#*:}"; J_SECRET="${rest%%:*}"; J_URL="${rest#*:}"
+        [ "$J_URL" != "$rest" ] || J_URL=0 ;;
+    esac
+  done
+  [ -n "$J_SECRET" ] || die "la cuenta Jira $J_CUENTA (rol $rol) no tiene Secret en jira.accounts"
+  [[ "$J_SECRET" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || die "nombre de Secret Jira no válido: $J_SECRET"
+  case "$J_URL" in 0|1) ;; *) die "jiraUrl no válido para $J_CUENTA: $J_URL" ;; esac
+}
+
 # El repoUrl del proyecto. Con sinRepo=true va vacío: el workspace es un repo vacío y la sesión clona lo que necesite.
 url_del_repo() {
   [ "$(cfg sinRepo)" != true ] || return 0
@@ -107,17 +131,24 @@ node_selector_yaml() {
 }
 
 pvc_manifest() {
-  local name="$1" sc="" clase="${ORCA_PODS_STORAGE_CLASS:-}"
+  local name="$1" sc="" clase="${ORCA_PODS_STORAGE_CLASS:-}" rol_ann=""
   # En un Mac no hay Longhorn: el volumen es local de ese Mac (local-path) y al suspender se copia a S3.
   # Es la única excepción a la clase replicada del chart; un proyecto no puede elegir otra.
   [ -n "$(mac_node)" ] && clase="local-path"
   [ -n "$clase" ] && sc="  storageClassName: ${clase}"
+  # INFRA-1867: el rol viaja en el PVC para que resume vuelva a montar su credencial Jira.
+  if [ -n "${ORCA_PODS_JIRA_ROLE:-}" ] && [ -n "${ORCA_PODS_JIRA_ROLES:-}" ]; then
+    [[ "$ORCA_PODS_JIRA_ROLE" =~ ^[a-z][a-z0-9-]*$ ]] || die "rol no válido para credencial Jira: $ORCA_PODS_JIRA_ROLE"
+    rol_ann="  annotations:
+    orca-pods/jira-role: \"${ORCA_PODS_JIRA_ROLE}\"
+"
+  fi
   cat <<EOF
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: ${name}
-  labels:
+${rol_ann}  labels:
     app.kubernetes.io/name: orca-pods-workspace
     orca-pods/instance: "${name}"
 spec:
@@ -317,6 +348,30 @@ pod_manifest() {
     [[ "$v" != *[\"\\\$\`$'\n'$'\r']* ]] || die "repoUrl/repoRef con comillas, barras, \$, \` o saltos de línea"
   done
   local ORCA_PODS_GIT_SECRET="$g" ORCA_PODS_GIT_WRITE_SECRET="$gw" ORCA_PODS_GIT_WRITE_REPO="$gwr" ORCA_PODS_LITELLM_SECRET="$ll" ORCA_PODS_TURNO_SECRET="$tu"
+  # INFRA-1867: rol del pod (ORCA_PODS_JIRA_ROLE, sale de --env JIRA_ROL al abrir). Solo recibe la
+  # credencial de la cuenta Jira de su rol, montada readOnly 0400 en roles/<cuenta>; strict para que
+  # un --rol sin credencial montada falle en vez de caer al operador. Sin rol, o en una instalación
+  # sin matriz jira.roles, ninguna; con matriz, un rol fuera de ella falla cerrado.
+  if [ -n "${ORCA_PODS_JIRA_ROLE:-}" ] && [ -n "${ORCA_PODS_JIRA_ROLES:-}" ]; then
+    jira_resolver "$ORCA_PODS_JIRA_ROLE"
+    env_extra="${env_extra}
+        - name: JIRA_AGENT_IDENTITY
+          value: \"strict\""
+    git_mount="${git_mount}
+        - name: jira-cred
+          mountPath: /home/orca/.company/jira/roles/${J_CUENTA}
+          readOnly: true"
+    git_vol="${git_vol}
+    - name: jira-cred
+      secret:
+        secretName: ${J_SECRET}
+        defaultMode: 0400
+        items:
+          - {key: username, path: user}
+          - {key: api_token, path: api.token}"
+    [ "$J_URL" = 0 ] || git_vol="${git_vol}
+          - {key: jira_url, path: jira_url}"
+  fi
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""
   [ -n "$(mac_node)" ] && mac_label='    orca-pods/mac-workspace: "true"'

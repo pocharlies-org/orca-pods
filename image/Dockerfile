@@ -23,6 +23,12 @@ USER root
 RUN npm install -g --prefix /usr/local --omit=dev --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && claude --version | grep -F "${CLAUDE_CODE_VERSION}"
 
+# INFRA-1867: gh autenticado por el envoltorio que lee el token del Secret montado en el pod. El real
+# queda en gh.real; company-aprobar busca /usr/local/bin/gh y así también pasa por el envoltorio.
+RUN mv /usr/local/bin/gh /usr/local/bin/gh.real
+COPY image/gh-credencial.sh /usr/local/bin/gh
+RUN chmod 0755 /usr/local/bin/gh
+
 ENV DISABLE_AUTOUPDATER=1 \
     FORCE_AUTOUPDATE_PLUGINS=1
 

@@ -14,6 +14,8 @@ port="$(cfg port "${ORCA_PODS_PORT:-6767}")"
 pairing="ws://${name}.${NS}.svc.cluster.local:${port}"
 mac="$(mac_node)"
 [ -z "$mac" ] || mac_permite "$mac" "$name"
+# INFRA-1867: valida el rol antes de crear nada (falla cerrado si no está en la matriz).
+[ -z "${ORCA_PODS_JIRA_ROLE:-}" ] || [ -z "${ORCA_PODS_JIRA_ROLES:-}" ] || jira_resolver "$ORCA_PODS_JIRA_ROLE"
 
 echo "create: pod $name en $NS" >&2
 restaurar="$(pvc_preparar "$name")"

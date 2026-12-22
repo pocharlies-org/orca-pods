@@ -17,6 +17,11 @@ port="$(cfg port "${ORCA_PODS_PORT:-6767}")"
 pairing="ws://${name}.${NS}.svc.cluster.local:${port}"
 mac="$(mac_node)"
 [ -z "$mac" ] || mac_permite "$mac" "$name"
+# INFRA-1867: el rol del pod para remontar su credencial Jira sale de la anotación del PVC.
+if [ -z "${ORCA_PODS_JIRA_ROLE:-}" ]; then
+  ORCA_PODS_JIRA_ROLE="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-role}' 2>/dev/null || true)"
+  export ORCA_PODS_JIRA_ROLE
+fi
 
 echo "resume: pod $name en $NS" >&2
 # INFRA-1794: si se suspendió en un Mac, su volumen se borró tras copiarlo a S3: se crea donde caiga

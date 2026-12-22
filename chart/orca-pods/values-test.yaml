@@ -73,9 +73,10 @@ agentgateway:
   clientId: orca-pods-test-agentgateway
 
 # Tokens de git de los pods de workspace, renovados cada 30 min por External Secrets (caducan a 1 h).
-# Lectura: la GitHub App de solo lectura del cto (3818825), solo para charlies-harness.
-# Escritura: la App sc-pocharlies-developer (4654106), reducida en el generador a orca-pods y
-# contents:write, sin pull_requests (security y coordinador, 13-12). El helper elige por ruta.
+# Lectura: la GitHub App de solo lectura del cto (3818825), charlies-harness (alta del harness) y
+# orca-pods (PRs, checks y actions para la puerta; INFRA-1836/INFRA-1867).
+# Escritura: la App sc-pocharlies-developer (4654106), reducida en el generador a orca-pods con
+# contents:write y pull_requests:write (sin workflows; INFRA-1836). El helper y gh eligen por uso.
 git:
   secretName: orca-pods-test-git
   secretKey: token
@@ -84,15 +85,108 @@ git:
     secretKey: token
     repo: pocharlies-org/orca-pods
 
+# INFRA-1867: credencial Jira por rol. Un ExternalSecret por cuenta (items jira-agent-<cuenta> de
+# 1Password, los mismos del MCP) y el mapa rol->cuenta de la casa (CUENTA_DEL_ROL).
+jira:
+  accounts:
+    maker: {secretName: orca-pods-test-jira-maker, jiraUrl: true}
+    cto: {secretName: orca-pods-test-jira-cto}
+    tech-lead: {secretName: orca-pods-test-jira-tech-lead}
+    architect: {secretName: orca-pods-test-jira-architect, jiraUrl: true}
+    qa: {secretName: orca-pods-test-jira-qa}
+    it: {secretName: orca-pods-test-jira-it, jiraUrl: true}
+    security: {secretName: orca-pods-test-jira-security, jiraUrl: true}
+    pm: {secretName: orca-pods-test-jira-pm}
+    secretaria: {secretName: orca-pods-test-jira-secretaria, jiraUrl: true}
+    supervisor: {secretName: orca-pods-test-jira-supervisor, jiraUrl: true}
+  roles:
+    analista: architect
+    analista-reserva: architect
+    architect: architect
+    architect-reserva: architect
+    charlies-harness: maker
+    charlies-harness-reserva: maker
+    client-success-agent: maker
+    client-success-agent-reserva: maker
+    comercial: maker
+    comercial-reserva: maker
+    creativa: maker
+    creativa-reserva: maker
+    cto: cto
+    designer: maker
+    designer-reserva: maker
+    developer: maker
+    developer-reserva: maker
+    devops: maker
+    devops-reserva: maker
+    dgx: maker
+    dgx-reserva: maker
+    finance-agent: maker
+    finance-agent-reserva: maker
+    infra: maker
+    infra-reserva: maker
+    it: it
+    it-reserva: it
+    marketing-agent: maker
+    marketing-agent-reserva: maker
+    messages: maker
+    messages-reserva: maker
+    nova: maker
+    nova-reserva: maker
+    onboarding-agent: maker
+    onboarding-agent-reserva: maker
+    openmontage: maker
+    openmontage-reserva: maker
+    pipeline-agent: maker
+    pipeline-agent-reserva: maker
+    plataforma: architect
+    plataforma-reserva: architect
+    pm: pm
+    pm-reserva: pm
+    problem: it
+    problem-reserva: it
+    publisher: maker
+    publisher-reserva: maker
+    qa: qa
+    qa-reserva: qa
+    regression: maker
+    regression-reserva: maker
+    release: it
+    release-reserva: it
+    revisor: architect
+    revisor-reserva: architect
+    sauvage: maker
+    sauvage-reserva: maker
+    secretaria: secretaria
+    secretaria-reserva: secretaria
+    security: security
+    security-reserva: security
+    skirmshop: maker
+    skirmshop-reserva: maker
+    soporte-skirmshop: it
+    soporte-skirmshop-reserva: it
+    supervision: maker
+    supervision-reserva: maker
+    supervisor: supervisor
+    synapse: maker
+    synapse-reserva: maker
+    tech-lead: tech-lead
+    tech-lead-reserva: tech-lead
+    ux: architect
+    ux-reserva: architect
+
 secretGenerators:
   - kind: GithubAccessToken
     name: orca-pods-test-git
     spec:
       appID: "3818825"
       installID: "134786226"
-      repositories: [charlies-harness]
+      repositories: [charlies-harness, orca-pods]
       permissions:
         contents: read
+        pull_requests: read
+        checks: read
+        actions: read
       auth:
         privateKey:
           secretRef:
@@ -106,6 +200,7 @@ secretGenerators:
       repositories: [orca-pods]
       permissions:
         contents: write
+        pull_requests: write
       auth:
         privateKey:
           secretRef:
@@ -194,3 +289,87 @@ externalSecrets:
             apiVersion: generators.external-secrets.io/v1alpha1
             kind: GithubAccessToken
             name: orca-pods-test-git-write
+  # INFRA-1867: credenciales Jira por cuenta/rol de los pods de workspace (una por cuenta; los items
+  # jira-agent-* de 1Password son los mismos del MCP). El pod de un rol solo monta la de su cuenta.
+  - name: orca-pods-test-jira-maker
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-maker, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-maker, property: api_token}
+      - secretKey: jira_url
+        remoteRef: {key: jira-agent-maker, property: jira_url}
+  - name: orca-pods-test-jira-cto
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-cto, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-cto, property: api_token}
+  - name: orca-pods-test-jira-tech-lead
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-tech-lead, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-tech-lead, property: api_token}
+  - name: orca-pods-test-jira-architect
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-architect, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-architect, property: api_token}
+      - secretKey: jira_url
+        remoteRef: {key: jira-agent-architect, property: jira_url}
+  - name: orca-pods-test-jira-qa
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-qa, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-qa, property: api_token}
+  - name: orca-pods-test-jira-it
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-it, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-it, property: api_token}
+      - secretKey: jira_url
+        remoteRef: {key: jira-agent-it, property: jira_url}
+  - name: orca-pods-test-jira-security
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-security, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-security, property: api_token}
+      - secretKey: jira_url
+        remoteRef: {key: jira-agent-security, property: jira_url}
+  - name: orca-pods-test-jira-pm
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-pm, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-pm, property: api_token}
+  - name: orca-pods-test-jira-secretaria
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-secretaria, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-secretaria, property: api_token}
+      - secretKey: jira_url
+        remoteRef: {key: jira-agent-secretaria, property: jira_url}
+  - name: orca-pods-test-jira-supervisor
+    storeName: onepassword-connect
+    data:
+      - secretKey: username
+        remoteRef: {key: jira-agent-supervisor, property: username}
+      - secretKey: api_token
+        remoteRef: {key: jira-agent-supervisor, property: api_token}
+      - secretKey: jira_url
+        remoteRef: {key: jira-agent-supervisor, property: jira_url}

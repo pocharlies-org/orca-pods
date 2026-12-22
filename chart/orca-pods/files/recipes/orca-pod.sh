@@ -16,11 +16,16 @@ case "${1:-}" in
   abrir)
     dir="${2:?abrir <carpeta-proyecto>}"
     shift 2
-    id="" envs=()
+    id="" envs=() jira_rol=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --id) id="${2:?--id ID}" ;;
-        --env) [[ "${2:-}" =~ ^[A-Z_][A-Z0-9_]*= ]] || die "--env CLAVE=VALOR: ${2:-}"; envs+=("$2") ;;
+        --env)
+          [[ "${2:-}" =~ ^[A-Z_][A-Z0-9_]*= ]] || die "--env CLAVE=VALOR: ${2:-}"
+          envs+=("$2")
+          # INFRA-1867: el rol de la sesión (JIRA_ROL) decide la única credencial Jira del pod.
+          if [[ "$2" == JIRA_ROL=* ]]; then jira_rol="${2#JIRA_ROL=}"; fi
+          ;;
         *) die "opción desconocida: $1" ;;
       esac
       shift 2
@@ -28,7 +33,7 @@ case "${1:-}" in
     cd "$dir"
     [ -f "$STATE_FILE" ] || die "$dir no declara la receta: falta $STATE_FILE"
     [ -n "$id" ] || id="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-    json="$(ORCA_RECIPE_ID=k8s-pod ORCA_VM_INSTANCE_ID="$id" bash "$R/k8s-create.sh")"
+    json="$(ORCA_RECIPE_ID=k8s-pod ORCA_VM_INSTANCE_ID="$id" ORCA_PODS_JIRA_ROLE="$jira_rol" bash "$R/k8s-create.sh")"
     pod="$(printf '%s' "$json" | jq -er .userData.resourceId)"
     root="$(printf '%s' "$json" | jq -er .projectRoot)"
     # Un environment que ya responde se conserva (puede tener workers); si no, se vuelve a emparejar.

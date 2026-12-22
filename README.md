@@ -72,6 +72,12 @@ Por proyecto: el state file de la receta puede traer `gitSecret`, `gitWriteSecre
 sobre los de la instancia. Las claves ssh del daemon llegan con
 `daemon.sshSecret` (copiadas con 0600 a su `~/.ssh`, fuera del estado).
 
+Por rol (INFRA-1867): `jira.accounts` (cuenta Jira → Secret con `username`/`api_token` y opcional `jira_url`) y
+`jira.roles` (rol → cuenta) dan al pod abierto con `orca-pod.sh abrir --env JIRA_ROL=<rol>` solo la credencial
+Jira de su cuenta, montada 0400 y en modo estricto; un pod sin rol no recibe ninguna. `gh` dentro del pod es
+un envoltorio que lee el token de lectura o de escritura del proyecto en cada uso (`gh pr create --draft` y
+`gh pr ready` con el de escritura; `gh pr checks` y `company-aprobar estado` con el de lectura).
+
 ## Prueba en esta casa
 
 Application `orca-pods-test` (repo `k8s-gitops-pocharlies`, tronco `deploy/prod`) instala el chart
