@@ -192,6 +192,17 @@ jira:
   accounts: {}
   roles: {}
 
+# Credencial de Hindsight para los pods de workspace (INFRA-1869; dictamen de security: la misma
+# credencial compartida de las mesas, montada por subPath en ~/.hindsight-hooks.env, 0440 root:1000
+# vale porque los hooks solo leen el fichero, con la CA pública en ~/.hindsight-ca-bundle.pem).
+# Vacío = ningún pod la lleva y el render es el de siempre.
+hindsight:
+  # Secret del namespace con la credencial KEY=valor (vacío = no se monta).
+  secretName: ""
+  secretKey: hindsight_hooks_env
+  # CA de Hindsight (PEM, pública; no es un secreto). Vacío = sin ConfigMap ni CA montada.
+  caBundle: ""
+
 # managed-settings.json de Claude Code, montado en los pods (daemon y workspaces) en
 # /etc/claude-code/managed-settings.json. Aquí va el marketplace del harness y sus plugins.
 # La instalación no la hace la sesión: la hace `harness.setup` al arrancar el pod del workspace.

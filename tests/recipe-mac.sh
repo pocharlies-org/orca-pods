@@ -139,5 +139,23 @@ check "turnoSecret: volumen, fichero y FACHADA_URL" \
 check "turnoSecret sin fachadaUrl: rechazado" "$(turno '{"turnoSecret":"turno-p"}' '' >/dev/null && echo acepta || echo rechaza)" rechaza
 check "turnoSecret reservado: rechazado" "$(rechaza '{"turnoSecret":"claves-ssh"}')" rechaza
 check "sin el kubeconfig de la SA: la receta no arranca" "$( ( ORCA_PODS_KUBECONFIG="$T/no-existe"; . "$R/k8s-lib.sh"; echo arranca ) 2>/dev/null || echo para)" para
+# INFRA-1869: credencial de Hindsight en el pod (dictamen security §5): por subPath en ~/.hindsight-hooks.env
+# (0440 root:1000) y la CA pública en ~/.hindsight-ca-bundle.pem y en la ruta del SSL_CERT_FILE de la credencial.
+check "sin Hindsight en la instancia: ni fichero ni CA" "$(pod 0 | grep -ci hindsight)" 0
+cat >> "$T/env.sh" <<'E'
+ORCA_PODS_HINDSIGHT_SECRET=hindsight-sec
+ORCA_PODS_HINDSIGHT_SECRET_KEY=hindsight_hooks_env
+ORCA_PODS_HINDSIGHT_CA_CM=hindsight-ca
+E
+echo '{"repoUrl":"x"}' > "$T/state.json"
+hs() { ( . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null; }
+check "Hindsight: credencial por subPath en ~/.hindsight-hooks.env, 0440" \
+  "$(hs | awk '/mountPath: \/home\/orca\/.hindsight-hooks.env/{m=1} /subPath: hindsight_hooks_env/{s=1} /secretName: hindsight-sec/{n=1} /defaultMode: 0440/{d=1} END{print m+s+n+d}')" 4
+check "Hindsight: CA en el home y en la ruta del SSL_CERT_FILE de la credencial" \
+  "$(hs | awk '/mountPath: \/home\/orca\/.hindsight-ca-bundle.pem/{a=1} /mountPath: \/home\/dibanez\/.hindsight-ca-bundle.pem/{b=1} /name: hindsight-ca$/{c=1} END{print a+b+c}')" 3
+sed 's/^ORCA_PODS_HINDSIGHT_SECRET=.*/ORCA_PODS_HINDSIGHT_SECRET=Mal-Sec/' "$T/env.sh" > "$T/env-malo.sh"
+check "Hindsight: nombre de Secret no DNS-1123: rechazado" \
+  "$(ORCA_PODS_ENV="$T/env-malo.sh" bash -c ". \"$R/k8s-lib.sh\"; pod_manifest n1 https://g/r main 6767 ws://x >/dev/null" 2>/dev/null && echo acepta || echo rechaza)" rechaza
+
 echo "failures: $bad"
 exit $((bad > 0))
