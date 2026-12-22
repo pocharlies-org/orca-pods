@@ -14,8 +14,8 @@ un pod por workspace»).
   `get` sobre un ConfigMap del panel), ConfigMaps (scripts de la receta, `env.sh`
   con lo del clúster, `managed-settings.json`, proxy de AgentGateway) y ExternalSecrets por values.
   Un cambio de ConfigMap no recrea el daemon (INFRA-1874): `env.sh` y los scripts se montan como carpetas,
-  que el kubelet refresca, y valen para el siguiente pod de workspace. `estado.py` y el proxy entran con el
-  siguiente arranque del daemon. `managed-settings.json` solo va en los workspaces: con él, las mesas del
+  que el kubelet refresca, y valen para el siguiente pod de workspace. `estado.py` entra con el siguiente
+  arranque del daemon y el proxy con el siguiente pod de workspace. `managed-settings.json` solo va en los workspaces: con él, las mesas del
   daemon se quedarían en la ref fija del harness.
 - `chart/orca-pods/files/recipes/` — los scripts de la receta (contrato de Orca: `create`,
   `suspend`, `resume`, `destroy` + `in-pod-setup.sh` + `k8s-lib.sh`). stdout reservado al JSON de
