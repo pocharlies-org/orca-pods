@@ -87,6 +87,9 @@ data:
     ORCA_PODS_TURNO_SECRET_KEY={{ .Values.turno.secretKey | quote }}
     ORCA_PODS_FACHADA_URL={{ .Values.turno.fachadaUrl | quote }}
     ORCA_PODS_AUTH_PROXY_CM={{ .Release.Name }}-auth-proxy
+    ORCA_PODS_HINDSIGHT_SECRET={{ .Values.hindsight.secretName | quote }}
+    ORCA_PODS_HINDSIGHT_SECRET_KEY={{ .Values.hindsight.secretKey | quote }}
+    ORCA_PODS_HINDSIGHT_CA_CM={{ if .Values.hindsight.caBundle }}{{ .Release.Name }}-hindsight-ca{{ end }}
     ORCA_PODS_HARNESS_SETUP_REPO={{ .Values.harness.setup.repoUrl | quote }}
     ORCA_PODS_HARNESS_SETUP_REF={{ .Values.harness.setup.ref | quote }}
     ORCA_PODS_HARNESS_SETUP_SCRIPT={{ .Values.harness.setup.script | quote }}
@@ -95,7 +98,7 @@ data:
     {{- $res := list .Values.daemon.sshSecret.name .Values.daemon.state.s3.secretName }}
     {{- range .Values.daemon.extraVolumes }}{{ with .secret }}{{ $res = append $res .secretName }}{{ end }}{{ end }}
     {{- range .Values.externalSecrets }}{{ $res = append $res (.target | default .name) }}{{ end }}
-    {{- $dados := list .Values.git.secretName .Values.git.write.secretName .Values.litellm.secretName .Values.agentgateway.secretName .Values.turno.secretName }}
+    {{- $dados := list .Values.git.secretName .Values.git.write.secretName .Values.litellm.secretName .Values.agentgateway.secretName .Values.turno.secretName .Values.hindsight.secretName }}
     {{- $out := list }}{{ range $res }}{{ if and . (not (has . $dados)) }}{{ $out = append $out . }}{{ end }}{{ end }}
     ORCA_PODS_RESERVED_SECRETS={{ $out | uniq | sortAlpha | join " " | quote }}
 {{- range $k, $v := .Values.daemon.envSh }}
@@ -126,6 +129,22 @@ metadata:
     {{- include "orca-pods.labels" . | nindent 4 }}
 data:
 {{ (.Files.Glob "files/agentgateway-auth-proxy.js").AsConfig | indent 2 }}
+{{- end }}
+{{- if .Values.hindsight.caBundle }}
+---
+{{/*
+  CA pública de Hindsight (INFRA-1869): los pods de workspace la montan en ~/.hindsight-ca-bundle.pem y
+  en la ruta que nombra SSL_CERT_FILE de la credencial. La credencial en sí va por Secret, nunca aquí.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-hindsight-ca
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+data:
+  hindsight-ca-bundle.pem: |
+{{ .Values.hindsight.caBundle | indent 4 }}
 {{- end }}
 {{- if eq .Values.daemon.state.mode "s3" }}
 ---

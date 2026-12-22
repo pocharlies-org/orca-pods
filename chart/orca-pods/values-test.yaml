@@ -72,6 +72,24 @@ agentgateway:
   # Cliente propio de esta instancia (dictamen de security, 13-12), declarado en keycloak-next.
   clientId: orca-pods-test-agentgateway
 
+# Credencial de Hindsight en cada pod de workspace (INFRA-1869, dictamen nota-security-identidad.md §5):
+# la misma credencial compartida de las mesas (item orca-atlantic-home-hindsight-hooks-env) y su CA pública.
+hindsight:
+  secretName: orca-pods-test-hindsight
+  secretKey: hindsight_hooks_env
+  caBundle: |
+    -----BEGIN CERTIFICATE-----
+    MIIBhDCCASqgAwIBAgIUIie0zNGWj/49hwAAVp9hWzVERSEwCgYIKoZIzj0EAwIw
+    IDEeMBwGA1UEAxMVaGluZHNpZ2h0LWJvdW5kYXJ5LWNhMB4XDTI2MTEwMjE3Mzcy
+    M1oXDTM2MTAzMDE3MzcyM1owIDEeMBwGA1UEAxMVaGluZHNpZ2h0LWJvdW5kYXJ5
+    LWNhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEfE4UWvmwBFSVz/WJeueWPm4f
+    5ndEluiblAjbIIZBYr+gSfBUHgu0GJ52Odj3tYdKDz2JO06ssUfefEmJPQr6OqNC
+    MEAwDgYDVR0PAQH/BAQDAgKkMA8GA1UdEwEB/wQFMAMBAf8wHQYDVR0OBBYEFEvH
+    IMdDDDWttrZz5gc89B+bIwZtMAoGCCqGSM49BAMCA0gAMEUCIQDPCZum9muSiBP2
+    QJUFn1mB/qbvhscZj3Mr6kXHD1dNmgIgXQjomzn0VdhRnBezMl14n8t09W6v3XZc
+    K4No6tZfQH4=
+    -----END CERTIFICATE-----
+
 # Tokens de git de los pods de workspace, renovados cada 30 min por External Secrets (caducan a 1 h).
 # Lectura: la GitHub App de solo lectura del cto (3818825), solo para charlies-harness.
 # Escritura: la App sc-pocharlies-developer (4654106), reducida en el generador a orca-pods y
@@ -194,3 +212,11 @@ externalSecrets:
             apiVersion: generators.external-secrets.io/v1alpha1
             kind: GithubAccessToken
             name: orca-pods-test-git-write
+  # Credencial de Hindsight para los pods de workspace (INFRA-1869): la misma de las mesas, sin copia propia.
+  - name: orca-pods-test-hindsight
+    storeName: onepassword-connect
+    data:
+      - secretKey: hindsight_hooks_env
+        remoteRef:
+          key: orca-atlantic-home-hindsight-hooks-env
+          property: hindsight-hooks.env
