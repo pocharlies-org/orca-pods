@@ -553,6 +553,11 @@ pod_manifest() {
     [ "$J_URL" = 0 ] || git_vol="${git_vol}
           - {key: jira_url, path: jira_url}"
   fi
+  if [ -n "${ORCA_PODS_ACTIVADOR_URL:-}" ]; then
+    env_extra="${env_extra}
+        - name: ACTIVADOR_URL
+          value: \"${ORCA_PODS_ACTIVADOR_URL}\""
+  fi
   if [ -n "${ORCA_PODS_LITELLM_URL:-}" ]; then
     env_extra="${env_extra}
         - name: ANTHROPIC_BASE_URL
