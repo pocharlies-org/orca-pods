@@ -62,6 +62,11 @@ check "el pod no contesta a la primera: se reintenta" \
   "$(FAKE_REPO_FALLA=1 ORCA_PODS_REINTENTO=0 abrir | jq -r .projectRoot) $(grep -c '^orca-ide repo add' "$FAKE_LOG")" "$T/repo 2"
 check "el pod no contesta nunca: falla" "$(FAKE_REPO_FALLA=99 ORCA_PODS_REINTENTO=0 abrir || echo error)" error
 
+mkdir "$T/chart-bin"; mv "$T/bin/kubectl" "$T/chart-bin/"
+check "PATH de una terminal de Orca, sin la carpeta de kubectl: la receta la pone" \
+  "$(ORCA_PODS_BIN="$T/chart-bin" abrir | jq -r .projectRoot)" "$T/repo"
+mv "$T/chart-bin/kubectl" "$T/bin/"
+
 estado '{}'
 check "sin repoUrl ni sinRepo: no crea nada" "$(abrir || echo error) $(grep -c 'kind: Pod$' "$FAKE_LOG")" "error 0"
 estado '{"sinRepo":true}'
