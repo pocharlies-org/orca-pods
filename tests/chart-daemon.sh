@@ -146,5 +146,25 @@ check "recipeClient sin serviceAccount: rechazado" "$(rechaza --set recipeClient
 check "recipeClient sin namespace: rechazado" "$(rechaza --set recipeClient.serviceAccount=x)" rechaza
 check "recipeClient en el namespace del release: rechazado" "$(rechaza --set recipeClient.namespace=suyo --set recipeClient.serviceAccount=x)" rechaza
 
+# INFRA-1894: la lista de Secrets que lee la policy de admisión sale de los values de la receta.
+cat > "$T/adm.yaml" <<'V'
+git: {secretName: git, write: {secretName: git-w}}
+litellm: {secretName: llm}
+hindsight: {secretName: hind}
+agentgateway: {enabled: false, secretName: agw}
+externalSecrets: [{name: clave-app, storeName: x, data: [{secretKey: k, remoteRef: {key: i, property: p}}]}]
+jira: {accounts: {qa: {secretName: j-qa}, maker: {secretName: j-maker, jiraUrl: true}}}
+workspace: {repoOwner: org, fixedSecrets: {r1: {litellmSecret: llm-1}, r2: {litellmSecret: llm-2, turnoSecret: tur-2}}}
+V
+datos() { helm template t "$CHART" -f "$T/base.yaml" "$@" -s templates/admission.yaml 2>/dev/null | sed -nE "s/^  $k: \"?([^\"]*)\"?\$/\1/p"; }
+k=workspace-secrets; check "admisión: los Secrets de la instancia, sin el proxy apagado ni los de externalSecrets" "$(datos -f "$T/adm.yaml")" "git git-w llm hind s3"
+k=jira-secrets; check "admisión: cada cuenta de Jira con su Secret" "$(datos -f "$T/adm.yaml")" "maker=j-maker qa=j-qa"
+k=project-secrets; check "admisión: los fijos de cada repo" "$(datos -f "$T/adm.yaml")" "r1=llm-1 r2=llm-2 r2=tur-2"
+k=aux-secrets; check "admisión: los pods de copia solo llevan el de S3" "$(datos -f "$T/adm.yaml")" "s3"
+k=aux-secrets; check "admisión: sin copia en S3, ninguno" "$(datos --set daemon.state.mode=pvc)" ""
+for k in git-secret-prefix git-write-secret-prefix; do
+  check "admisión: $k es el que exige la receta" "$(grep -cF "= \"$(datos)\${nombre}\"" "$CHART/files/recipes/k8s-lib.sh")" 1
+done
+
 echo "failures: $bad"
 exit $((bad > 0))

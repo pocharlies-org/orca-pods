@@ -1,0 +1,31 @@
+{{- /* INFRA-1894: los Secrets que puede llevar el pod de un workspace, para la policy de admisión del clúster
+  (k8s-infra-pocharlies, platform/kyverno/orca-pods-admission.yaml), que lo lee con resource.Get y deniega si falta.
+  Solo nombres, y de los mismos values que usa la receta (configmaps.yaml): una cuenta o un proyecto nuevo se añade allí. */}}
+{{- $cuentas := list }}{{ $jira := list }}
+{{- range $cuenta, $a := .Values.jira.accounts }}
+  {{- $cuentas = append $cuentas $cuenta }}
+  {{- $jira = append $jira (printf "%s=%s" $cuenta (required "jira.accounts[].secretName es obligatorio" $a.secretName)) }}
+{{- end }}
+{{- $proyectos := list }}
+{{- range $repo, $s := .Values.workspace.fixedSecrets | default dict }}
+  {{- range compact (list $s.litellmSecret $s.turnoSecret) }}{{ $proyectos = append $proyectos (printf "%s=%s" $repo .) }}{{ end }}
+{{- end }}
+{{- $estado := "" }}{{ if eq .Values.daemon.state.mode "s3" }}{{ $estado = .Values.daemon.state.s3.secretName }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-admission
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+data:
+  repo-owner: {{ .Values.workspace.repoOwner | default "" | quote }}
+  jira-accounts: {{ join " " $cuentas | quote }}
+  jira-secrets: {{ join " " $jira | quote }}
+  # Los que la instancia da a cualquier workspace.
+  workspace-secrets: {{ compact (list .Values.git.secretName .Values.git.write.secretName .Values.litellm.secretName (ternary .Values.agentgateway.secretName "" .Values.agentgateway.enabled) .Values.turno.secretName .Values.hindsight.secretName $estado) | uniq | join " " | quote }}
+  # Los fijos de un repo, y los de git de cada uno, que la receta exige con estos prefijos (guarda_secrets_proyecto).
+  project-secrets: {{ join " " $proyectos | quote }}
+  git-secret-prefix: orca-ws-git-
+  git-write-secret-prefix: orca-ws-gitw-
+  # Los de los pods que copian o borran el estado de un workspace en S3.
+  aux-secrets: {{ $estado | quote }}
