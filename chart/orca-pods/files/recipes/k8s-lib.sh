@@ -4,13 +4,13 @@
 # Los valores del clúster vienen de env.sh (ConfigMap del chart) y del state file, salvo los del soporte de
 # Macs (INFRA-1794): StorageClass local-path, taint dedicated=mac y label orca-pods/mac-workspace.
 
-ORCA_PODS_ENV="${ORCA_PODS_ENV:-/opt/orca-pods/env.sh}"
+ORCA_PODS_ENV="${ORCA_PODS_ENV:-/opt/orca-pods/conf/env.sh}"
 [ -f "$ORCA_PODS_ENV" ] || { echo "orca-pods: falta $ORCA_PODS_ENV (¿el daemon corre con el chart de orca-pods?)" >&2; exit 1; }
 # shellcheck disable=SC1090
 . "$ORCA_PODS_ENV"
 # kubectl con la ServiceAccount del daemon, nunca con el ~/.kube/config del home (ConfigMap env del chart).
 # Sin él, falla: el KUBECONFIG del entorno puede ser el system:masters del home.
-ORCA_PODS_KUBECONFIG="${ORCA_PODS_KUBECONFIG:-/opt/orca-pods/kubeconfig}"
+ORCA_PODS_KUBECONFIG="${ORCA_PODS_KUBECONFIG:-/opt/orca-pods/conf/kubeconfig}"
 [ -r "$ORCA_PODS_KUBECONFIG" ] || { echo "orca-pods: falta $ORCA_PODS_KUBECONFIG (kubeconfig de la ServiceAccount del daemon)" >&2; exit 1; }
 export KUBECONFIG="$ORCA_PODS_KUBECONFIG"
 # El kubectl que pone el chart: las terminales que abre Orca reescriben el PATH y lo pierden.

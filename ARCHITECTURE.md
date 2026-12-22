@@ -13,6 +13,10 @@ un pod por workspace»).
   (el Role mínimo de la receta, solo en el namespace; con `macs.configNamespace`, además un Role de solo
   `get` sobre un ConfigMap del panel), ConfigMaps (scripts de la receta, `env.sh`
   con lo del clúster, `managed-settings.json`, proxy de AgentGateway) y ExternalSecrets por values.
+  Un cambio de ConfigMap no recrea el daemon (INFRA-1874): `env.sh` y los scripts se montan como carpetas,
+  que el kubelet refresca, y valen para el siguiente pod de workspace. `estado.py` entra con el siguiente
+  arranque del daemon y el proxy con el siguiente pod de workspace. `managed-settings.json` solo va en los workspaces: con él, las mesas del
+  daemon se quedarían en la ref fija del harness.
 - `chart/orca-pods/files/recipes/` — los scripts de la receta (contrato de Orca: `create`,
   `suspend`, `resume`, `destroy` + `in-pod-setup.sh` + `k8s-lib.sh`). stdout reservado al JSON de
   la receta. Sin valores de clúster: leen `env.sh` (ConfigMap del chart) y el state file del proyecto.
@@ -65,8 +69,7 @@ un pod por workspace»).
   absolutas); `daemon.sshSecret` (init
   `ssh-claves`: copia las claves de un Secret con 0600 a un `emptyDir` en el `~/.ssh` del home de
   passwd, fuera del estado; un volumen de Secret las deja 0440 y ssh las rechaza);
-  `daemon.harnessSetup` (init `harness-alta`: el alta de `harness.setup` también en el daemon, como
-  `in-pod-setup.sh` en los workspaces); `daemon.envSh` (líneas extra de `env.sh` para los hooks que
+  `daemon.envSh` (líneas extra de `env.sh` para los hooks que
   corren en el daemon); `daemon.replicas` (0 = instancia declarada y parada, p. ej. hasta subir su
   estado a S3 en un corte; más de 1 falla al renderizar: el estado SQLite es de un solo proceso);
   `daemon.pathPrefix` (rutas delante del PATH del contenedor orca: los lanzadores de las mesas);
@@ -83,7 +86,7 @@ un pod por workspace»).
   misma que fija k8s-orca-pocharlies); un proyecto sin Secrets propios (sinRepo, OpenMontage) hereda
   los de la instancia y pasa. El credential helper (`git-credencial.sh`) solo contesta a
   `https://github.com`: otro servidor u otro esquema no recibe token. La receta usa siempre la ServiceAccount del
-  daemon (`/opt/orca-pods/kubeconfig`, del ConfigMap env), aunque el home traiga otro `~/.kube/config`.
+  daemon (`/opt/orca-pods/conf/kubeconfig`, del ConfigMap env), aunque el home traiga otro `~/.kube/config`.
   Un proyecto no puede pedir los Secrets del daemon: el chart escribe en `env.sh`
   `ORCA_PODS_RESERVED_SECRETS` (los de `daemon.extraVolumes`, `sshSecret`, el del estado y los de
   `externalSecrets`, menos los que la instancia ya da a todo workspace) y `pod_manifest` los rechaza.
@@ -148,7 +151,7 @@ para que un secreto pendiente no impida arrancar. Los `ExternalSecret` los rende
 que deben renovarse) y los generadores desde `values.secretGenerators`. El token de git
 (`git.secretName`) se monta como volumen en cada pod de workspace, no como env: en la casa es un
 token de instalación de GitHub App (`GithubAccessToken`, 1 h, renovado cada 30 min) acotado a los
-repos y a `contents: read` (más `pull_requests`, `checks` y `actions: read` para la puerta con `gh`),
+repos y a `contents: read` (más `pull_requests`, `checks`, `statuses` y `actions: read` para la puerta con `gh`),
 y el kubelet actualiza el fichero sin reiniciar el pod. `git.write`
 añade un segundo token, con escritura y para un único repo (el del workspace), montado aparte. Con
 `credential.useHttpPath` el helper usa ese token solo para `git.write.repo` y el de lectura para el
@@ -160,8 +163,7 @@ nada. Las anotaciones `orca-pods/jira-role` y `orca-pods/jira-cuenta` del PVC y 
 al crear: reutilizar un pod o PVC con otro rol (o sin rol) falla, y `k8s-resume.sh` la recupera del PVC o
 del pod. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`, el real queda en `gh.real`): lee
 `GIT_TOKEN_FILE` o `GIT_WRITE_TOKEN_FILE` en cada uso y se lo pasa solo al proceso hijo (`pr create` y
-`pr ready` con el de escritura; la puerta con el de lectura). El daemon lleva `checksum/config`: `env.sh` va montado con
-subPath, así que un cambio de ConfigMap lo reinicia, y los pods de workspace siguen corriendo.
+`pr ready` con el de escritura; la puerta con el de lectura).
 
 ## CI y tests
 
