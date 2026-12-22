@@ -156,6 +156,10 @@ workspace:
   #   mi-repo: {litellmSecret: mi-litellm}
   #   otro-repo: {litellmSecret: mi-litellm-otro, turnoSecret: mi-turno}
   fixedSecrets: {}
+  # Dueño de GitHub de los repos de los proyectos de la instancia: si un proyecto declara Secrets en
+  # su state file, su repoUrl tiene que ser https://github.com/<repoOwner>/<repo> y la escritura de
+  # ese mismo repo. Vacío = no se admiten Secrets declarados.
+  repoOwner: ""
 
 # Proxy local de AgentGateway para los MCP del harness (los MCP de Claude apuntan a 127.0.0.1:8790).
 # Deshabilitado por defecto: actívalo solo si el harness usa AgentGateway.

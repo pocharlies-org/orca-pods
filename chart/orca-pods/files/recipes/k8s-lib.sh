@@ -49,14 +49,15 @@ proyecto() {
   [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!2:-}"
 }
 
-# INFRA-1868: <owner>/<repo> de un repoUrl (sin .git) o falla si no se puede derivar.
+# INFRA-1868: <owner>/<repo> de un repoUrl de GitHub por https (con o sin .git) o falla. Otro
+# servidor, otro esquema o más tramos no valen: el credential helper solo contesta a github.com.
 repo_de_url() {
   local u="$1"
-  u="${u%.git}"; u="${u%/}"
   case "$u" in
-    *://*) u="${u#*://}"; u="${u#*/}" ;;
-    *@*:*) u="${u#*:}" ;;
+    https://github.com/*) u="${u#https://github.com/}" ;;
+    *) return 1 ;;
   esac
+  u="${u%.git}"
   [[ "$u" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
   printf '%s' "$u"
 }
@@ -69,10 +70,12 @@ proyecto_declarado() {
 
 # guarda_secrets_proyecto <repo_url>
 # INFRA-1868: la receta no crea el pod ni el PVC si un Secret que declara el state file del proyecto no
-# cuadra con su repo. Se comprueban solo los campos declarados en el state file (no los heredados de la
-# instancia: un proyecto sin Secrets propios, como OpenMontage o sinRepo, sigue abriendo):
-#  - gitSecret == orca-ws-git-<repo de repoUrl>
-#  - gitWriteRepo == <owner>/<repo> de repoUrl y gitWriteSecret == orca-ws-gitw-<repo de gitWriteRepo>
+# cuadra con su repo. Un proyecto sin Secrets propios (sinRepo, OpenMontage) hereda los de la instancia
+# y pasa; si declara alguno, exige:
+#  - repoUrl == https://github.com/<workspace.repoOwner>/<repo>
+#  - gitSecret == orca-ws-git-<repo>
+#  - la escritura efectiva (declarada o heredada de env.sh): gitWriteRepo == <owner>/<repo> de repoUrl
+#    y gitWriteSecret == orca-ws-gitw-<repo>
 #  - litellmSecret/turnoSecret, si se piden, en la lista fija de la instancia (values workspace.fixedSecrets
 #    -> ORCA_PODS_FIXED_*_SECRETS; la misma que fija k8s-orca-pocharlies en tests/test_render.py).
 guarda_secrets_proyecto() {
@@ -85,14 +88,16 @@ guarda_secrets_proyecto() {
   dgwr="$(proyecto_declarado gitWriteRepo)"
   dll="$(proyecto_declarado litellmSecret)"
   dtu="$(proyecto_declarado turnoSecret)"
-  [ -n "$repo_url" ] && repo="$(repo_de_url "$repo_url" || true)"
+  [ -n "$dg$dgw$dgwr$dll$dtu" ] || return 0
+  repo="$(repo_de_url "$repo_url" || true)"
+  [ -n "$repo" ] || die "repoUrl tiene que ser https://github.com/<dueño>/<repo> para declarar Secrets: $repo_url"
+  [ -n "${ORCA_PODS_REPO_OWNER:-}" ] || die "workspace.repoOwner vacío: no se pueden validar Secrets declarados"
+  [ "${repo%%/*}" = "$ORCA_PODS_REPO_OWNER" ] || die "dueño de repoUrl no es el de la instancia (${ORCA_PODS_REPO_OWNER}): $repo"
   nombre="${repo#*/}"
   if [ -n "$dg" ]; then
-    [ -n "$repo" ] || die "repoUrl sin <owner>/<repo> para atar gitSecret: $repo_url"
     [ "$dg" = "orca-ws-git-${nombre}" ] || die "gitSecret de $repo no es orca-ws-git-${nombre}: $dg"
   fi
-  if [ -n "$dgw$dgwr" ]; then
-    [ -n "$repo" ] || die "repoUrl sin <owner>/<repo> para atar la escritura: $repo_url"
+  if [ -n "$gw$gwr$dgw$dgwr" ]; then
     [ "$gwr" = "$repo" ] || die "gitWriteRepo no es el repo de repoUrl ($repo): ${gwr:-vacío}"
     [ "$gw" = "orca-ws-gitw-${nombre}" ] || die "gitWriteSecret de $repo no es orca-ws-gitw-${nombre}: ${gw:-vacío}"
   fi

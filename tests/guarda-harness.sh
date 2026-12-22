@@ -22,6 +22,8 @@ assert mp["source"].get("ref") == ref, f"el marketplace no está atado a la ref 
 assert mp.get("autoUpdate") is not True, f"autoUpdate sigue activo: {mp}"
 assert 'ORCA_PODS_FIXED_LITELLM_SECRETS="dgx-messages=orca-ws-litellm-messages skirmshop-mails=orca-ws-litellm-soporte-skirmshop"' in doc
 assert 'ORCA_PODS_FIXED_TURNO_SECRETS="skirmshop-mails=orca-atlantic-turno"' in doc
+assert 'ORCA_PODS_REPO_OWNER="pocharlies-org"' in doc
+assert 'ORCA_PODS_HARNESS_SETUP_REF="' + ref + '"' in doc
 print("PASS  values-test: harness fijado (ref, marketplace, autoUpdate) y lista fija en env.sh")
 PY
 echo "failures: 0"

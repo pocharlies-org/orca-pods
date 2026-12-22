@@ -71,12 +71,14 @@ de workspace (un token que se renueva vale sin reiniciar), nunca en el state fil
 
 Por proyecto: el state file de la receta puede traer `gitSecret`, `gitWriteSecret`, `gitWriteRepo`,
 `litellmSecret` y `turnoSecret` (token de `/orca/turno` de la fachada, con `turno.fachadaUrl`), que mandan
-sobre los de la instancia. La receta comprueba antes de crear el pod que `gitSecret` es
-`orca-ws-git-<repo de repoUrl>`, que `gitWriteSecret`/`gitWriteRepo` son del mismo repo que `repoUrl`
-y que `litellmSecret`/`turnoSecret`, si se piden, están en la lista fija por repo de la instancia
-(`workspace.fixedSecrets` en values); si no cuadra, sale con error sin crear pod ni PVC. Un proyecto
-sin Secrets propios (p. ej. OpenMontage o `sinRepo`) sigue abriendo con los de la instancia. Las
-claves ssh del daemon llegan con `daemon.sshSecret` (copiadas con 0600 a su `~/.ssh`, fuera del estado).
+sobre los de la instancia. La receta comprueba antes de crear el pod ni el PVC que, si el proyecto declara Secrets, su
+`repoUrl` es `https://github.com/<workspace.repoOwner>/<repo>`, que `gitSecret` es
+`orca-ws-git-<repo>`, que la escritura (`gitWriteSecret`/`gitWriteRepo`, declarada o heredada) es
+del mismo repo y que `litellmSecret`/`turnoSecret`, si se piden, están en la lista fija por repo de
+la instancia (`workspace.fixedSecrets` en values); si no cuadra, sale con error. El credential
+helper solo contesta a `https://github.com`. Un proyecto sin Secrets propios (p. ej. OpenMontage o
+`sinRepo`) sigue abriendo con los de la instancia. Las claves ssh del daemon llegan con
+`daemon.sshSecret` (copiadas con 0600 a su `~/.ssh`, fuera del estado).
 
 ## Prueba en esta casa
 

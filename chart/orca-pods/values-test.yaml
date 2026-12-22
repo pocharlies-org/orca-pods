@@ -71,6 +71,7 @@ workspace:
     skirmshop-mails:
       litellmSecret: orca-ws-litellm-soporte-skirmshop
       turnoSecret: orca-atlantic-turno
+  repoOwner: pocharlies-org
 
 agentgateway:
   enabled: true
@@ -79,6 +80,10 @@ agentgateway:
   secretName: orca-pods-test-agentgateway
   # Cliente propio de esta instancia (dictamen de security, 13-12), declarado en keycloak-next.
   clientId: orca-pods-test-agentgateway
+
+# URL de la fachada para los proyectos con turnoSecret de la lista fija (la misma que producción).
+turno:
+  fachadaUrl: http://orca-atlantic-fachada.paseo.svc.cluster.local:19920
 
 # Tokens de git de los pods de workspace, renovados cada 30 min por External Secrets (caducan a 1 h).
 # Lectura: la GitHub App de solo lectura del cto (3818825), solo para charlies-harness.

@@ -86,6 +86,7 @@ data:
     ORCA_PODS_TURNO_SECRET={{ .Values.turno.secretName | quote }}
     ORCA_PODS_TURNO_SECRET_KEY={{ .Values.turno.secretKey | quote }}
     ORCA_PODS_FACHADA_URL={{ .Values.turno.fachadaUrl | quote }}
+    ORCA_PODS_REPO_OWNER={{ .Values.workspace.repoOwner | default "" | quote }}
     ORCA_PODS_AUTH_PROXY_CM={{ .Release.Name }}-auth-proxy
     ORCA_PODS_HARNESS_SETUP_REPO={{ .Values.harness.setup.repoUrl | quote }}
     ORCA_PODS_HARNESS_SETUP_REF={{ .Values.harness.setup.ref | quote }}

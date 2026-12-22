@@ -75,11 +75,14 @@ un pod por workspace»).
   proyecto puede traer `gitSecret`, `gitWriteSecret`, `gitWriteRepo`, `litellmSecret` y `turnoSecret`: mandan sobre
   los de la instancia (`proyecto()` en `k8s-lib.sh`), para dar a cada proyecto solo sus credenciales.
   La guarda de `pod_manifest` (`guarda_secrets_proyecto`, INFRA-1868) deriva del repo del proyecto y
-  rechaza antes de crear nada: `gitSecret` debe ser `orca-ws-git-<repo de repoUrl>`, `gitWriteSecret`
-  debe ser `orca-ws-gitw-<repo>` y `gitWriteRepo` el mismo repo que `repoUrl`, y `litellmSecret`/
-  `turnoSecret`, si se declaran, uno de la lista fija por repo de la instancia (`workspace.fixedSecrets`
-  -> `ORCA_PODS_FIXED_*_SECRETS`, la misma que fija k8s-orca-pocharlies); un proyecto sin Secrets
-  propios (sinRepo, OpenMontage) hereda los de la instancia y pasa. La receta usa siempre la ServiceAccount del
+  rechaza antes de crear pod ni PVC: si el proyecto declara algún Secret, `repoUrl` debe ser
+  `https://github.com/<workspace.repoOwner>/<repo>`, `gitSecret` ser `orca-ws-git-<repo>`, la
+  escritura efectiva (`gitWriteSecret`/`gitWriteRepo`, declarada o heredada de `env.sh`) ser
+  `orca-ws-gitw-<repo>` y el mismo repo que `repoUrl`, y `litellmSecret`/`turnoSecret` uno de la
+  lista fija por repo de la instancia (`workspace.fixedSecrets` -> `ORCA_PODS_FIXED_*_SECRETS`, la
+  misma que fija k8s-orca-pocharlies); un proyecto sin Secrets propios (sinRepo, OpenMontage) hereda
+  los de la instancia y pasa. El credential helper (`git-credencial.sh`) solo contesta a
+  `https://github.com`: otro servidor u otro esquema no recibe token. La receta usa siempre la ServiceAccount del
   daemon (`/opt/orca-pods/kubeconfig`, del ConfigMap env), aunque el home traiga otro `~/.kube/config`.
   Un proyecto no puede pedir los Secrets del daemon: el chart escribe en `env.sh`
   `ORCA_PODS_RESERVED_SECRETS` (los de `daemon.extraVolumes`, `sshSecret`, el del estado y los de

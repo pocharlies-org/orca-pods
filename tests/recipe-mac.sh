@@ -117,6 +117,7 @@ ORCA_PODS_GIT_WRITE_REPO=org/instancia
 ORCA_PODS_LITELLM_SECRET=litellm-instancia
 ORCA_PODS_FIXED_LITELLM_SECRETS="r=litellm-p"
 ORCA_PODS_FIXED_TURNO_SECRETS="r=turno-p"
+ORCA_PODS_REPO_OWNER=pocharlies-org
 E
 secretos() { ( . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://github.com/pocharlies-org/r.git main 6767 ws://x ) 2>/dev/null \
   | awk '/secretName:/{print $2} /- name: ANTHROPIC_AUTH_TOKEN/{a=1} a&&/name: litellm/{print $2; a=0} /- name: GIT_WRITE_REPO$/{w=1} w&&/value:/{gsub(/"/,"",$2); print $2; w=0}' | sort -u | tr '\n' ' '; }
@@ -133,13 +134,13 @@ check "repoUrl con salto de línea: rechazado" "$(rechaza '{}' "$(printf 'https:
 echo 'ORCA_PODS_RESERVED_SECRETS="orca-home claves-ssh"' >> "$T/env.sh"
 check "Secret reservado del daemon: rechazado" "$(rechaza '{"litellmSecret":"orca-home"}')" rechaza
 check "valores válidos: aceptados" \
-  "$(rechaza '{"repoUrl":"https://github.com/org/p.x-y.git","gitSecret":"orca-ws-git-p.x-y","gitWriteSecret":"orca-ws-gitw-p.x-y","gitWriteRepo":"org/p.x-y"}' 'https://github.com/org/p.x-y.git')" acepta
+  "$(rechaza '{"repoUrl":"https://github.com/pocharlies-org/p.x-y.git","gitSecret":"orca-ws-git-p.x-y","gitWriteSecret":"orca-ws-gitw-p.x-y","gitWriteRepo":"pocharlies-org/p.x-y"}' 'https://github.com/pocharlies-org/p.x-y.git')" acepta
 # Token de /orca/turno: solo el proyecto que lo pide, como fichero, con FACHADA_URL; sin URL, no arranca.
 turno() { echo "$1" > "$T/state.json"; ( . "$R/k8s-lib.sh"; exec 1>&3; ORCA_PODS_FACHADA_URL="$2" pod_manifest n1 https://github.com/pocharlies-org/r.git main 6767 ws://x ) 2>/dev/null; }
 check "sin turnoSecret: ni volumen ni token" "$(turno '{}' http://f:1 | grep -c 'turno')" 0
 check "turnoSecret: volumen, fichero y FACHADA_URL" \
-  "$(turno '{"turnoSecret":"turno-p"}' http://f:1 | awk '/secretName: turno-p/{s=1} /value: \/var\/run\/orca-pods\/turno\/token/{f=1} /value: "http:\/\/f:1"/{u=1} /mountPath: \/var\/run\/orca-pods\/turno/{m=1} END{print s+f+u+m}')" 4
-check "turnoSecret sin fachadaUrl: rechazado" "$(turno '{"turnoSecret":"turno-p"}' '' >/dev/null && echo acepta || echo rechaza)" rechaza
+  "$(turno '{"turnoSecret":"turno-p","gitWriteSecret":"orca-ws-gitw-r","gitWriteRepo":"pocharlies-org/r"}' http://f:1 | awk '/secretName: turno-p/{s=1} /value: \/var\/run\/orca-pods\/turno\/token/{f=1} /value: "http:\/\/f:1"/{u=1} /mountPath: \/var\/run\/orca-pods\/turno/{m=1} END{print s+f+u+m}')" 4
+check "turnoSecret sin fachadaUrl: rechazado" "$(turno '{"turnoSecret":"turno-p","gitWriteSecret":"orca-ws-gitw-r","gitWriteRepo":"pocharlies-org/r"}' '' >/dev/null && echo acepta || echo rechaza)" rechaza
 check "turnoSecret reservado: rechazado" "$(rechaza '{"turnoSecret":"claves-ssh"}')" rechaza
 check "sin el kubeconfig de la SA: la receta no arranca" "$( ( ORCA_PODS_KUBECONFIG="$T/no-existe"; . "$R/k8s-lib.sh"; echo arranca ) 2>/dev/null || echo para)" para
 echo "failures: $bad"
