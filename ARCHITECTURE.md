@@ -56,9 +56,9 @@ un pod por workspace»).
     van en `daemon.state.exclude` (la copia entra en los puntos de montaje, montarlos no basta).
   - Ventana de pérdida: lo que Litestream y `estado.py` no hayan subido cuando el nodo muere de golpe (medida en
     INFRA-1774).
-- Extensiones del pod del daemon (INFRA-1776), todas apagadas por defecto (render idéntico al de
-  antes): `daemon.homePath` (el home dentro del pod; llega al montaje y a `ESTADO_HOME`:
-  migrar un home existente sin reescribir rutas absolutas); `daemon.sshSecret` (init
+- Extensiones del pod del daemon (INFRA-1776), todas apagadas por defecto: `daemon.homePath` (el home
+  dentro del pod; llega al montaje y a `ESTADO_HOME`: migrar un home existente sin reescribir rutas
+  absolutas); `daemon.sshSecret` (init
   `ssh-claves`: copia las claves de un Secret con 0600 a un `emptyDir` en el `~/.ssh` del home de
   passwd, fuera del estado; un volumen de Secret las deja 0440 y ssh las rechaza);
   `daemon.harnessSetup` (init `harness-alta`: el alta de `harness.setup` también en el daemon, como
