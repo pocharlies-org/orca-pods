@@ -37,7 +37,13 @@ case "${1:-}" in
       "$ORCA" environment add --name "$pod" --pairing-code "$(printf '%s' "$json" | jq -er .pairingCode)" >/dev/null
     fi
     # `serve --project-root` no registra el proyecto: sin esto el selector path:<root> no resuelve.
-    "$ORCA" repo add --path "$root" --environment "$pod" >/dev/null
+    # La primera conexión a un pod recién creado puede no contestar (medido en orca-pods-test): se reintenta el fallo.
+    intento=1
+    until "$ORCA" repo add --path "$root" --environment "$pod" >/dev/null; do
+      [ "$intento" -lt 6 ] || die "el pod $pod no registra $root"
+      intento=$((intento + 1))
+      sleep "${ORCA_PODS_REINTENTO:-5}"
+    done
     if [ ${#envs[@]} -gt 0 ]; then
       env_json="$(jq -cn '[$ARGS.positional[] | capture("^(?<key>[^=]+)=(?<value>.*)$")] | from_entries' --args "${envs[@]}")"
       kubectl -n "$NS" exec -i "$pod" -c orca -- python3 -I - "$root" "$env_json" <<'PY'

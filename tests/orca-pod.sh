@@ -21,7 +21,10 @@ K
 cat > "$T/bin/orca-ide" <<'O'
 #!/bin/sh
 echo "orca-ide $*" >> "$FAKE_LOG"
-case "$1" in status) exit 1;; esac
+case "$1" in
+  status) exit 1;;
+  repo) [ -z "${FAKE_REPO_FALLA:-}" ] || [ "$(grep -c '^orca-ide repo add' "$FAKE_LOG")" -gt "$FAKE_REPO_FALLA" ] || exit 1;;
+esac
 O
 chmod +x "$T/bin/"*
 cat > "$T/env.sh" <<'E'
@@ -52,6 +55,11 @@ check "sin poder escribir el rol: falla sin salida" "$(FAKE_EXEC_FAIL=1 abrir --
 check "--env sin CLAVE=VALOR: falla" "$(abrir --env rol || echo error)" error
 
 check "nombre: el de abrir, sin tocar nada" "$(: > "$FAKE_LOG"; bash "$R/orca-pod.sh" nombre SC-1-devops) $(wc -l < "$FAKE_LOG")" "orca-k8s-pod-sc-1-devops 0"
+
+estado '{"repoUrl":"https://g/r.git"}'
+check "el pod no contesta a la primera: se reintenta" \
+  "$(FAKE_REPO_FALLA=1 ORCA_PODS_REINTENTO=0 abrir | jq -r .projectRoot) $(grep -c '^orca-ide repo add' "$FAKE_LOG")" "$T/repo 2"
+check "el pod no contesta nunca: falla" "$(FAKE_REPO_FALLA=99 ORCA_PODS_REINTENTO=0 abrir || echo error)" error
 
 estado '{}'
 check "sin repoUrl ni sinRepo: no crea nada" "$(abrir || echo error) $(grep -c 'kind: Pod$' "$FAKE_LOG")" "error 0"
