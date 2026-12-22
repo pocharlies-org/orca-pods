@@ -36,6 +36,7 @@ ORCA_PODS_RECIPES_CM=rc
 ORCA_PODS_WS_CPU=1
 ORCA_PODS_WS_MEMORY=1Gi
 ORCA_PODS_WS_MEMORY_LIMIT=2Gi
+ORCA_PODS_JIRA_ACCOUNTS="maker:jira-maker:0"
 E
 touch "$T/kubeconfig"
 export PATH="$T/bin:$PATH" ORCA_PODS_KUBECONFIG="$T/kubeconfig" ORCA_PODS_ENV="$T/env.sh" FAKE_LOG="$T/log" FAKE_ROOT="$T/repo" ORCA_CLI_COMMAND="$T/bin/orca-ide"
