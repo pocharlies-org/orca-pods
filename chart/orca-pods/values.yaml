@@ -77,6 +77,9 @@ daemon:
   # Extensiones del pod del daemon (estructuras Kubernetes tal cual).
   podAnnotations: {}
   shareProcessNamespace: false
+  # Segundos entre el SIGTERM y el SIGKILL del pod: en modo s3 caben ahí la parada de Orca y, después, la última
+  # subida de estado-vigilar.
+  terminationGracePeriodSeconds: 30
   extraVolumes: []
   # Montajes extra del contenedor orca.
   extraVolumeMounts: []
@@ -95,11 +98,12 @@ daemon:
     seedClaim: ""
     # Lo que no se copia a S3, además de sockets, temporales y los locks de Orca. Un patrón con `/` es una
     # ruta desde el home (`/.netrc`, `.config/gh`); sin ella, el nombre de un fichero o carpeta en cualquier
-    # sitio. `*` también cruza `/`, y ninguno puede llevar comas. k8s, src, proyectos, workspaces y .cache
-    # son los repos y cachés regenerables: la copia entra en los puntos de montaje, así que montarlos aparte
-    # no basta para sacarlos. .ssh: las claves de sshSecret (credenciales, no estado). Un values que
-    # sobrescriba la lista debe repetirlos.
-    exclude: [logs, k8s, src, proyectos, workspaces, .cache, .ssh]
+    # sitio: `src` se llevaría también el `node_modules/debug/src` de una herramienta instalada. `*` también
+    # cruza `/`, y ninguno puede llevar comas. k8s, src, proyectos, orca/workspaces y .cache son los repos y
+    # cachés regenerables: la copia entra en los puntos de montaje, así que montarlos aparte no basta para
+    # sacarlos. .ssh: las claves de sshSecret (credenciales, no estado). Un values que sobrescriba la lista
+    # debe repetirlos.
+    exclude: [/logs, /.config/orca/logs, /k8s, /src, /proyectos, /orca/workspaces, /.cache, .ssh]
     # Bases SQLite que se escriben con el daemon en marcha, con la misma sintaxis: las replica Litestream, que
     # abre cada una y le añade sus tablas. Las que no estén aquí se copian como cualquier otro fichero, lo que
     # solo vale si nadie las está escribiendo (estado-vigilar avisa si ve una en uso).
