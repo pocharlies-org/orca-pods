@@ -63,6 +63,18 @@ workspace:
   # probar el paso OVH -> casa por GitOps.
   nodeSelector:
     kubernetes.io/hostname: ubuntu
+  # INFRA-1871: prioridad y techo de CPU de los pods de workspace (C1); los mismos de producción.
+  priorityClassName: preemptible
+  resources:
+    limits:
+      cpu: "4"
+  # INFRA-1871: sauvage es nodo local (taint role=edge:NoSchedule, volumen local-path y copia a S3 al
+  # suspender); el proyecto lo elige con `nodeSite: sauvage`. Tope de producción por nodo.
+  localNodes:
+    sauvage:
+      storageClass: local-path
+      taint: role=edge:NoSchedule
+  maxPodsPerNode: 16
   # INFRA-1868: la misma lista fija que fija k8s-orca-pocharlies (tests/test_render.py) y que va en
   # los values de producción; la receta la recibe por env.sh (ORCA_PODS_FIXED_*_SECRETS).
   fixedSecrets:

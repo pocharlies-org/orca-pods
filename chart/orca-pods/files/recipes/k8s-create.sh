@@ -14,8 +14,15 @@ repo_ref="$(cfg repoRef main)"
 guarda_secrets_proyecto "$repo_url"
 port="$(cfg port "${ORCA_PODS_PORT:-6767}")"
 pairing="ws://${name}.${NS}.svc.cluster.local:${port}"
-mac="$(mac_node)"
-[ -z "$mac" ] || mac_permite "$mac" "$name"
+# INFRA-1871: resuelve el sitio del pod (nodeSite o hostname del nodeSelector): nodo local, Mac o clúster.
+sitio_resolver
+case "$SITIO_TIPO" in
+  mac) mac_permite "$SITIO" "$name" ;;
+  local)
+    [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] \
+      || die "nodeSite=${SITIO:-$NODO_OBJETIVO} pero esta instalación no copia workspaces a S3 (daemon.state.mode=s3): un workspace allí se copia al suspenderlo"
+    ;;
+esac
 # INFRA-1867: valida rol y cuenta Jira antes de crear nada (falla cerrado si faltan o no están en jira.accounts).
 jira_exigir
 # INFRA-1867: el Service guarda la pareja rol/cuenta (sobrevive al suspender en local-path); si ya
@@ -34,6 +41,9 @@ case "$svc_jira_estado" in
     die "el Service $name no lleva las anotaciones orca-pods/jira-role y orca-pods/jira-cuenta: ciérralo antes de abrirlo con orca-pod.sh cerrar"
     ;;
 esac
+
+# INFRA-1871: tope de pods de workspace por nodo, antes de crear nada (ni PVC, ni Service, ni pod).
+tope_nodo "$NODO_OBJETIVO" "$name"
 
 echo "create: pod $name en $NS" >&2
 restaurar="$(pvc_preparar "$name")"

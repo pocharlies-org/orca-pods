@@ -53,6 +53,16 @@ El volumen es local de ese Mac mientras corre; al suspenderlo se copia a S3 (`<p
 y se libera el disco del Mac, y al reanudarlo se restaura donde caiga: quitar o cambiar `nodeSite` antes de
 reanudar lo lleva al clúster o a otro Mac. `destroy` borra también la copia (pod `<nombre>-borrar`, `estado.py borrar`): si quedara, un workspace nuevo con el mismo id la restauraría.
 
+Lo mismo vale para un **nodo local que no es Mac** (INFRA-1871): `workspace.localNodes` declara cada nodo
+con su clase local (`storageClass: local-path`) y su taint (`taint: role=edge:NoSchedule`); un proyecto lo
+elige con `"nodeSite": "<nodo>"` en su state file o con `workspace.nodeSelector` fijando
+`kubernetes.io/hostname` a ese nodo. El PVC es local-path (reclaim Delete), se copia a S3 al suspender y se
+restaura al reanudar; si la copia falla no se borra el PVC y el error dice que el volumen se queda en el
+nodo. Un `nodeSite` que no es local ni Mac (p. ej. `atlantic`) usa la clase replicada del chart, sin copia a
+S3. `workspace.maxPodsPerNode` limita los pods de workspace vivos por nodo antes de crear nada (el error
+dice cuántos hay y qué hacer); `workspace.priorityClassName` y `workspace.resources.limits.cpu` salen de
+values. La reserva de memoria por pod es 1Gi.
+
 ## Imágenes
 
 - **Daemon**: la imagen del servidor Orca que mantengas (en esta casa, la que construye

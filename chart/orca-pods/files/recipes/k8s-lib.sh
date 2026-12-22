@@ -1,8 +1,9 @@
 # shellcheck shell=bash
 # Compartido por los scripts de la receta k8s de orca-pods (INFRA-1748).
 # La receta es de Orca: stdout reservado al JSON del resultado; todo lo demás va a stderr.
-# Los valores del clúster vienen de env.sh (ConfigMap del chart) y del state file, salvo los del soporte de
-# Macs (INFRA-1794): StorageClass local-path, taint dedicated=mac y label orca-pods/mac-workspace.
+# Los valores del clúster vienen de env.sh (ConfigMap del chart) y del state file, salvo los de los nodos
+# locales y los Macs: StorageClass local, taint (role=edge en un nodo local; dedicated=mac en un Mac),
+# label orca-pods/mac-workspace (INFRA-1794) y copia a S3 al suspender (INFRA-1871).
 
 ORCA_PODS_ENV="${ORCA_PODS_ENV:-/opt/orca-pods/conf/env.sh}"
 [ -f "$ORCA_PODS_ENV" ] || { echo "orca-pods: falta $ORCA_PODS_ENV (¿el daemon corre con el chart de orca-pods?)" >&2; exit 1; }
@@ -161,11 +162,115 @@ instance_name() {
   sanitize "orca-${ORCA_RECIPE_ID:-ws}-${id}"
 }
 
-# INFRA-1794: un workspace en un MacBook. `nodeSite` (state file del proyecto de Orca, o
-# ORCA_PODS_NODESITE) nombra el nodo Mac: elegir ese proyecto al lanzar ES elegir el Mac. Vacío = el
-# clúster como siempre. Los Macs son nodos con taint dedicated=mac; la ClusterPolicy mac-dedicated-only
-# (k8s-infra) solo admite allí pods con la label orca-pods/mac-workspace=true creados por este daemon.
-mac_node() { cfg nodeSite; }
+# INFRA-1794/INFRA-1871: `nodeSite` (state file del proyecto de Orca, o ORCA_PODS_NODESITE) nombra el nodo
+# donde va el workspace. Tres clases de sitio:
+#  - local (workspace.localNodes, p. ej. sauvage): volumen de la clase local de ese nodo (local-path),
+#    toleración de su taint (role=edge:NoSchedule), copia a S3 al suspender y restauración al reanudar.
+#  - Mac (INFRA-1794): nodos con taint dedicated=mac; el panel (desired.orca_macs) decide si está encendido y
+#    con hueco, la ClusterPolicy mac-dedicated-only exige la label orca-pods/mac-workspace=true, y el volumen
+#    es local-path con copia a S3.
+#  - clúster (un nodeSite explícito que no es local ni Mac, p. ej. atlantic): clase replicada del chart, sin
+#    toleración ni copia a S3.
+# Sin nodeSite, el destino sale de workspace.nodeSelector; si su kubernetes.io/hostname es un nodo local se
+# aplica el camino local.
+node_site() { cfg nodeSite; }
+
+# local_node_entry <nodo>: "clase|taint" si el nodo está en ORCA_PODS_LOCAL_NODES (entradas "nodo|clase|taint"
+# separadas por espacios, de workspace.localNodes); el taint es clave=valor:efecto.
+local_node_entry() {
+  local n="${1:-}" e
+  [ -n "$n" ] || return 1
+  for e in ${ORCA_PODS_LOCAL_NODES:-}; do
+    case "$e" in
+      "$n|"*) printf '%s' "${e#"$n|"}"; return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# es_clase_local <clase>: local-path o la clase local de cualquier nodo de workspace.localNodes.
+es_clase_local() {
+  local c="${1:-}" e rest
+  [ "$c" = "local-path" ] && return 0
+  for e in ${ORCA_PODS_LOCAL_NODES:-}; do
+    rest="${e#*|}"
+    [ "$c" = "${rest%%|*}" ] && return 0
+  done
+  return 1
+}
+
+# es_mac <nodo>: 0 si <nodo> es un MacBook del panel (clave en desired.orca_macs). Con el panel configurado y
+# su mapa de Macs no vacío, solo sus claves son Mac; si el mapa viene vacío (instalación sin Macs o panel sin
+# ajuste todavía) cualquier nodeSite no local se trata como Mac, como antes de INFRA-1871.
+es_mac() {
+  local node="$1" desired mapa
+  [ -n "$node" ] || return 1
+  [ -n "${ORCA_PODS_MACS_CONFIG_NS:-}" ] || return 1
+  desired="$(kubectl -n "$ORCA_PODS_MACS_CONFIG_NS" get configmap "${ORCA_PODS_MACS_CONFIG_CM:-model-routing}" -o jsonpath='{.data.desired}' 2>/dev/null)" \
+    || die "no puedo leer el ajuste de los Macs (configmap ${ORCA_PODS_MACS_CONFIG_CM:-model-routing}): no se lanza en $node"
+  mapa="$(printf '%s' "${desired:-{\}}" | jq -r '(.orca_macs // {}) | keys | length' 2>/dev/null || echo 0)"
+  [ "${mapa:-0}" -gt 0 ] || return 0
+  printf '%s' "${desired:-{\}}" | jq -e --arg n "$node" '(.orca_macs // {}) | has($n)' >/dev/null
+}
+
+# sitio_resolver: fija SITIO (nodeSite), NODO_OBJETIVO (nodo donde caerá el pod: nodeSite o el
+# kubernetes.io/hostname de workspace.nodeSelector), SITIO_TIPO (local|mac|cluster, vacío si no hay nodo
+# objetivo) y SITIO_LOCAL (clase|taint si es local). Llama al panel de Macs solo si hace falta y fuera de
+# sustituciones de comando (es_mac puede morir).
+sitio_resolver() {
+  local p
+  SITIO="$(node_site)"
+  NODO_OBJETIVO="$SITIO"
+  SITIO_TIPO="" SITIO_LOCAL=""
+  if [ -n "$SITIO" ]; then
+    if SITIO_LOCAL="$(local_node_entry "$SITIO")"; then
+      SITIO_TIPO=local
+    elif es_mac "$SITIO"; then
+      SITIO_TIPO=mac
+    else
+      SITIO_TIPO=cluster
+    fi
+    return 0
+  fi
+  IFS=, read -ra pares <<< "${ORCA_PODS_NODE_SELECTOR:-}"
+  for p in "${pares[@]}"; do
+    if [ "${p%%=*}" = "kubernetes.io/hostname" ] && [ -n "${p#*=}" ]; then
+      NODO_OBJETIVO="${p#*=}"
+      break
+    fi
+  done
+  if [ -n "$NODO_OBJETIVO" ] && SITIO_LOCAL="$(local_node_entry "$NODO_OBJETIVO")"; then
+    SITIO_TIPO=local
+  fi
+}
+
+# objetivo_nodo: el nodo al que va el pod (NODO_OBJETIVO ya resuelto, o nodeSite, o el hostname del
+# nodeSelector); vacío si el nodeSelector no fija un nodo concreto.
+objetivo_nodo() {
+  local n p
+  if [ -n "${NODO_OBJETIVO:-}" ]; then printf '%s' "$NODO_OBJETIVO"; return; fi
+  n="${SITIO:-$(node_site)}"
+  [ -n "$n" ] && { printf '%s' "$n"; return; }
+  IFS=, read -ra pares <<< "${ORCA_PODS_NODE_SELECTOR:-}"
+  for p in "${pares[@]}"; do
+    if [ "${p%%=*}" = "kubernetes.io/hostname" ] && [ -n "${p#*=}" ]; then printf '%s' "${p#*=}"; return; fi
+  done
+}
+
+# sitio_tipo: el de sitio_resolver o, si la función se usa suelta (tests de render), el inferido sin API:
+# local si el nodo objetivo está en localNodes; con nodeSite no local, mac; sin nodeSite y nodo no local, vacío.
+sitio_tipo() {
+  local n
+  if [ -n "${SITIO_TIPO:-}" ]; then printf '%s' "$SITIO_TIPO"; return; fi
+  n="${SITIO:-$(node_site)}"
+  if [ -z "$n" ]; then
+    n="$(objetivo_nodo)"
+    [ -n "$n" ] || return 0
+    local_node_entry "$n" >/dev/null && echo local
+    return 0
+  fi
+  if local_node_entry "$n" >/dev/null; then echo local; else echo mac; fi
+}
 
 # mac_permite <nodo> <instancia>: el Mac encendido en el panel (desired.orca_macs de
 # control-nexus/model-routing) y con menos workspaces vivos que su tope, sin contar la propia instancia
@@ -184,32 +289,67 @@ mac_permite() {
   [ "$vivos" -lt "$tope" ] || die "el Mac $node ya tiene $vivos de $tope workspaces de Orca: sube su tope en /model-routing o cierra uno"
 }
 
+# tope_nodo <nodo> <instancia>: tope de pods de workspace vivos por nodo (workspace.maxPodsPerNode; 0 o vacío
+# = sin tope), patrón de mac_permite pero sin panel de Macs. No cuenta la propia instancia (reuse/resume la
+# recrea) ni los pods de copia/borrado de S3. Falla antes de crear nada, con cuántos hay y qué hacer.
+tope_nodo() {
+  local nodo="$1" self="$2" tope="${ORCA_PODS_MAX_PODS_PER_NODE:-0}" vivos json
+  [ -n "$nodo" ] || return 0
+  [ "$tope" = "0" ] && return 0
+  [[ "$tope" =~ ^[0-9]+$ ]] || die "workspace.maxPodsPerNode no es un número: $tope"
+  json="$(kubectl -n "$NS" get pods -l 'app.kubernetes.io/name=orca-pods-workspace,!orca-pods/copia-de' \
+      --field-selector "spec.nodeName=$nodo" -o json)" \
+    || die "no pude contar los pods de workspace en $nodo"
+  vivos="$(printf '%s' "$json" | jq --arg self "$self" '[.items[] | select(.metadata.name != $self and .metadata.deletionTimestamp == null) | select(.status.phase != "Succeeded" and .status.phase != "Failed")] | length')"
+  [ "$vivos" -lt "$tope" ] || die "no cabe otra sesión en el nodo ${nodo}: ${vivos} de ${tope}; duerme o cierra una"
+}
+
 node_selector_yaml() {
-  local mac
-  mac="$(mac_node)"
-  if [ -n "$mac" ]; then
+  local site tipo e key val eff
+  site="$(node_site)"
+  tipo="$(sitio_tipo)"
+  if [ -n "$site" ]; then
     echo "  nodeSelector:"
-    echo "    kubernetes.io/hostname: \"${mac}\""
-    echo "  tolerations:"
-    echo "    - key: dedicated"
-    echo "      operator: Equal"
-    echo "      value: mac"
-    echo "      effect: NoSchedule"
-    return 0
+    echo "    kubernetes.io/hostname: \"${site}\""
+  elif [ -n "${ORCA_PODS_NODE_SELECTOR:-}" ]; then
+    echo "  nodeSelector:"
+    echo "$ORCA_PODS_NODE_SELECTOR" | sed 's/,$//' | tr ',' '\n' | while IFS='=' read -r k v; do
+      if [ -n "$k" ]; then echo "    ${k}: \"${v}\""; fi
+    done
   fi
-  [ -n "${ORCA_PODS_NODE_SELECTOR:-}" ] || return 0
-  echo "  nodeSelector:"
-  echo "$ORCA_PODS_NODE_SELECTOR" | sed 's/,$//' | tr ',' '\n' | while IFS='=' read -r k v; do
-    if [ -n "$k" ]; then echo "    ${k}: \"${v}\""; fi
-  done
+  case "$tipo" in
+    local)
+      e="$(local_node_entry "$(objetivo_nodo)")"
+      key="${e#*|}"
+      val="${key#*=}"; eff="${val#*:}"; val="${val%%:*}"; key="${key%%=*}"
+      echo "  tolerations:"
+      echo "    - key: ${key}"
+      echo "      operator: Equal"
+      echo "      value: ${val}"
+      echo "      effect: ${eff}"
+      ;;
+    mac)
+      echo "  tolerations:"
+      echo "    - key: dedicated"
+      echo "      operator: Equal"
+      echo "      value: mac"
+      echo "      effect: NoSchedule"
+      ;;
+  esac
 }
 
 pvc_manifest() {
-  local name="$1" sc="" clase="${ORCA_PODS_STORAGE_CLASS:-}" rol_ann=""
+  local name="$1" sc="" clase="${ORCA_PODS_STORAGE_CLASS:-}" rol_ann="" e
   jira_exigir
-  # En un Mac no hay Longhorn: el volumen es local de ese Mac (local-path) y al suspender se copia a S3.
-  # Es la única excepción a la clase replicada del chart; un proyecto no puede elegir otra.
-  [ -n "$(mac_node)" ] && clase="local-path"
+  # Un nodo local (no Mac) y un Mac no tienen Longhorn: el volumen es local de ese nodo (clase local, p. ej.
+  # local-path) y al suspender se copia a S3. Un nodeSite del clúster (p. ej. atlantic) usa la replicada.
+  case "$(sitio_tipo)" in
+    local)
+      e="$(local_node_entry "$(objetivo_nodo)")"
+      clase="${e%%|*}"
+      ;;
+    mac) clase="local-path" ;;
+  esac
   [ -n "$clase" ] && sc="  storageClassName: ${clase}"
   # INFRA-1867: el rol y la cuenta viajan en el PVC para que abrir o reanudar con otro rol falle
   # en pvc_preparar.
@@ -236,24 +376,25 @@ ${sc}
 EOF
 }
 
-# INFRA-1794, opción 2 de Dani (15-12): el volumen de un workspace de Mac es local de ese Mac; al
-# suspenderlo se copia a S3 y se borra (libera el disco del Mac), y al reanudarlo se restaura en el
-# nodo donde caiga: ese Mac, otro o el clúster. Un PVC `local-path` es siempre de un Mac (el chart
-# nunca usa una clase local, values.yaml) y su anotación selected-node dice cuál.
+# INFRA-1794/INFRA-1871: el volumen de un workspace en un nodo local (un Mac o un nodo de
+# workspace.localNodes como sauvage) es local de ese nodo; al suspenderlo se copia a S3 y se borra (libera
+# el disco del nodo), y al reanudarlo se restaura en el nodo donde caiga. Su anotación selected-node dice
+# en qué nodo quedó; un volumen de clúster no se lleva a un nodo local.
 
 # pvc_preparar <nombre>: crea el PVC si no existe y escribe 1 (hay que restaurar desde S3); si existe
-# escribe 0, y para si el destino no puede usarlo (un volumen de Mac solo sirve en ese Mac).
+# escribe 0, y para si el destino no puede usarlo (un volumen local solo sirve en su nodo).
 pvc_preparar() {
-  local name="$1" mac clase nodo rol_pvc="" cuenta_pvc=""
+  local name="$1" tipo nodo_obj nodo rol_pvc="" cuenta_pvc="" clase
   jira_exigir
-  mac="$(mac_node)"
+  tipo="$(sitio_tipo)"
+  nodo_obj="$(objetivo_nodo)"
   if clase="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>/dev/null)"; then
-    if [ "$clase" = "local-path" ]; then
+    if es_clase_local "$clase"; then
       nodo="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.volume\.kubernetes\.io/selected-node}')"
-      [ -z "$nodo" ] || [ "$nodo" = "$mac" ] \
+      [ -z "$nodo" ] || [ "$nodo" = "$nodo_obj" ] \
         || die "el volumen de $name sigue en $nodo (su copia a S3 no salió al suspender): reanúdalo en $nodo"
-    elif [ -n "$mac" ]; then
-      die "el volumen de $name está en el clúster: llevar al Mac un workspace del clúster no está soportado"
+    elif [ "$tipo" = "mac" ] || [ "$tipo" = "local" ]; then
+      die "el volumen de $name está en el clúster: llevar a $nodo_obj un workspace del clúster no está soportado"
     fi
     rol_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-role}' 2>/dev/null || true)"
     cuenta_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-cuenta}' 2>/dev/null || true)"
@@ -285,17 +426,31 @@ ws_s3_env() {
 EOF
 }
 
-# estado_pod_manifest <nombre> <subir|borrar>: pod de una vez con estado.py sobre la copia del workspace
-# en S3, con las labels que la política de los Macs admite. `subir` monta el home (solo lectura) de un
-# workspace de Mac ya parado (sus bases cerradas) y corre en ese Mac (lo fija el PV local); `borrar` no
-# monta nada y borra la copia.
+# estado_pod_manifest <nombre> <subir|borrar> [nodo]: pod de una vez con estado.py sobre la copia del
+# workspace en S3. `subir` monta el home (solo lectura) de un workspace ya parado (sus bases cerradas) y
+# corre en el nodo del volumen (lo fija el PV local): en un nodo local como sauvage tolera su taint y NO
+# lleva la toleración ni la label de Mac (la ClusterPolicy mac-dedicated-only las rechaza); en un Mac, al
+# revés. `borrar` no monta nada y no lleva toleración ni label de Mac.
 estado_pod_manifest() {
-  local name="$1" orden="$2" home_mount="" home_vol=""
+  local name="$1" orden="$2" nodo="${3:-}" e="" taint key val eff home_mount="" home_vol="" tolerations="" mac_label=""
   if [ "$orden" = subir ]; then
     home_mount="        - {name: home, mountPath: /home/orca, readOnly: true}"
     home_vol="    - name: home
       persistentVolumeClaim:
         claimName: ${name}"
+    if [ -n "$nodo" ] && e="$(local_node_entry "$nodo")"; then
+      taint="${e#*|}"
+      val="${taint#*=}"; eff="${val#*:}"; val="${val%%:*}"; key="${taint%%=*}"
+      tolerations="  tolerations:
+    - {key: ${key}, operator: Equal, value: ${val}, effect: ${eff}}
+"
+    else
+      mac_label='    orca-pods/mac-workspace: "true"
+'
+      tolerations="  tolerations:
+    - {key: dedicated, operator: Equal, value: mac, effect: NoSchedule}
+"
+    fi
   fi
   cat <<EOF
 apiVersion: v1
@@ -304,16 +459,13 @@ metadata:
   name: ${name}-${orden}
   labels:
     app.kubernetes.io/name: orca-pods-workspace
-    orca-pods/mac-workspace: "true"
-    orca-pods/copia-de: "${name}"
+${mac_label}    orca-pods/copia-de: "${name}"
 spec:
   serviceAccountName: ${ORCA_PODS_WORKSPACE_SA}
   automountServiceAccountToken: false
   enableServiceLinks: false
   restartPolicy: Never
-  tolerations:
-    - {key: dedicated, operator: Equal, value: mac, effect: NoSchedule}
-  securityContext:
+${tolerations}  securityContext:
     runAsNonRoot: true
     runAsUser: 1000
     runAsGroup: 1000
@@ -342,13 +494,13 @@ ${home_vol}
 EOF
 }
 
-# correr_estado <nombre> <subir|borrar>: lanza el pod de estado, espera a que acabe y lo borra; imprime
-# su fase (Succeeded si salió).
+# correr_estado <nombre> <subir|borrar> [nodo]: lanza el pod de estado, espera a que acabe y lo borra;
+# imprime su fase (Succeeded si salió).
 correr_estado() {
   local name="$1" orden="$2" c="$1-$2" t a b fase
   t=$(( ${ORCA_PODS_WS_S3_PUT_TIMEOUT:-300} + 600 ))
   kubectl -n "$NS" delete pod "$c" --ignore-not-found --wait=true >&2
-  estado_pod_manifest "$name" "$orden" | kubectl -n "$NS" apply -f - >&2
+  estado_pod_manifest "$name" "$orden" "${3:-}" | kubectl -n "$NS" apply -f - >&2
   # Acabe bien o mal, el primer `wait` que vuelve decide (watch de la API, sin sondeo).
   kubectl -n "$NS" wait --for=jsonpath='{.status.phase}'=Succeeded "pod/$c" --timeout="${t}s" >/dev/null 2>&1 & a=$!
   kubectl -n "$NS" wait --for=jsonpath='{.status.phase}'=Failed "pod/$c" --timeout="${t}s" >/dev/null 2>&1 & b=$!
@@ -360,16 +512,20 @@ correr_estado() {
   printf '%s' "$fase"
 }
 
-# copiar_y_liberar <nombre>: con el pod parado, si su volumen es de un Mac lo sube a S3 y, solo si
-# la subida sale, borra el PVC. Si falla, el volumen se queda en el Mac y el workspace se reanuda allí.
+# copiar_y_liberar <nombre>: con el pod parado, si su volumen es local (Mac o nodo local como sauvage) lo
+# sube a S3 y, solo si la subida sale, borra el PVC. Si falla, no lo borra: con local-path (reclaim Delete)
+# borrarlo destruiría los datos; el volumen se queda en el nodo y el workspace se reanuda allí.
 copiar_y_liberar() {
-  local name="$1" fase
-  [ "$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>/dev/null)" = "local-path" ] || return 0
-  [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] || die "el volumen de $name es de un Mac y esta instalación no copia a S3: se queda allí"
-  fase="$(correr_estado "$name" subir)"
-  [ "$fase" = "Succeeded" ] || die "la copia de $name a S3 no salió (${fase:-sin fase}): su volumen se queda en el Mac y se reanuda allí"
+  local name="$1" fase clase nodo=""
+  clase="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>/dev/null || true)"
+  es_clase_local "$clase" || return 0
+  [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] || die "el volumen de $name es local (${clase:-sin clase}) y esta instalación no copia a S3: se queda en el nodo"
+  nodo="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.volume\.kubernetes\.io/selected-node}' 2>/dev/null || true)"
+  [ -n "$nodo" ] || nodo="$(objetivo_nodo)"
+  fase="$(correr_estado "$name" subir "$nodo")"
+  [ "$fase" = "Succeeded" ] || die "la copia de $name a S3 no salió (${fase:-sin fase}): su volumen se queda en el nodo${nodo:+ $nodo} y se reanuda allí"
   kubectl -n "$NS" delete pvc "$name" --wait=false
-  echo "suspend: $name copiado a S3 y su volumen del Mac liberado" >&2
+  echo "suspend: $name copiado a S3 y su volumen${nodo:+ de $nodo} liberado" >&2
 }
 
 # borrar_copia <nombre> (destroy, Dani 15-12): borra su copia en S3, si esta instalación copia; si no, un
@@ -429,7 +585,15 @@ EOF
 pod_manifest() {
   local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5" restaurar="${6:-0}"
   local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol="" jira_ann=""
+  local prio="${ORCA_PODS_PRIORITY_CLASS:-}" cpu_lim="${ORCA_PODS_WS_CPU_LIMIT:-}" prio_yaml="" cpu_lim_yaml=""
   jira_exigir
+  # INFRA-1871: prioridad y techo de CPU salen de los values (vacío = no se pone).
+  [ -z "$prio" ] || [[ "$prio" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || die "priorityClassName no válido: $prio"
+  [ -z "$cpu_lim" ] || [[ "$cpu_lim" =~ ^[0-9]+(\.[0-9]+)?m?$ ]] || die "límite de CPU no válido: $cpu_lim"
+  [ -z "$prio" ] || prio_yaml="  priorityClassName: ${prio}
+"
+  [ -z "$cpu_lim" ] || cpu_lim_yaml="
+          cpu: ${cpu_lim}"
 
   # Secrets de git, LiteLLM y /orca/turno: los del proyecto (state file) o los de la instancia (env.sh), para el
   # mínimo privilegio por proyecto. Los locales sombrean las de env.sh solo dentro de esta función.
@@ -458,7 +622,7 @@ pod_manifest() {
   panel_pod_vars "$name"
   sc_yaml="$(node_selector_yaml)"
   local mac_label=""
-  [ -n "$(mac_node)" ] && mac_label='    orca-pods/mac-workspace: "true"'
+  [ "$(sitio_tipo)" = "mac" ] && mac_label='    orca-pods/mac-workspace: "true"'
   # INFRA-1867: el pod lleva su rol y su cuenta para que reuse_or_recreate no reutilice el de otro.
   jira_ann="  annotations:
     orca-pods/jira-role: \"${ORCA_PODS_JIRA_ROLE:-}\"
@@ -666,7 +830,7 @@ spec:
   serviceAccountName: ${ORCA_PODS_WORKSPACE_SA}
   automountServiceAccountToken: false
   enableServiceLinks: false
-${sc_yaml}
+${prio_yaml}${sc_yaml}
   securityContext:
     runAsNonRoot: true
     runAsUser: 1000
@@ -710,9 +874,9 @@ ${sc_yaml}
       resources:
         requests:
           cpu: ${ORCA_PODS_WS_CPU:-250m}
-          memory: ${ORCA_PODS_WS_MEMORY:-512Mi}
+          memory: ${ORCA_PODS_WS_MEMORY:-1Gi}
         limits:
-          memory: ${ORCA_PODS_WS_MEMORY_LIMIT:-4Gi}
+          memory: ${ORCA_PODS_WS_MEMORY_LIMIT:-4Gi}${cpu_lim_yaml}
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
