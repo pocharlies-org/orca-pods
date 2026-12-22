@@ -10,11 +10,9 @@ import multiprocessing.util  # antes que nuestros atexit: el suyo espera a los h
 import os
 import re
 import shutil
-import signal
 import socket
 import sqlite3
 import stat
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -227,7 +225,7 @@ def _matar_todo():
             p.kill()
 
 
-def restaurado(m, nombre, prefijo, orden="restaurar"):
+def restaurado(m, nombre, prefijo):
     """Home nuevo con la copia de `prefijo`, sin quitársela a quien la esté escribiendo."""
     home, antes = casa(m, nombre, prefijo), m.WORKSPACE
     m.WORKSPACE = True

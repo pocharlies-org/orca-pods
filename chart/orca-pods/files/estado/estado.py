@@ -523,7 +523,7 @@ def _curl(args, renovar=None):
 def _pedir(url, args=()):
     """(código HTTP, ETag, cuerpo) de una petición corta."""
     # Sin `-H "Expect:"`: el curl 7.88 de la imagen firma esa cabecera vacía y OVH responde 403
-    # SignatureDoesNotMatch (medido 15-12, INFRA-1794): el lease nunca se tomaba y el tar no subía.
+    # SignatureDoesNotMatch (medido 15-12, INFRA-1794): el lease nunca se tomaba y la copia no subía.
     r = _curl(["-i", "--retry", "0"] + list(args) + [url])
     if r.returncode != 0:
         raise RuntimeError("S3: " + r.stderr.decode(errors="replace").strip())
