@@ -18,7 +18,8 @@ un pod por workspace»).
   que el kubelet refresca, y valen para el siguiente pod de workspace. `estado.py` entra con el siguiente
   arranque del daemon y el proxy con el siguiente pod de workspace. `managed-settings.json` solo va en los workspaces: con él, las mesas del
   daemon se quedarían en la ref fija del harness. En los workspaces se monta como fichero por
-  `subPath` (solo lectura): un cambio del ConfigMap no cambia el pod que ya vive; entra al recrearlo.
+  `subPath` (solo lectura): un cambio del ConfigMap no cambia el contenedor que ya vive; entra al
+  arrancar otro (reinicio del contenedor o del pod).
   Con `recipeClient` (INFRA-1886) otro daemon de Orca, de otro namespace, abre aquí sus workspaces: la plantilla
   `orca-pods.receta` pinta también en su namespace los ConfigMaps de los scripts y de `env.sh`, iguales a los del release, y
   su ServiceAccount entra en el RoleBinding y el ClusterRoleBinding de la receta. Los pods, los PVC y los Secrets siguen solo en el namespace del
