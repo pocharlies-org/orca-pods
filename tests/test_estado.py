@@ -965,7 +965,7 @@ def prueba_lista_cerrada():
     escribir(TMP, "litestream-lista", b"#!/bin/sh\ncp \"$3\" \"$REGISTRO\"\nwhile test -d /proc/$PPID; do sleep 0.1; done\n")
     os.chmod(falso, 0o755)
     registro = os.environ["REGISTRO"] = os.path.join(TMP, "lista.json")
-    m = cargar(ESTADO_SOLO=".bashrc,orca,k8s/*/.git", ESTADO_BASES="*.db", ESTADO_RESPALDO="1",
+    m = cargar(ESTADO_SOLO=".bashrc,orca,k8s/*/.git,k8s/*/.claude/worktrees", ESTADO_BASES="*.db", ESTADO_RESPALDO="1",
                ESTADO_LITESTREAM=falso, ESTADO_RETENCION="48h")
     home = casa(m, "lista", "lista-respaldo")
 
@@ -976,7 +976,7 @@ def prueba_lista_cerrada():
         return con
 
     dentro = [".bashrc", "orca/workspaces/r/t/codigo.py", "k8s/repo/.git/HEAD"]
-    fuera = ["suelto.txt", "otra/cosa", "k8s/suelto.json", "k8s/repo/README.md"]
+    fuera = ["suelto.txt", "otra/cosa", "k8s/suelto.json", "k8s/repo/README.md", "k8s/repo/.claude/settings.local.json"]
     for rel in dentro + fuera:
         escribir(home, rel, b"1")
     bases = [base("orca/dentro.db"), base("otra/fuera.db")]

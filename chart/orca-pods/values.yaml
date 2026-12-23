@@ -334,6 +334,8 @@ respaldo:
   exclude: []
   # Carpetas del home que necesita escribir Litestream (las de las bases); el resto va en solo lectura.
   writable: []
+  # Direcciones del endpoint S3: la única salida del pod, además del DNS.
+  s3Cidrs: []
   retention: 48h
   threads: 2
   resources:
