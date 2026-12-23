@@ -120,6 +120,9 @@ jobs:
       - name: "cabida de los pods de sesión: 1Gi, preemptible, nodo local y tope por nodo (INFRA-1871)"
         run: bash tests/recipe-cabida.sh
 
+      - name: "copia continua a S3 de cada sesión y reanudar sin su nodo (INFRA-1903)"
+        run: bash tests/recipe-copia.sh
+
       - name: los scripts de la receta se parsean
         run: |
           set -euo pipefail

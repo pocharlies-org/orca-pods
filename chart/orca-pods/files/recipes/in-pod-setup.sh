@@ -22,8 +22,8 @@ elif [ ! -d "$HOME/repo/.git" ]; then
   [ -s "${GIT_TOKEN_FILE:-/nonexistent}" ] || echo "sin token de git: el clone de un repo privado fallará" >&2
   git clone --branch "$REPO_REF" --single-branch "$REPO_URL" "$HOME/repo"
 else
-  git -C "$HOME/repo" fetch --force origin "$REPO_REF" \
-    && git -C "$HOME/repo" checkout -q -B "$REPO_REF" "origin/$REPO_REF"
+  # Una sesión reanudada sigue en su rama y con sus cambios sin commit: solo se trae lo nuevo del remoto (INFRA-1903).
+  git -C "$HOME/repo" fetch --force origin "$REPO_REF" || echo "sin poder traer $REPO_REF de origin: sigo con lo que hay" >&2
 fi
 
 # Harness: en cada arranque del pod (create y resume), idempotente; ninguna sesión lo instala.

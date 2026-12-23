@@ -245,6 +245,51 @@ sitio_resolver() {
   fi
 }
 
+# nodo_caido <nodo>: 0 si el nodo no está Ready o ya no existe. Un error de la API no es «caído»: muere.
+nodo_caido() {
+  local listo
+  listo="$(kubectl get node "$1" --ignore-not-found -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>&1)" \
+    || die "no se pudo leer el nodo $1: $listo"
+  [ "$listo" != True ]
+}
+
+# elegir_nodo <nombre>: tras sitio_resolver, ajusta el nodo de una sesión en un nodo local (INFRA-1903). Manda el que
+# tiene su volumen; si está caído, deja su nombre en VOLUMEN_CAIDO y la sesión va a otro de workspace.localNodes que
+# esté Ready. Sin ninguno, muere. VOLUMEN_BORRANDOSE: su PVC ya está marcado para borrar, y eso no tiene vuelta atrás.
+elegir_nodo() {
+  local name="$1" pvc clase nodo e
+  VOLUMEN_CAIDO="" VOLUMEN_BORRANDOSE=""
+  [ "$SITIO_TIPO" = local ] || return 0
+  pvc="$(kubectl -n "$NS" get pvc "$name" --ignore-not-found -o json 2>&1)" || die "no se pudo leer el PVC $name: $pvc"
+  clase="$(jq -r '.spec.storageClassName // empty' <<<"$pvc")"
+  nodo="$(jq -r '.metadata.annotations["volume.kubernetes.io/selected-node"] // empty' <<<"$pvc")"
+  if es_clase_local "$clase" && local_node_entry "$nodo" >/dev/null; then
+    if ! nodo_caido "$nodo"; then
+      ir_a_nodo "$nodo"
+      return 0
+    fi
+    VOLUMEN_CAIDO="$nodo"
+    VOLUMEN_BORRANDOSE="$(jq -r '.metadata.deletionTimestamp // empty' <<<"$pvc")"
+  fi
+  nodo_caido "$NODO_OBJETIVO" || return 0
+  for e in $ORCA_PODS_LOCAL_NODES; do
+    nodo="${e%%|*}"
+    [ "$nodo" != "$NODO_OBJETIVO" ] || continue
+    if ! nodo_caido "$nodo"; then
+      echo "el nodo $NODO_OBJETIVO no responde: $name va a $nodo" >&2
+      ir_a_nodo "$nodo"
+      return 0
+    fi
+  done
+  die "el nodo $NODO_OBJETIVO no responde y no hay otro de workspace.localNodes en marcha: no se crea nada"
+}
+
+# ir_a_nodo <nodo>: como si el proyecto lo pidiera con nodeSite.
+ir_a_nodo() {
+  ORCA_PODS_NODESITE="$1"
+  sitio_resolver
+}
+
 # objetivo_nodo: el nodo al que va el pod (NODO_OBJETIVO ya resuelto, o nodeSite, o el hostname del
 # nodeSelector); vacío si el nodeSelector no fija un nodo concreto.
 objetivo_nodo() {
@@ -450,6 +495,7 @@ ws_s3_env() {
         - {name: ESTADO_PUT_TIMEOUT, value: "${ORCA_PODS_WS_S3_PUT_TIMEOUT}"}
         - {name: ESTADO_HILOS, value: "${ORCA_PODS_WS_S3_THREADS:-1}"}
         - {name: ESTADO_LIMITE, value: "${ORCA_PODS_WS_S3_RATE_LIMIT:-20M}"}
+        - {name: ESTADO_EXCLUIR, value: "${ORCA_PODS_WS_S3_EXCLUDE:-}"}
         - {name: ESTADO_RESTAURAR_HILOS, value: "1"}
         - name: LITESTREAM_ACCESS_KEY_ID
           valueFrom: {secretKeyRef: {name: "${ORCA_PODS_WS_S3_SECRET}", key: LITESTREAM_ACCESS_KEY_ID}}
@@ -458,15 +504,15 @@ ws_s3_env() {
 EOF
 }
 
-# estado_pod_manifest <nombre> <subir|borrar> [nodo]: pod de una vez con estado.py sobre la copia del
-# workspace en S3. `subir` monta el home (solo lectura) de un workspace ya parado (sus bases cerradas) y
-# corre en el nodo del volumen (lo fija el PV local): en un nodo local como sauvage tolera su taint si lo
-# tiene (sin taint, ninguna toleración) y NO lleva la toleración ni la label de Mac (la ClusterPolicy
-# mac-dedicated-only las rechaza); en un Mac, al revés. `borrar` no monta nada, borra la copia y corre en cualquier nodo del clúster.
+# estado_pod_manifest <nombre> <subir|reclamar|borrar> [nodo]: pod de una vez con estado.py sobre la copia del
+# workspace en S3. `subir` monta el home de un workspace ya parado (sus bases cerradas) para llevar a S3 lo que el
+# sidecar `copiar` no llegó a subir, y corre en el nodo del volumen (lo fija el PV local): en un nodo local tolera su
+# taint si lo tiene y NO lleva la toleración ni la label de Mac (la ClusterPolicy mac-dedicated-only las rechaza); en un Mac, al
+# revés. `reclamar` (comprueba que la copia está entera y la firma) y `borrar` no montan nada y corren en cualquier nodo del clúster.
 estado_pod_manifest() {
   local name="$1" orden="$2" nodo="${3:-}" e="" taint key val eff home_mount="" home_vol="" mac_label="" tolera=""
   if [ "$orden" = subir ]; then
-    home_mount="        - {name: home, mountPath: /home/orca, readOnly: true}"
+    home_mount="        - {name: home, mountPath: /home/orca}"
     home_vol="    - name: home
       persistentVolumeClaim:
         claimName: ${name}"
@@ -531,7 +577,7 @@ ${home_vol}
 EOF
 }
 
-# correr_estado <nombre> <subir|borrar> [nodo]: lanza el pod de estado, espera a que acabe y lo borra;
+# correr_estado <nombre> <subir|reclamar|borrar> [nodo]: lanza el pod de estado, espera a que acabe y lo borra;
 # imprime su fase (Succeeded si salió).
 correr_estado() {
   local name="$1" orden="$2" c="$1-$2" t a b fase
@@ -564,6 +610,41 @@ copiar_y_liberar() {
   [ "$fase" = "Succeeded" ] || die "la copia de $name a S3 no salió (${fase:-sin fase}): su volumen se queda en el nodo${nodo:+ $nodo} y se reanuda allí"
   kubectl -n "$NS" delete pvc "$name" --wait=false
   echo "suspend: $name copiado a S3 y su volumen${nodo:+ de $nodo} liberado" >&2
+}
+
+# exigir_copia <nombre>: muere si la copia en S3 no está entera, antes de crear o borrar nada. Si lo está, la firma: un
+# sidecar que siga vivo con el volumen de antes ya no puede publicar en ella, ni siquiera que ese volumen se borra.
+exigir_copia() {
+  local name="$1" fase
+  fase="$(correr_estado "$name" reclamar)"
+  [ "$fase" = "Succeeded" ] || die "no hay una copia entera de $name en S3 (${fase:-sin fase}): no se crea nada${VOLUMEN_CAIDO:+; su volumen sigue en $VOLUMEN_CAIDO, espera a que vuelva ese nodo}"
+}
+
+# exigir_al_dia <nombre>: muere si no consta que la copia tiene lo último de un volumen cuyo nodo no responde. La única
+# prueba que vale es el pod de la sesión en ese nodo con `copiar` Ready: su último estado queda en la API aunque el nodo
+# caiga. Sin pod (un suspend que no acabó de copiar, o que murió a medias), sin estado o sin Ready, ese volumen puede
+# tener lo que no está en ningún otro sitio.
+exigir_al_dia() {
+  local name="$1" pod listo por="iba atrasada o no se sabe"
+  pod="$(kubectl -n "$NS" get pod "$name" --ignore-not-found -o json 2>&1)" || die "no se pudo leer el pod $name: $pod"
+  [ -n "$pod" ] || por="ya no tiene pod: se suspendió sin acabar de copiarse"
+  listo="$(jq -r --arg n "$VOLUMEN_CAIDO" 'select(.spec.nodeName == $n) | .status.initContainerStatuses[]? | select(.name == "copiar") | .ready' <<<"$pod")" || listo=""
+  [ "$listo" = true ] || die "el nodo $VOLUMEN_CAIDO no responde y no consta que la copia de $name en S3 esté al día ($por): puede haber trabajo que solo está en su volumen. No se borra nada: espera a que vuelva $VOLUMEN_CAIDO"
+}
+
+# descartar_volumen_caido <nombre> (INFRA-1903): el volumen está en un nodo que no responde. Solo si consta que la copia en
+# S3 está al día y está entera se borran su PVC y su pod, para que la sesión se restaure en otro nodo. El PVC se marca
+# primero: el pod es la prueba, y sin él un reintento a medias no sabría que ya se decidió.
+descartar_volumen_caido() {
+  local name="$1"
+  [ -n "$VOLUMEN_CAIDO" ] || return 0
+  [ -n "$VOLUMEN_BORRANDOSE" ] || exigir_al_dia "$name"
+  exigir_copia "$name"
+  echo "el nodo $VOLUMEN_CAIDO no responde: se descarta el volumen de $name y se abre desde su copia en S3" >&2
+  kubectl -n "$NS" delete pvc "$name" --ignore-not-found --wait=false
+  kubectl -n "$NS" delete pod "$name" "$name-subir" --ignore-not-found --force --grace-period=0
+  kubectl -n "$NS" delete pvc "$name" --ignore-not-found --wait=true --timeout=120s \
+    || die "el PVC $name no se borró: reintenta"
 }
 
 # borrar_copia <nombre> (destroy, Dani 15-12): borra su copia en S3, si esta instalación copia; si no, un
@@ -608,6 +689,8 @@ ${jira_ann}  labels:
     orca-pods/instance: "${name}"
 spec:
   type: ClusterIP
+  # El pod no está Ready mientras su copia va atrasada: la sesión sigue atendiendo (INFRA-1903).
+  publishNotReadyAddresses: true
   selector:
     orca-pods/instance: "${name}"
   ports:
@@ -622,7 +705,7 @@ EOF
 # Uso: pod_manifest <nombre> <repo_url> <repo_ref> <puerto> <pairing_address>
 pod_manifest() {
   local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5"
-  local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol="" jira_ann=""
+  local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol="" init_mount="" plazo=30 jira_ann=""
   local prio="${ORCA_PODS_PRIORITY_CLASS:-}" cpu_lim="${ORCA_PODS_WS_CPU_LIMIT:-}" prio_yaml="" cpu_lim_yaml=""
   jira_exigir
   # INFRA-1871: prioridad y techo de CPU salen de los values (vacío = no se pone).
@@ -792,10 +875,12 @@ pod_manifest() {
   fi
 
   if [ "${ORCA_PODS_AGENTGATEWAY_ENABLED:-false}" = "true" ]; then
+    # args, no command: con el tini de la imagen. node como PID 1 no atiende SIGTERM y gastaría el plazo del pod, que es
+    # el que tiene el sidecar `copiar` para la última subida (INFRA-1903).
     sidecar="
     - name: auth-proxy
       image: ${ORCA_PODS_WORKSPACE_IMAGE}
-      command: [\"node\", \"/opt/orca-pods/proxy/agentgateway-auth-proxy.js\"]
+      args: [\"node\", \"/opt/orca-pods/proxy/agentgateway-auth-proxy.js\"]
       env:
         - name: PROXY_PORT
           value: \"${ORCA_PODS_AGENTGATEWAY_PORT:-8790}\"
@@ -839,6 +924,10 @@ pod_manifest() {
   # Volumen local y S3: antes de Orca, estado.py restaurar deja el home entero si el volumen no tiene la marca
   # de restaurado (PVC nuevo, o restauración cortada que se repite) y no toca nada si ya la tiene. Sin S3 o en
   # un volumen del clúster (Longhorn) no hay initContainer.
+  # Después, el sidecar `copiar` (INFRA-1903) sube cada cambio mientras la sesión trabaja. Arranca antes que Orca y para
+  # después: el plazo del pod cubre la parada de Orca y la última subida. La credencial de S3 no llega al contenedor de
+  # la sesión, que tampoco ve la carpeta del índice y de la marca: la tapa el ConfigMap `estado`, porque la política de
+  # admisión del clúster (orca-pods-workspace-create) no deja poner un emptyDir.
   if [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] && volumen_local; then
     init="
   initContainers:
@@ -856,11 +945,40 @@ $(ws_s3_env "$name")
           drop: [ALL]
       volumeMounts:
         - {name: home, mountPath: /home/orca}
+        - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
+    - name: copiar
+      image: ${ORCA_PODS_WORKSPACE_IMAGE}
+      restartPolicy: Always
+      command: [\"python3\", \"-I\", \"/opt/orca-pods/estado/estado.py\", \"vigilar\"]
+      env:
+$(ws_s3_env "$name")
+      resources:
+        requests:
+          cpu: ${ORCA_PODS_WS_S3_CPU:-5m}
+          memory: ${ORCA_PODS_WS_S3_MEMORY:-64Mi}
+        limits:
+          memory: ${ORCA_PODS_WS_S3_MEMORY_LIMIT:-512Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      # Ready = la copia está al día. Lo pregunta el kubelet, y queda en la API para cuando el nodo no conteste.
+      readinessProbe:
+        exec:
+          command: [\"sh\", \"-c\", \"read -r h < /home/orca/.orca-pods-estado/al-dia-hasta && [ \$h -gt \$(date +%s) ]\"]
+        periodSeconds: 20
+        timeoutSeconds: 5
+        failureThreshold: 1
+      volumeMounts:
+        - {name: home, mountPath: /home/orca}
         - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}"
     init_vol="
     - name: estado
       configMap:
         name: ${ORCA_PODS_ESTADO_CM}"
+    init_mount="
+        - {name: estado, mountPath: /home/orca/.orca-pods-estado, readOnly: true}"
+    plazo=120
   fi
 
   cat <<EOF
@@ -886,7 +1004,7 @@ ${prio_yaml}${sc_yaml}
     fsGroupChangePolicy: OnRootMismatch
     seccompProfile:
       type: RuntimeDefault
-  terminationGracePeriodSeconds: 30${init}
+  terminationGracePeriodSeconds: ${plazo}${init}
   containers:
     - name: orca
       image: ${ORCA_PODS_WORKSPACE_IMAGE}
@@ -939,7 +1057,7 @@ ${prio_yaml}${sc_yaml}
           readOnly: true
         - name: modelos
           mountPath: /var/run/orca-pods/modelos
-          readOnly: true${git_mount}${h_mount}${sidecar}
+          readOnly: true${git_mount}${h_mount}${init_mount}${sidecar}
   volumes:
     - name: home
       persistentVolumeClaim:
@@ -961,12 +1079,19 @@ ${prio_yaml}${sc_yaml}
 EOF
 }
 
-# El pod ya existe: si está Ready se deja (create es idempotente); si no, se borra para recrearlo.
+# atiende <nombre>: con volumen local, el pod tiene en marcha los contenedores de la sesión aunque `copiar` no esté Ready.
+# Su copia va atrasada, y borrarlo sería cortar una sesión que funciona.
+atiende() {
+  volumen_local || return 1
+  kubectl -n "$NS" get pod "$1" -o json | jq -e '.metadata.deletionTimestamp == null and (.status.containerStatuses // [] | length > 0 and all(.ready))' >/dev/null
+}
+
+# El pod ya existe: si atiende se deja (create es idempotente); si no, se borra para recrearlo.
 reuse_or_recreate() {
   local name="$1" rol_pod="" cuenta_pod=""
   jira_exigir
   if kubectl -n "$NS" get pod "$name" >/dev/null 2>&1; then
-    if [ "$(kubectl -n "$NS" get pod "$name" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = "True" ]; then
+    if [ "$(kubectl -n "$NS" get pod "$name" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = "True" ] || atiende "$name"; then
       rol_pod="$(kubectl -n "$NS" get pod "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-role}' 2>/dev/null || true)"
       cuenta_pod="$(kubectl -n "$NS" get pod "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-cuenta}' 2>/dev/null || true)"
       if [ "$rol_pod" != "${ORCA_PODS_JIRA_ROLE:-}" ] || [ "$cuenta_pod" != "${J_CUENTA:-}" ]; then
@@ -981,19 +1106,28 @@ reuse_or_recreate() {
 }
 
 wait_ready() {
-  local name="$1" init_timeout="${ORCA_PODS_INIT_TIMEOUT:-3600}" ready_timeout="${ORCA_PODS_READY_TIMEOUT:-300}"
+  local name="$1" init_timeout="${ORCA_PODS_INIT_TIMEOUT:-3600}" ready_timeout="${ORCA_PODS_READY_TIMEOUT:-300}" contenedores=orca c
   # Primero que el pod quepa (Pending no llega nunca a Initialized): PodScheduled con el plazo de siempre.
   kubectl -n "$NS" wait --for=condition=PodScheduled "pod/$name" --timeout="${ready_timeout}s" || {
     kubectl -n "$NS" describe "pod/$name" >&2
     die "el pod $name no quedó PodScheduled"
   }
   # Un volumen local restaura la copia de S3 en el initContainer `restaurar`: a 20 MB/s un home grande tarda
-  # mucho más que el plazo de Ready. Initialized con su plazo y después Ready con el de siempre.
+  # mucho más que el plazo de Ready. Initialized con su plazo y después los contenedores con el de siempre.
   if volumen_local; then
     kubectl -n "$NS" wait --for=condition=Initialized "pod/$name" --timeout="${init_timeout}s" || {
       kubectl -n "$NS" describe "pod/$name" >&2
       die "el pod $name no quedó Initialized (restauración desde S3)"
     }
+    # Ready de todo el pod no: `copiar` no lo está hasta tener la copia al día, y con S3 caído la sesión abre igual.
+    [ "${ORCA_PODS_AGENTGATEWAY_ENABLED:-}" != true ] || contenedores="orca auth-proxy"
+    for c in $contenedores; do
+      kubectl -n "$NS" wait --for=jsonpath="{.status.containerStatuses[?(@.name==\"$c\")].ready}"=true "pod/$name" --timeout="${ready_timeout}s" || {
+        kubectl -n "$NS" describe "pod/$name" >&2
+        die "el contenedor $c del pod $name no quedó Ready"
+      }
+    done
+    return 0
   fi
   kubectl -n "$NS" wait --for=condition=Ready "pod/$name" --timeout="${ready_timeout}s" || {
     kubectl -n "$NS" describe "pod/$name" >&2

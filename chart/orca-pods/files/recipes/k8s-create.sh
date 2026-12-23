@@ -16,6 +16,7 @@ port="$(cfg port "${ORCA_PODS_PORT:-6767}")"
 pairing="ws://${name}.${NS}.svc.cluster.local:${port}"
 # INFRA-1871: resuelve el sitio del pod (nodeSite o hostname del nodeSelector): nodo local, Mac o clúster.
 sitio_resolver
+elegir_nodo "$name"
 case "$SITIO_TIPO" in
   mac) mac_permite "$SITIO" "$name" ;;
   local)
@@ -46,6 +47,7 @@ esac
 tope_nodo "$NODO_OBJETIVO" "$name"
 
 echo "create: pod $name en $NS" >&2
+descartar_volumen_caido "$name"
 pvc_preparar "$name"
 svc_manifest "$name" "$port" | kubectl -n "$NS" apply -f -
 if ! reuse_or_recreate "$name"; then

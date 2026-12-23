@@ -49,20 +49,33 @@ necesite. El botón «nuevo chat» de la app no pasa por aquí: sigue abriendo e
 Para lanzar el workspace en un MacBook del clúster (INFRA-1794), el proyecto añade `"nodeSite": "<nodo Mac>"`
 a ese state file: elegir ese proyecto al crear el workspace es elegir el Mac. Hace falta `macs.configNamespace`
 en values, `daemon.state.mode: s3` y que el panel tenga ese Mac encendido y con hueco (`desired.orca_macs`).
-El volumen es local de ese Mac mientras corre; al suspenderlo se copia a S3 (`<prefijo>/workspaces/<nombre>`)
-y se libera el disco del Mac, y al reanudarlo se restaura donde caiga: quitar o cambiar `nodeSite` antes de
-reanudar lo lleva al clúster o a otro Mac. `destroy` borra también la copia (pod `<nombre>-borrar`, `estado.py borrar`): si quedara, un workspace nuevo con el mismo id la restauraría.
+El volumen es local de ese Mac mientras corre y su copia a S3 es continua (INFRA-1903,
+`<prefijo>/workspaces/<nombre>`); al suspenderlo se sube lo que falte y se libera el disco del Mac, y al
+reanudarlo se restaura donde caiga: quitar o cambiar `nodeSite` antes de reanudar lo lleva al clúster o a otro Mac. `destroy` borra también la copia (pod `<nombre>-borrar`, `estado.py borrar`): si quedara, un workspace nuevo con el mismo id la restauraría.
 La restauración desde S3 (la del daemon y la de un workspace al reanudar) va acotada (INFRA-1899): `ESTADO_RESTAURAR_HILOS` (1 por defecto) separa su paralelismo del de la subida, los deltas se bajan en tandas por bytes comprimidos (32 MiB, en orden), solo los ficheros de 4 MiB o más hacen `fdatasync` por trozo y al final se hace un `syncfs`; los init que restauran llevan un límite de memoria de 512 Mi (`daemon.state.restoreResources`/`daemon.state.restoreThreads` en el chart).
 
 Lo mismo vale para un **nodo local que no es Mac** (INFRA-1871): `workspace.localNodes` declara cada nodo
 con su clase local (`storageClass: local-path`) y, si tiene, su taint (`taint: role=edge:NoSchedule`,
 opcional y sin default: sin él no se escribe toleración); un proyecto lo
 elige con `"nodeSite": "<nodo>"` en su state file o con `workspace.nodeSelector` fijando
-`kubernetes.io/hostname` a ese nodo. El PVC es local-path (reclaim Delete), se copia a S3 al suspender y se
-restaura al reanudar; si la copia falla no se borra el PVC y el error dice que el volumen se queda en el
-nodo. La restauración deja una marca dentro del volumen (fuera de la copia): si falta, se repite, y
-`suspend` no sube un home a medias. Un `nodeSite` que no es local ni Mac (p. ej. `atlantic`) usa la clase replicada del chart, sin copia a
-S3. `workspace.maxPodsPerNode` limita los pods de workspace vivos por nodo antes de crear nada (el error
+`kubernetes.io/hostname` a ese nodo. El PVC es local-path (reclaim Delete); si la copia falla no se borra y el error
+dice que el volumen se queda en el nodo. La restauración deja una marca dentro del volumen (fuera de la copia): si
+falta, se repite, y `suspend` no sube un home a medias. Un `nodeSite` que no es local ni Mac usa la clase replicada
+del chart, sin copia a S3.
+
+La copia es continua (INFRA-1903): el sidecar `copiar` sube cada cambio a los pocos segundos. Si se pierde el nodo o su
+disco, se pierde lo escrito desde la última copia que consta como hecha: unos segundos con S3 bien, y todo lo que lleve
+sin subir si S3 está caído. Suspender sube solo lo que falte.
+
+Reanudar una sesión cuyo nodo no responde la abre en otro de `workspace.localNodes`, y para eso borra su volumen. Solo lo
+hace si consta que la copia está al día (como mucho faltan los últimos 60 s antes de que el nodo dejara de contestar) y
+está entera. Si iba atrasada, si se suspendió sin acabar de copiarse o si no se puede saber, falla, no borra nada y hay que
+esperar al nodo. Si ese nodo no va a volver, borra a mano el pod y el PVC de la sesión y reanúdala: se abre desde la última
+copia y lo que faltara se pierde. Pon al menos dos nodos en la lista. Lo de `workspace.s3Exclude` (`node_modules`, cachés) no se copia: tras reanudar
+desde S3 hay que reinstalarlo. `workspace.s3Resources` son los recursos del sidecar. Con S3 caído la sesión sigue, el
+sidecar reintenta (`kubectl logs <pod> -c copiar`) y el pod sale sin Ready hasta que la copia vuelve a estar al día.
+
+`workspace.maxPodsPerNode` limita los pods de workspace vivos por nodo antes de crear nada (el error
 dice cuántos hay y qué hacer); `workspace.priorityClassName` y `workspace.resources.limits.cpu` salen de
 values. La reserva de memoria por pod es 1Gi. La copia a S3 de los workspaces y de sus pods de copia
 (`estado.py`) usa `workspace.s3Threads` procesos (1 por defecto) y un techo de velocidad de curl
