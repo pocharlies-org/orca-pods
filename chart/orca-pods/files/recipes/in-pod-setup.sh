@@ -31,6 +31,23 @@ else
   git -C "$HOME/repo" fetch --force origin "$REPO_REF" || echo "sin poder traer $REPO_REF de origin: sigo con lo que hay" >&2
 fi
 
+# INFRA-1884: la rama y el commit del espacio desde el que se abrió el chat. Una vez: después la rama es de la sesión.
+# Sin el commit no arranca: el chat trabajaría sobre otro código sin decirlo.
+if [ -n "${REPO_COMMIT:-}" ] && [ ! -e "$HOME/.orca/rama-puesta" ]; then
+  git -C "$HOME/repo" cat-file -e "$REPO_COMMIT^{commit}" 2>/dev/null || git -C "$HOME/repo" fetch -q origin "$REPO_COMMIT"
+  if [ -n "${REPO_RAMA:-}" ]; then
+    git -C "$HOME/repo" checkout -q -B "$REPO_RAMA" "$REPO_COMMIT"
+    # La rama puede no existir en origin (nueva, sin commits propios): entonces queda sin upstream.
+    if git -C "$HOME/repo" fetch -q origin "+refs/heads/$REPO_RAMA:refs/remotes/origin/$REPO_RAMA" 2>/dev/null; then
+      [ "$REPO_RAMA" = "$REPO_REF" ] || git -C "$HOME/repo" remote set-branches --add origin "$REPO_RAMA"
+      git -C "$HOME/repo" branch -q --set-upstream-to "origin/$REPO_RAMA"
+    fi
+  else
+    git -C "$HOME/repo" checkout -q --detach "$REPO_COMMIT"
+  fi
+  touch "$HOME/.orca/rama-puesta"
+fi
+
 wait "$alta"
 # INFRA-1884: con rol, Orca solo arranca si la cuenta Jira es la que el registro del harness da a ese rol.
 no_arranca() {

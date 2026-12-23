@@ -793,6 +793,17 @@ pod_manifest() {
   for v in "$repo_url" "$repo_ref"; do
     [[ "$v" != *[\"\\\$\`$'\n'$'\r']* ]] || die "repoUrl/repoRef con comillas, barras, \$, \` o saltos de línea"
   done
+  # INFRA-1884: un chat abierto desde un espacio trabaja en la rama y el commit de ese espacio. Van tal cual al YAML.
+  local rama="${ORCA_REPO_BRANCH:-}" commit="${ORCA_REPO_COMMIT:-}"
+  if [ -n "$commit" ]; then
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "ORCA_REPO_COMMIT no es un commit"
+    [[ -z "$rama" || "$rama" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "rama con caracteres no admitidos: $rama"
+    env_extra+="
+        - name: REPO_COMMIT
+          value: \"${commit}\"
+        - name: REPO_RAMA
+          value: \"${rama}\""
+  fi
   # INFRA-1868: ata los Secrets del proyecto a su repo y a la lista fija de la instancia.
   guarda_secrets_proyecto "$repo_url"
   local ORCA_PODS_GIT_SECRET="$g" ORCA_PODS_GIT_WRITE_SECRET="$gw" ORCA_PODS_GIT_WRITE_REPO="$gwr" ORCA_PODS_LITELLM_SECRET="$ll" ORCA_PODS_TURNO_SECRET="$tu"

@@ -243,6 +243,16 @@ check "reanudar: misma rama, cambios sin commit y main del remoto al día" \
   "$rc $(g -C "$T/home/repo" branch --show-current) $(cat "$T/home/repo/f") $(g -C "$T/home/repo" log -1 --format=%s origin/main)" "9 mi-rama mio dos"
 mv "$T/origen" "$T/origen-caido"; arranca; rc=$?
 check "reanudar sin remoto: la sesión abre igual" "$rc $(cat "$T/home/repo/f")" "9 mio"
+mv "$T/origen-caido" "$T/origen"
+
+# --- in-pod-setup: la rama del espacio desde el que se abrió el chat ---
+antes=$(g -C "$T/origen" rev-parse HEAD~1)
+espacio() { env -u ORCA_PODS_PANEL_URL HOME="$T/$1" REPO_URL="file://$T/origen" REPO_REF=main REPO_COMMIT="$2" REPO_RAMA="$3" ORCA_PODS_PORT=1 PAIRING_ADDRESS=x HARNESS_SETUP_REPO= bash "$R/in-pod-setup.sh" >/dev/null 2>"$T/err"; }
+mkdir -p "$T/h2" "$T/h3"; espacio h2 "$antes" nueva; rc=$?
+check "rama nueva sin publicar: en su commit, no en el de main" \
+  "$rc $(g -C "$T/h2/repo" branch --show-current) $(g -C "$T/h2/repo" rev-parse HEAD)" "9 nueva $antes"
+espacio h3 0000000000000000000000000000000000000000 nueva; rc=$?
+check "commit que origin no tiene: no arranca Orca sobre otro código" "$([ "$rc" != 9 ] && echo no-arranca)" no-arranca
 
 echo "failures: $bad"
 exit $((bad > 0))
