@@ -200,6 +200,9 @@ r -f "$T/base.yaml" -f "$T/resp.yaml" --set respaldo.deltasBytes=40000000000 --s
   -s templates/respaldo.yaml > "$T/rest.out"
 check "respaldo: restauración suspendida y con volumen que se va con el pod" "$(n 'suspend: true|ephemeral:|storage: "9Gi"' "$T/rest.out")" 3
 check "respaldo: el umbral de deltas" "$(n 'name: ESTADO_DELTAS_BYTES, value: "40000000000"' "$T/rest.out")" 2
+helm template t "$CHART" -f "$T/base.yaml" -f "$T/resp.yaml" --set respaldo.restore.size=9Gi \
+  --set respaldo.restore.storageClass=local-path -s templates/respaldo.yaml >/dev/null 2>&1
+check "respaldo: una restauración sin caducidad no se pinta" "$?" 1
 python3 - "$T/rest.out" > "$T/cron.out" <<'P'
 import sys, yaml
 cron = next(d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d["kind"] == "CronJob")

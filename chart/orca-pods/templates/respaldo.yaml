@@ -173,7 +173,7 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 0
-      ttlSecondsAfterFinished: {{ .ttlSeconds }}
+      ttlSecondsAfterFinished: {{ required "respaldo.restore.ttlSeconds es obligatorio" .ttlSeconds }}
       template:
         metadata:
           labels:
@@ -245,7 +245,11 @@ spec:
                   const fs = require("node:fs"), { DatabaseSync } = require("node:sqlite")
                   const home = process.env.ESTADO_HOME, marca = process.env.MARCA
                   let malas = 0
-                  for (const rel of fs.readFileSync(home + "/.orca-pods-estado/dbs.txt", "utf8").split("\n").filter(Boolean)) {
+                  const bases = fs.readFileSync(home + "/.orca-pods-estado/dbs.txt", "utf8").split("\n").filter(Boolean)
+                  if (!bases.length) { malas++; console.log("no hay ninguna base que comprobar") }
+                  for (const rel of bases) {
+                    // Sin esto, abrir una que Litestream no restauró la crearía vacía y daría ok.
+                    if (!fs.existsSync(home + "/" + rel)) { malas++; console.log(rel, "FALTA"); continue }
                     const db = new DatabaseSync(home + "/" + rel)
                     const dice = db.prepare("PRAGMA integrity_check").all().map((f) => f.integrity_check)
                     db.close()
