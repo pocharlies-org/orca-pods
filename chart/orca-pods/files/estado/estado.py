@@ -1,7 +1,7 @@
 """Estado del daemon en S3 (INFRA-1774, INFRA-1776): el home vive en disco local del nodo y se copia a S3.
 
-Litestream replica las bases SQLite de ESTADO_BASES. Este script lleva el resto del home en partes tar.gz
-inmutables, `<prefijo>/objetos/<generación>/<parte>`:
+Las bases SQLite de ESTADO_BASES van aparte (las replica Litestream o, en el respaldo, van por la foto). Este script
+lleva el resto del home en partes tar.gz inmutables, `<prefijo>/objetos/<generación>/<parte>`:
 
   - la base: una foto del home entero, en partes que se suben y se bajan en paralelo;
   - los deltas, en orden: lo que ha cambiado desde el anterior (ficheros enteros, el trozo nuevo de los que solo
@@ -18,7 +18,7 @@ cuenta. Cuando los deltas pesan demasiado, un proceso aparte hace otra base sin 
              en modo workspace sin la marca salen con error y no tocan S3. La marca no va en la copia (PROPIO se
              excluye).
   vigilar    sidecar: sube un delta con lo que inotify ve cambiar (sin reloj: espera eventos) y al recibir SIGTERM;
-             una subida fallida se reintenta. Lanza Litestream y lo relanza cuando cambian las bases.
+             una subida fallida se reintenta. Con ESTADO_LITESTREAM lo lanza y lo relanza si cambian las bases.
   subir      copia de un home parado (un workspace que se suspende, INFRA-1794; el traslado de un home): una base
              con todo, SQLite incluidas, y suelta el lease. En un workspace con índice (INFRA-1903) sube solo lo que
              `vigilar` no llegó a subir y comprueba la copia. Su volumen se borra solo si sale.
@@ -45,7 +45,6 @@ Solo biblioteca estándar y curl (firma SigV4 de curl; la credencial va por stdi
 import concurrent.futures
 import contextlib
 import ctypes
-import datetime
 import errno
 import fnmatch
 import gzip
@@ -87,8 +86,6 @@ DELTAS_MINIMO = 2 ** 30  # otra base cuando los deltas pasan de esto y de un cua
 DELTAS_BYTES = int(os.environ.get("ESTADO_DELTAS_BYTES") or 0)
 DELTAS_NUMERO = 10000  # …o son tantos que alargan la restauración
 ESPERA_BASE = 600.0  # segundos hasta volver a intentar una base que ha fallado
-# INFRA-1923: una base cambiada este rato después de lo último que Litestream subió de ella está parada. Se mira en S3
-# como mucho cada tanto, al publicar ficheros: las métricas de Litestream no cuentan lo que no llega a subir.
 # INFRA-1871: procesos y techo de velocidad de la copia. El chart los baja en los pods de workspace y sus
 # pods de copia (discos HDD compartidos); el daemon usa los de siempre.
 HILOS = int(os.environ.get("ESTADO_HILOS") or min(8, os.cpu_count() or 1))
@@ -101,8 +98,8 @@ HILOS_RESTAURAR = max(1, min(HILOS, int(os.environ.get("ESTADO_RESTAURAR_HILOS")
 FDATASYNC_MIN = 4 * 2 ** 20
 DELTAS_TANDA_BYTES = 32 * 2 ** 20
 DELTAS_TANDA_MAX = 1000
-LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")  # binario; vacío = este proceso no lo lleva (los tests)
-RETENCION = os.environ.get("ESTADO_RETENCION") or "336h"  # historial de cada base en S3
+LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")  # binario; vacío = este proceso no lo lleva (el respaldo)
+RETENCION = "336h"  # historial de cada base en S3
 MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo de la copia; 0 = sin techo (solo tests)
 PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT; 0 = sin límite
 LEASE_TTL = 30  # segundos, el TTL por defecto del lease de Litestream
@@ -273,7 +270,7 @@ def admitida(rel):
 
 
 def replicada(rel):
-    """Lo lleva Litestream: una base SQLite de ESTADO_BASES o uno de sus ficheros auxiliares."""
+    """No va en las partes: una base SQLite de ESTADO_BASES o uno de sus ficheros auxiliares."""
     return es_db(base_de(rel)) and es_sqlite(base_de(rel))
 
 
@@ -605,7 +602,7 @@ class Abridor:
 
 
 def guardar_lista(dbs):
-    """dbs.txt para el initContainer de Litestream. La lista viene de S3: solo rutas relativas que queden dentro del
+    """dbs.txt: las bases de la copia, para restaurarlas o comprobarlas. La lista viene de S3: solo rutas relativas que queden dentro del
     home (veredicto de security)."""
     os.makedirs(os.path.dirname(LISTA_DB), exist_ok=True)
     with open(LISTA_DB, "w") as f:

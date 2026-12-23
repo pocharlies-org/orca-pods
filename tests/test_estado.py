@@ -961,12 +961,7 @@ def prueba_al_dia():
 def prueba_lista_cerrada():
     """INFRA-1923: con ESTADO_SOLO solo va la lista, también lo que aparece en marcha, y una copia de respaldo dice hasta
     cuándo está al día y solo sube a un prefijo *-respaldo."""
-    falso = os.path.join(TMP, "litestream-lista")
-    escribir(TMP, "litestream-lista", b"#!/bin/sh\ncp \"$3\" \"$REGISTRO\"\nwhile test -d /proc/$PPID; do sleep 0.1; done\n")
-    os.chmod(falso, 0o755)
-    registro = os.environ["REGISTRO"] = os.path.join(TMP, "lista.json")
-    m = cargar(ESTADO_SOLO=".bashrc,orca,k8s/*/.git,k8s/*/.claude/worktrees", ESTADO_BASES="*.db", ESTADO_RESPALDO="1",
-               ESTADO_LITESTREAM=falso, ESTADO_RETENCION="48h")
+    m = cargar(ESTADO_SOLO=".bashrc,orca,k8s/*/.git,k8s/*/.claude/worktrees", ESTADO_BASES="*.db", ESTADO_RESPALDO="1")
     home = casa(m, "lista", "lista-respaldo")
 
     def base(rel):
@@ -993,9 +988,6 @@ def prueba_lista_cerrada():
     subidas = set(rutas("lista-respaldo"))
     assert set(dentro) <= subidas and not subidas & set(fuera + despues), sorted(subidas)
     assert not [r for r in subidas if "fuera.db" in r or "nueva-en-la-raiz" in r], sorted(subidas)
-    config = json.load(open(registro))
-    assert [d["replica"]["path"] for d in config["dbs"]] == ["lista-respaldo/db/orca/dentro.db"]
-    assert config["snapshot"]["retention"] == "48h"
     assert leer("lista-respaldo")["dbs"] == ["orca/dentro.db"]
     parar(p)
 
