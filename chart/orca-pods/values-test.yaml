@@ -203,7 +203,7 @@ harness:
         source:
           source: github
           repo: pocharlies-org/charlies-harness
-          ref: 238f0358119935faa37ec9c113a71d678b456c4c
+          ref: bcc74c6ac0b754bf46cd261b29c7b6f827fb08f4
         autoUpdate: false
     enabledPlugins:
       harness@charlies-harness: true
@@ -215,7 +215,7 @@ harness:
       CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE: "1"
   setup:
     repoUrl: https://github.com/pocharlies-org/charlies-harness.git
-    ref: 238f0358119935faa37ec9c113a71d678b456c4c
+    ref: bcc74c6ac0b754bf46cd261b29c7b6f827fb08f4
     script: alta.sh
 
 externalSecrets:
