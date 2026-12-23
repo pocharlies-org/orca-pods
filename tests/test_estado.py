@@ -1019,6 +1019,33 @@ def prueba_lista_cerrada():
     assert p.exitcode == 1 and len(puts) == antes
 
 
+def prueba_bases_paradas():
+    """INFRA-1923: una base que cambia y Litestream no sube deja la copia de respaldo sin estar al día."""
+    falso = os.path.join(TMP, "litestream-mudo")
+    escribir(TMP, "litestream-mudo", b"#!/bin/sh\nwhile test -d /proc/$PPID; do sleep 0.1; done\n")
+    os.chmod(falso, 0o755)
+    m = cargar(ESTADO_BASES="*.db", ESTADO_RESPALDO="1", ESTADO_LITESTREAM=falso)
+    m.BASE_PARADA = 1.0
+    home = casa(m, "parada", "parada-respaldo")
+    con = sqlite3.connect(os.path.join(home, "a.db"))
+    con.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t (x)")
+    # El S3 falso fecha todos sus objetos el 22-12-2026; la base se escribe ahora, mucho antes o después que eso.
+    objetos["/b/parada-respaldo/db/a.db/0000/1.ltx"] = (b"x", '"1"')
+    subida = 1797969600  # 2026-12-22T20:00:00Z
+    for sufijo in ("", "-wal"):
+        os.utime(os.path.join(home, "a.db" + sufijo), (subida, subida))
+    assert m.bases_paradas(["a.db"]) == []
+    os.utime(os.path.join(home, "a.db"), (subida + 60, subida + 60))
+    assert m.bases_paradas(["a.db"]) == ["a.db"]
+    al_dia = os.path.join(home, m.AL_DIA)
+    p = lanzar(m)
+    esperar(lambda: os.path.isfile(al_dia), "la primera copia")
+    time.sleep(1.2)
+    escribir(home, "f", b"1")
+    esperar(lambda: open(al_dia).read() == "0\n", "no al día con la base parada")
+    parar(p)
+
+
 def prueba_enlace_hostil():
     """INFRA-1903: la sesión cambia una carpeta por un enlace entre el plan y la lectura: lo de fuera no se copia."""
     m = cargar(ESTADO_MODO_WORKSPACE="1")
