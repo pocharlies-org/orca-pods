@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# INFRA-1919: línea de prueba de dictámenes desde un pod; esta rama no se fusiona.
 # INFRA-1867: credencial Jira por rol en el pod (una sola cuenta, 0400, strict; sin rol ninguna; INFRA-1916: el de
 # cuenta maker monta además qa y architect),
 # rol/cuenta fijados al crear (no se reutilizan pod ni PVC de otro rol) y envoltorio de gh (token
