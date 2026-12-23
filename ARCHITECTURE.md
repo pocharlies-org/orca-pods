@@ -218,7 +218,8 @@ un pod por workspace»).
   `mac-dedicated-only` de k8s-infra. El tope de pods por nodo (`workspace.maxPodsPerNode`, sin panel
   de Macs) se comprueba antes de crear nada en el nodo destino (`nodeSite` o hostname del
   nodeSelector): al alcanzarlo falla con cuántos hay y qué hacer, sin dejar pod Pending ni PVC.
-  `wait_ready` espera `PodScheduled` 300 s, y en volumen local `Initialized` hasta 3600 s y después 300 s a los contenedores de la sesión;
+  `wait_ready` espera `PodScheduled` 60 s (`ORCA_PODS_SCHEDULED_TIMEOUT`; si vence, borra el pod y, en una apertura sin Service ni PVC previos, también estos),
+  y en volumen local `Initialized` hasta 3600 s y después 300 s a los contenedores de la sesión;
   `correr_estado` espera la copia hasta 3600 s. Los pods de workspace llevan la reserva de memoria de 1Gi,
   `priorityClassName` y `limits.cpu` de los values; la copia a S3 (`ws_s3_env`: `restaurar`, `copiar` y los pods de una vez) lleva
   `ESTADO_HILOS` (`workspace.s3Threads`, 1 por defecto) y `ESTADO_LIMITE` (`workspace.s3RateLimit`,

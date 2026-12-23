@@ -46,13 +46,20 @@ esac
 # INFRA-1871: tope de pods de workspace por nodo, antes de crear nada (ni PVC, ni Service, ni pod).
 tope_nodo "$NODO_OBJETIVO" "$name"
 
+# Sin Service ni PVC no hay nada de antes que conservar (un suspendido deja su Service).
+nuevo=""
+if [ "$svc_jira_estado" = 1 ]; then
+  pvc_previo="$(kubectl -n "$NS" get pvc "$name" --ignore-not-found -o jsonpath='{.metadata.name}' 2>&1)" || die "no se pudo leer el PVC $name: $pvc_previo"
+  [ -n "$pvc_previo" ] || nuevo=1
+fi
+
 echo "create: pod $name en $NS" >&2
 descartar_volumen_caido "$name"
 pvc_preparar "$name"
 svc_manifest "$name" "$port" | kubectl -n "$NS" apply -f -
 if ! reuse_or_recreate "$name"; then
   pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" | kubectl -n "$NS" apply -f -
-  wait_ready "$name"
+  wait_ready "$name" "$nuevo"
 fi
 receta="$(wait_recipe "$name")"
 preparar_rol_pod "$name" "$(printf '%s' "$receta" | jq -er .projectRoot)"

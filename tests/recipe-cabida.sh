@@ -34,9 +34,11 @@ case "$*" in
   *"get pvc"*jira-cuenta*) printf '%s' "${FAKE_PVC_CUENTA:-}";;
   *"get pvc"*) exit 0;;
   *"get pod"*status.phase*) printf '%s' "${FAKE_FASE:-}";;
+  *"get pod "*PodScheduled*) printf '%s' "${FAKE_SIN_SITIO:-}";;
   *"get pod "*) exit 1;;
   *"apply -f -"*) cat >> "$FAKE_LOG";;
   *recipe.json*) printf '{"pairingCode":"orca://pair?code=x","projectRoot":"/home/orca/repo"}\n';;
+  *"wait "*PodScheduled*) [ -z "${FAKE_SIN_SITIO:-}" ] || exit 1 ;;
   *"wait "*|*"wait -n"*) ;;
   *"delete pod "*|*"logs "*) ;;
 esac
@@ -254,10 +256,10 @@ check "C3 pvc_preparar con error de la API: falla y no lo toma por inexistente" 
 echo '{"repoUrl":"x","nodeSite":"sauvage"}' > "$T/state.json"
 waitlog() { : > "$FAKE_LOG"; ( export ORCA_PODS_ENV="${1:-$ORCA_PODS_ENV}"; . "$R/k8s-lib.sh"; sitio_resolver; wait_ready n1 ) 2>/dev/null; }
 waitlog
-check "C3 wait_ready local: PodScheduled 300s, Initialized 3600s y después orca Ready 300s" "$(grep -oE -- '--for=(condition=[A-Za-z]*|jsonpath=.*orca.*ready\}=true) pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | sed 's/jsonpath=[^ ]*/orca/' | tr '\n' ' ' | sed 's/ $//')" "--for=condition=PodScheduled pod/n1 --timeout=300s --for=condition=Initialized pod/n1 --timeout=3600s --for=orca pod/n1 --timeout=300s"
+check "C3 wait_ready local: PodScheduled 60s, Initialized 3600s y después orca Ready 300s" "$(grep -oE -- '--for=(condition=[A-Za-z]*|jsonpath=.*orca.*ready\}=true) pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | sed 's/jsonpath=[^ ]*/orca/' | tr '\n' ' ' | sed 's/ $//')" "--for=condition=PodScheduled pod/n1 --timeout=60s --for=condition=Initialized pod/n1 --timeout=3600s --for=orca pod/n1 --timeout=300s"
 echo '{"repoUrl":"x","nodeSite":"atlantic"}' > "$T/state.json"
 waitlog "$ENV_PANEL"
-check "C3 wait_ready clúster: PodScheduled 300s y Ready 300s" "$(grep -o -- '--for=condition=[A-Za-z]* pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | tr '\n' ' ' | sed 's/ $//')" "--for=condition=PodScheduled pod/n1 --timeout=300s --for=condition=Ready pod/n1 --timeout=300s"
+check "C3 wait_ready clúster: PodScheduled 60s y Ready 300s" "$(grep -o -- '--for=condition=[A-Za-z]* pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | tr '\n' ' ' | sed 's/ $//')" "--for=condition=PodScheduled pod/n1 --timeout=60s --for=condition=Ready pod/n1 --timeout=300s"
 echo '{"repoUrl":"x","nodeSite":"sauvage"}' > "$T/state.json"
 : > "$FAKE_LOG"
 fase="$( ( export FAKE_FASE=Succeeded; . "$R/k8s-lib.sh"; exec 1>&3; correr_estado n1 subir sauvage ) 2>/dev/null )"; rc=$?
@@ -298,6 +300,17 @@ resume "$VIVO"; rc=$?
 check "C4 resume con el nodo lleno: falla antes de recrear" "$([ $rc -ne 0 ] && echo rechaza || echo acepta)" rechaza
 check "C4 resume con el nodo lleno: motivo" "$(grep -c 'no cabe otra sesión en el nodo sauvage: 1 de 1' "$T/resume.err")" 1
 check "C4 resume con el nodo lleno: no aplica nada" "$(grep -cE 'apply -f -|delete ' "$FAKE_LOG")" 0
+
+# INFRA-1884: si el pod no cabe se sabe en 60 s y no queda un pod que arranque después sin nadie.
+export FAKE_PODS='{"items":[]}' FAKE_SIN_SITIO='0/5 nodes are available: 5 Insufficient memory.'
+retirado() { grep -oE 'delete (pod|service,pvc) orca-k8s-n1' "$FAKE_LOG" | sed 's/ orca-k8s-n1//' | tr '\n' ';'; }
+FAKE_SVC="" crea; rc=$?
+check "sin sitio en una apertura nueva: falla con el motivo del planificador" \
+  "$([ $rc -ne 0 ] && grep -c 'no quedó PodScheduled: 0/5 nodes are available: 5 Insufficient memory' "$T/create.err")" 1
+check "sin sitio en una apertura nueva: retira pod, Service y PVC" "$(retirado)" "delete pod;delete service,pvc;"
+FAKE_PVC_CLASS=local-path FAKE_PVC_NODE=sauvage FAKE_SVC="" crea; rc=$?
+check "sin sitio con un volumen que ya había: solo retira el pod" \
+  "$([ $rc -ne 0 ] && echo rechaza) $(retirado)" "rechaza delete pod;"
 
 echo "failures: $bad"
 exit $((bad > 0))

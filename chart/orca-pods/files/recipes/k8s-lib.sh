@@ -1184,12 +1184,17 @@ motivo_arranque() {
   [ -z "$motivo" ] || printf ': %s' "$motivo"
 }
 
+# wait_ready <pod> [apertura nueva: lo que creó esta ejecución se retira si el pod no cabe]
 wait_ready() {
-  local name="$1" init_timeout="${ORCA_PODS_INIT_TIMEOUT:-3600}" ready_timeout="${ORCA_PODS_READY_TIMEOUT:-300}" contenedores=orca c
-  # Primero que el pod quepa (Pending no llega nunca a Initialized): PodScheduled con el plazo de siempre.
-  kubectl -n "$NS" wait --for=condition=PodScheduled "pod/$name" --timeout="${ready_timeout}s" || {
+  local name="$1" nuevo="${2:-}" init_timeout="${ORCA_PODS_INIT_TIMEOUT:-3600}" ready_timeout="${ORCA_PODS_READY_TIMEOUT:-300}" contenedores=orca c motivo
+  # Primero que el pod quepa (Pending no llega nunca a Initialized). Un pod que cabe se coloca en segundos.
+  kubectl -n "$NS" wait --for=condition=PodScheduled "pod/$name" --timeout="${ORCA_PODS_SCHEDULED_TIMEOUT:-60}s" || {
+    motivo="$(kubectl -n "$NS" get pod "$name" -o jsonpath='{.status.conditions[?(@.type=="PodScheduled")].message}' 2>/dev/null)" || motivo=""
     kubectl -n "$NS" describe "pod/$name" >&2
-    die "el pod $name no quedó PodScheduled"
+    # Sin borrarlo arrancaría solo cuando hubiera sitio, sin nadie esperándolo.
+    kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
+    [ -z "$nuevo" ] || kubectl -n "$NS" delete service,pvc "$name" --ignore-not-found --wait=false
+    die "el pod $name no quedó PodScheduled${motivo:+: $motivo}"
   }
   # Un volumen local restaura la copia de S3 en el initContainer `restaurar`: a 20 MB/s un home grande tarda
   # mucho más que el plazo de Ready. Initialized con su plazo y después los contenedores con el de siempre.
