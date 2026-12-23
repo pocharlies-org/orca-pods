@@ -1229,7 +1229,9 @@ class Copia:
             self.desde = self.desde or time.time()
         else:
             self.desde = 0
-        hasta = int(self.desde) + RETRASO_MAXIMO if self.desde else 2 ** 40
+        # En el respaldo la fecha caduca también sin nada pendiente: un proceso colgado deja de renovarla (INFRA-1923).
+        desde = self.desde or (time.time() if RESPALDO else 0)
+        hasta = int(desde) + RETRASO_MAXIMO if desde else 2 ** 40
         if self.paradas:
             hasta = 0
         if hasta != self.hasta:
@@ -1492,6 +1494,8 @@ def atender(fin, copia, replica):
         espera = 0 if cambios.por_revisar else None
         if espera is None and pendiente is not None:
             espera = max(0.0, min(ESPERA_RAFAGA, pendiente + ESPERA_MAXIMA - time.monotonic()))
+        if espera is None and RESPALDO:
+            espera = RETRASO_MAXIMO / 4  # despierta para renovar AL_DIA
         hijo = copia.hijo.fds if copia.hijo else []
         fds = [fin, cambios.fd] + hijo + ([replica.pidfd] if replica.proc else [])
         listo, _, _ = select.select(fds, [], [], espera)

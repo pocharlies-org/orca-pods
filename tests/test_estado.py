@@ -1046,6 +1046,20 @@ def prueba_bases_paradas():
     parar(p)
 
 
+def prueba_latido_respaldo():
+    """INFRA-1923: la fecha de «al día» del respaldo caduca aunque no haya nada pendiente y el proceso la renueva."""
+    m = cargar(ESTADO_RESPALDO="1")
+    m.RETRASO_MAXIMO = 4
+    home = casa(m, "latido", "latido-respaldo")
+    al_dia = os.path.join(home, m.AL_DIA)
+    p = lanzar(m)
+    esperar(lambda: os.path.isfile(al_dia), "la primera copia")
+    primera = int(open(al_dia).read())
+    assert primera < time.time() + 10
+    esperar(lambda: int(open(al_dia).read()) > primera + 2, "el latido")
+    parar(p)
+
+
 def prueba_enlace_hostil():
     """INFRA-1903: la sesión cambia una carpeta por un enlace entre el plan y la lectura: lo de fuera no se copia."""
     m = cargar(ESTADO_MODO_WORKSPACE="1")
