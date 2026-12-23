@@ -1149,6 +1149,8 @@ def fotos_enteras(objetos):
 
 def foto():
     """Sube una foto de cada base de la copia. Las que no salen se dicen y la orden acaba en error."""
+    if not os.path.isfile(os.path.join(HOME, PROPIO, "indice.db")):
+        sys.exit("estado: este home no es el de la copia (no tiene su índice): sin foto")
     m = leer_manifiesto()[0]
     if not m or not m["dbs"]:
         sys.exit("estado: la copia no nombra ninguna base ({})".format(os.environ["ESTADO_PREFIJO"]))
@@ -1174,6 +1176,8 @@ def foto():
         bases.append({"ruta": rel, "hora": hora, "bytes": tam, "sha256": sha256, "partes": partes})
         print("estado: foto de {!r}: {} bytes, {} en S3, {:.0f} s".format(
             rel, tam, ocupan(partes), time.time() - hora), flush=True)
+    if not bases:  # una foto vacía desplazaría a las buenas
+        sys.exit("estado: ninguna base que fotografiar")
     with tempfile.NamedTemporaryFile("w") as f:
         json.dump({"version": 1, "bases": bases, "fallos": fallos}, f)
         f.flush()
@@ -1204,6 +1208,8 @@ def bajar_foto():
                 if os.path.isabs(b["ruta"]) or not (admitida(b["ruta"]) and _dentro(destino)):
                     sys.exit("estado: la foto nombra una ruta fuera de la lista: {!r}".format(b["ruta"]))
                 os.makedirs(os.path.dirname(destino), exist_ok=True)
+                for sufijo in SUFIJOS_DB[1:]:
+                    quitar(destino + sufijo)
                 with open(destino, "wb") as salida:
                     for objeto, _ in b["partes"]:
                         if not bajar(objeto, trozo):

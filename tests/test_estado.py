@@ -1054,6 +1054,7 @@ def prueba_foto():
     m = cargar(ESTADO_BASES="*.db", ESTADO_RESPALDO="1")
     m.PARTE_BYTES = 4096  # varios trozos por base
     home = casa(m, "foto", "foto-respaldo")
+    escribir(home, m.PROPIO + "/indice.db", b"")
     con = sqlite3.connect(os.path.join(home, "a.db"))
     con.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t (x)")
     con.executemany("INSERT INTO t VALUES (?)", [(os.urandom(500),) for _ in range(100)])
@@ -1085,8 +1086,15 @@ def prueba_foto():
         raise AssertionError("una base ilegible no puede dar una foto buena")
     except SystemExit as e:
         assert "1 bases" in str(e)
-    casa(m, "foto-otra", "foto-respaldo")
+    otra = casa(m, "foto-otra", "foto-respaldo")
+    escribir(otra, "a.db-wal", b"resto")
+    try:
+        m.foto()  # un home sin índice (disco repuesto) no fotografía
+        raise AssertionError("un home que no es el de la copia no puede dar una foto")
+    except SystemExit as e:
+        assert "índice" in str(e)
     m.bajar_foto()  # salta la de los fallos
+    assert not os.path.exists(os.path.join(otra, "a.db-wal"))
     assert open(m.LISTA_DB).read().split() == ["a.db"]
 
 
