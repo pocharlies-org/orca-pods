@@ -27,6 +27,8 @@ un pod por workspace»).
 - `chart/orca-pods/files/recipes/` — los scripts de la receta (contrato de Orca: `create`,
   `suspend`, `resume`, `destroy` + `in-pod-setup.sh` + `k8s-lib.sh`). stdout reservado al JSON de
   la receta. Sin valores de clúster: leen `env.sh` (ConfigMap del chart) y el state file del proyecto.
+  Con rol, `create` deja el pod listo antes de devolver (INFRA-1884): las variables del rol en
+  `.claude/settings.local.json`, la credencial Jira de su cuenta, `gh` y `git`; si falta algo, falla y dice qué.
   `orca-pod.sh` (INFRA-1835) es la entrada por orden, sin la interfaz de Orca (que solo ofrece recetas a
   proyectos locales del escritorio): `abrir` = `create` + `environment add` + `repo add` en el pod (+ `--env` al
   `settings.local.json` del pod) y `cerrar` = `destroy` + `environment rm`. Lo llama `abrir-sesion` (Charlies

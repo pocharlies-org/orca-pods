@@ -15,6 +15,7 @@ case "$*" in
   *"get pvc"*|*"get pod "*) exit 1;;
   *"apply -f -"*) cat >> "$FAKE_LOG";;
   *recipe.json*) printf '{"pairingCode":"orca://pair?code=x","projectRoot":"%s"}' "$FAKE_ROOT";;
+  *"sh -c"*) printf '%s' "${FAKE_FALTA:-}";;
   *"python3 -I -"*) [ -z "${FAKE_EXEC_FAIL:-}" ] || exit 1
     while [ "$1" != python3 ]; do shift; done; "$@";;
 esac
@@ -55,6 +56,13 @@ check "el rol queda como entorno en el pod" "$(jq -r '.env.COMPANY_AGENT + " " +
 check "el settings del rol es 0600" "$(stat -c %a "$T/repo/.claude/settings.local.json")" 600
 check "el settings no ensucia el repo del pod" "$(git -C "$T/repo" status --porcelain)" ""
 check "sin poder escribir el rol: falla sin salida" "$(FAKE_EXEC_FAIL=1 abrir --env COMPANY_AGENT=company-devops || echo error)" error
+rm -f "$T/repo/.claude/settings.local.json"
+check "la receta deja el rol sin --env (INFRA-1884)" \
+  "$(ORCA_PODS_JIRA_ROLE=devops ORCA_PODS_JIRA_CUENTA=maker ORCA_PODS_STATE_FILE="$T/proyecto/scripts/orca-vm/k8s-state.json" \
+     ORCA_RECIPE_ID=k8s-pod ORCA_VM_INSTANCE_ID=SC-1-devops bash "$R/k8s-create.sh" >/dev/null 2>&1; jq -r '.env.COMPANY_AGENT + " " + .env.COMPANY_SESION' "$T/repo/.claude/settings.local.json")" "company-devops 1"
+check "falta algo en el pod: la receta falla y lo dice" \
+  "$(FAKE_FALTA="gh " ORCA_PODS_JIRA_ROLE=devops ORCA_PODS_JIRA_CUENTA=maker ORCA_PODS_STATE_FILE="$T/proyecto/scripts/orca-vm/k8s-state.json" \
+     ORCA_RECIPE_ID=k8s-pod ORCA_VM_INSTANCE_ID=SC-1-devops bash "$R/k8s-create.sh" 2>&1 >/dev/null | grep -o 'falta en el pod: gh')" "falta en el pod: gh"
 check "--env sin CLAVE=VALOR: falla" "$(abrir --env rol || echo error)" error
 
 check "nombre: el de abrir, sin tocar nada" "$(: > "$FAKE_LOG"; bash "$R/orca-pod.sh" nombre SC-1-devops) $(wc -l < "$FAKE_LOG")" "orca-k8s-pod-sc-1-devops 0"

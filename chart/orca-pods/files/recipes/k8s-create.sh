@@ -54,4 +54,6 @@ if ! reuse_or_recreate "$name"; then
   pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" | kubectl -n "$NS" apply -f -
   wait_ready "$name"
 fi
-emit_result "$(wait_recipe "$name")" "$name"
+receta="$(wait_recipe "$name")"
+preparar_rol_pod "$name" "$(printf '%s' "$receta" | jq -er .projectRoot)"
+emit_result "$receta" "$name"
