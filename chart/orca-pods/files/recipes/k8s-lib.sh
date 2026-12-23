@@ -1025,11 +1025,13 @@ ${prio_yaml}${sc_yaml}
       ports:
         - name: ws
           containerPort: ${port}${p_port}
+      # INFRA-1913: cada segundo desde el arranque: `wait_ready` sigue en cuanto Orca escucha. Con 15 fallos, un pod
+      # ocupado aguanta los mismos 15 s sin contestar antes de salir del Service.
       readinessProbe:
         tcpSocket:
           port: ws
-        initialDelaySeconds: 5
-        periodSeconds: 5
+        periodSeconds: 1
+        failureThreshold: 15
       livenessProbe:
         tcpSocket:
           port: ws
@@ -1151,7 +1153,7 @@ wait_recipe() {
       kubectl -n "$NS" exec "$name" -c orca -- cat /home/orca/.orca/serve.log 2>/dev/null >&2 || true
       die "orca serve no escribió el JSON de la receta en $name"
     }
-    sleep 5
+    sleep 1
   done
 }
 

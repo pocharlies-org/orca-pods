@@ -51,11 +51,13 @@ case "${1:-}" in
     fi
     # `serve --project-root` no registra el proyecto: sin esto el selector path:<root> no resuelve.
     # La primera conexión a un pod recién creado puede no contestar (medido en orca-pods-test): se reintenta el fallo.
-    intento=1
+    # INFRA-1913: las esperas crecen desde 1 s y suman los mismos 25 s en los mismos 6 intentos.
+    esperas=(1 2 4 8 10)
+    intento=0
     until "$ORCA" repo add --path "$root" --environment "$pod" >/dev/null; do
-      [ "$intento" -lt 6 ] || die "el pod $pod no registra $root"
+      [ "$intento" -lt ${#esperas[@]} ] || die "el pod $pod no registra $root"
+      sleep "${ORCA_PODS_REINTENTO:-${esperas[$intento]}}"
       intento=$((intento + 1))
-      sleep "${ORCA_PODS_REINTENTO:-5}"
     done
     if [ ${#envs[@]} -gt 0 ]; then
       env_json="$(jq -cn '[$ARGS.positional[] | capture("^(?<key>[^=]+)=(?<value>.*)$")] | from_entries' --args "${envs[@]}")"

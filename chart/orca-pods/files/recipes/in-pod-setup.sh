@@ -9,6 +9,11 @@ mkdir -p "$HOME/.orca"
 # El recipe.json de una ejecución anterior (PVC persistente) no debe leerse como el de esta.
 rm -f "$HOME/.orca/recipe.json"
 
+# Harness: en cada arranque del pod (create y resume), idempotente; ninguna sesión lo instala.
+# INFRA-1913: a la vez que el repo (no comparten ficheros); Orca no arranca hasta que el alta sale bien.
+bash "$(dirname "${BASH_SOURCE[0]}")/harness-alta.sh" &
+alta=$!
+
 # Credencial de git: el credential helper viene en el env del pod (k8s-lib.sh, pod_manifest) y lee
 # el fichero del Secret montado en cada uso; el token nunca va en la URL, en .git/config ni en el PVC.
 export GIT_TERMINAL_PROMPT=0
@@ -26,8 +31,7 @@ else
   git -C "$HOME/repo" fetch --force origin "$REPO_REF" || echo "sin poder traer $REPO_REF de origin: sigo con lo que hay" >&2
 fi
 
-# Harness: en cada arranque del pod (create y resume), idempotente; ninguna sesión lo instala.
-bash "$(dirname "${BASH_SOURCE[0]}")/harness-alta.sh"
+wait "$alta"
 # Sin estos dos, un Claude recién instalado se para en el primer arranque y ningún worker recibe su tarea.
 claude_json="$HOME/.claude.json"
 [ -s "$claude_json" ] || echo '{}' >"$claude_json"
