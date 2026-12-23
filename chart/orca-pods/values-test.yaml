@@ -30,10 +30,10 @@ storage:
 
 daemon:
   homeSize: 40Gi
-  # INFRA-1884: aquí no se monta la credencial cto; el chat nuevo de la app entra como devops.
+  # INFRA-1884: aquí no se monta la credencial cto; el chat nuevo de la app entra como qa (su cuenta Jira se llama como el rol).
   extraEnv:
     - name: ORCA_POD_CHAT_ROLE
-      value: devops
+      value: qa
   # INFRA-1774 (decisión de Dani, 14-12): estado en disco local + S3 de OVH, sin PVC Longhorn.
   # Sembrado desde home-orca-pods-test-daemon-0 el 14-12 (23:32Z); el PVC queda Retain como vuelta
   # atrás y ya no se monta (cada montaje por la WAN tardaba ~10 min).
