@@ -120,9 +120,14 @@ un pod por workspace»).
 2. Dentro del pod, `in-pod-setup.sh` clona el repo (token de git por un credential helper que lee
    el Secret `git.secretName` montado como volumen en cada uso; nunca en el state file ni en el PVC), ejecuta el alta del harness
    (`harness.setup`: instala el plugin en el `~/.claude` del PVC si falta, si no solo lo actualiza;
-   corre en create y en resume; `harness-alta.sh` trae solo esa ref (`fetch --depth 1`), hace checkout
+   corre en create y en resume; la ref sale de una sola fuente: si el `managed-settings.json`
+   montado en `/etc/claude-code` (solo lectura, de GitOps) declara en `extraKnownMarketplaces`
+   un origen github con el mismo repo que `harness.setup.repoUrl` y una `ref`, manda esa; si no,
+   `harness.setup.ref` (`HARNESS_SETUP_REF`); `harness-alta.sh` trae solo esa ref
+   (`fetch --depth 1`), hace checkout
    de ella y registra el marketplace en la misma ref como `owner/repo#ref`, la forma que casa con
-   `extraKnownMarketplaces`, fijada en producción junto a `autoUpdate` apagado, INFRA-1868)
+   `extraKnownMarketplaces`, fijada en producción junto a `autoUpdate` apagado, INFRA-1868; un
+   `managed-settings.json` que existe y no es JSON válido hace fallar el alta, INFRA-1883)
    y arranca `orca-ide serve --recipe-json`; el JSON queda en `~/.orca/recipe.json`. Con `panel.url`
    deja además en marcha el exportador de sesiones del panel (`<url>/exportador.py`, puerto `exportador`,
    token derivado por pod en `panel_pod_vars`; INFRA-1873): el panel observa los pods del namespace y lee
