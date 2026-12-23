@@ -1,6 +1,6 @@
 {{- /*
   INFRA-1923: copia continua a S3 del home de OTRO daemon (un PVC que ya existe en su namespace), sin tocar su pod:
-  estado.py `vigilar` y Litestream, con lista cerrada (respaldo.only), el home en solo lectura salvo las carpetas de las
+  estado.py `vigilar` (ficheros; las bases, por la foto), con lista cerrada (respaldo.only), el home en solo lectura salvo las carpetas de las
   bases y la del índice, y el prefijo `<prefijo del daemon>-respaldo`. Temporal: se quita cuando ese daemon se retira.
   Las exclusiones son las de daemon.state.exclude (menos respaldo.include) más respaldo.exclude.
 */}}
@@ -8,10 +8,8 @@
 {{- include "orca-pods.estadoEnv" (dict "Values" .Values "Release" .Release) }}
 - {name: ESTADO_SOLO, value: {{ join "," .r.only | quote }}}
 - {name: ESTADO_RESPALDO, value: "1"}
-- {name: ESTADO_RETENCION, value: {{ .r.retention | quote }}}
 - {name: ESTADO_HILOS, value: {{ .r.threads | quote }}}
 - {name: ESTADO_DELTAS_BYTES, value: {{ .r.deltasBytes | int64 | quote }}}
-- {name: ESTADO_REPLICAS, value: {{ .r.replicas | quote }}}
 {{- end }}
 {{- define "orca-pods.comprobarBases" -}}
 const fs = require("node:fs"), { DatabaseSync } = require("node:sqlite")
@@ -46,7 +44,7 @@ const comparar = (rel) => {
 const bases = fs.readFileSync(home + "/.orca-pods-estado/dbs.txt", "utf8").split("\n").filter(Boolean)
 if (!bases.length) { malas++; console.log("no hay ninguna base que comprobar") }
 for (const rel of bases) {
-  // Sin esto, abrir una que Litestream no restauró la crearía vacía y daría ok.
+  // Sin esto, abrir una que no se ha restaurado la crearía vacía y daría ok.
   if (!fs.existsSync(home + "/" + rel)) { malas++; console.log(rel, "FALTA"); continue }
   const db = new DatabaseSync(home + "/" + rel)
   const dice = db.prepare("PRAGMA integrity_check").all().map((f) => f.integrity_check)
@@ -68,7 +66,6 @@ process.exit(malas ? 1 : 0)
 {{- if .Values.respaldo.enabled }}
 {{- $r := .Values.respaldo }}
 {{- $home := .Values.daemon.homePath }}
-{{- $litestream := $r.litestreamImage | default (required "image.litestream.repository es obligatorio" .Values.image.litestream.repository) }}
 {{- $nombre := printf "%s-respaldo" .Release.Name }}
 {{- $ns := required "respaldo.namespace es obligatorio" $r.namespace }}
 {{- $excluir := list }}
@@ -127,12 +124,11 @@ spec:
       terminationGracePeriodSeconds: 120
       initContainers:
         - name: preparar
-          image: {{ $litestream | quote }}
+          image: {{ .Values.image.daemon.repository | quote }}
           command: ["/bin/sh", "-c"]
           args:
             - |
               set -eu
-              cp /usr/local/bin/litestream /opt/litestream/litestream
               mkdir -p {{ range prepend $r.writable ".orca-pods-estado" }}{{ printf "/home-rw/%s" . }} {{ end }}
           resources:
             limits: {memory: 256Mi}
@@ -141,7 +137,6 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: home, mountPath: /home-rw}
-            - {name: litestream-bin, mountPath: /opt/litestream}
       containers:
         - name: copia
           image: {{ .Values.image.daemon.repository | quote }}
@@ -149,7 +144,6 @@ spec:
           command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "vigilar"]
           env:
             {{- $entorno | nindent 12 }}
-            - {name: ESTADO_LITESTREAM, value: /opt/litestream/litestream}
           # No está lista mientras algún cambio lleve demasiado sin subir: lo que mira la alerta.
           readinessProbe:
             exec:
@@ -168,7 +162,6 @@ spec:
             - {name: home, mountPath: {{ printf "%s/%s" $home . | quote }}, subPath: {{ . | quote }}}
             {{- end }}
             - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
-            - {name: litestream-bin, mountPath: /opt/litestream, readOnly: true}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: home
@@ -176,8 +169,6 @@ spec:
             claimName: {{ required "respaldo.claim es obligatorio" $r.claim }}
         - name: estado
           configMap: {name: {{ $nombre }}}
-        - name: litestream-bin
-          emptyDir: {}
         - name: tmp
           emptyDir: {sizeLimit: 8Gi}
 ---
@@ -262,28 +253,10 @@ spec:
               volumeMounts: &montajes
                 - {name: home, mountPath: {{ $home | quote }}}
                 - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
-                - {name: litestream-bin, mountPath: /opt/litestream}
-            # Las réplicas de Litestream, como en el init estado-restaurar-db del daemon.
+            # Las bases, de la última foto entera (`estado.py foto`).
             - name: bases
-              image: {{ $litestream | quote }}
-              command: ["/bin/sh", "-c"]
-              args:
-                - |
-                  set -eu
-                  umask 077
-                  cp /usr/local/bin/litestream /opt/litestream/litestream
-                  while IFS= read -r rel; do
-                    [ -n "$rel" ] || continue
-                    db="$ESTADO_HOME/$rel"
-                    mkdir -p "$(dirname "$db")"
-                    rm -f "$db.restaurada"
-                    litestream restore -if-replica-exists -o "$db.restaurada" \
-                      "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${ESTADO_REPLICAS}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"
-                    [ -f "$db.restaurada" ] || continue
-                    rm -f "$db-wal" "$db-shm"
-                    mv "$db.restaurada" "$db"
-                    echo "base restaurada $rel"
-                  done < "$ESTADO_HOME/.orca-pods-estado/dbs.txt"
+              image: {{ $.Values.image.daemon.repository | quote }}
+              command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "bajar-foto"]
               env: *entorno
               resources: *recursos
               securityContext: *seguro
@@ -312,12 +285,10 @@ spec:
                     resources: {requests: {storage: {{ .size | quote }}}}
             - name: estado
               configMap: {name: {{ $nombre }}}
-            - name: litestream-bin
-              emptyDir: {}
 {{- end }}
 {{- with $r.photo }}
 ---
-# Foto diaria de las bases con la API de copia de SQLite, mientras Litestream no esté comprobado: se sube, se baja de S3
+# Foto de las bases con la API de copia de SQLite, la única copia que esta hace de ellas: se sube, se baja de S3
 # y se comprueba (`integrity_check` y filas contra la viva). Una a mano: `kubectl create job --from=cronjob/<nombre>`.
 apiVersion: batch/v1
 kind: CronJob
@@ -360,6 +331,7 @@ spec:
               env:
                 {{- $entorno | nindent 16 }}
                 - {name: ESTADO_FOTO_WAL_MAX, value: {{ .walMaxBytes | int64 | quote }}}
+                - {name: ESTADO_FOTOS, value: {{ required "respaldo.photo.keep es obligatorio" .keep | quote }}}
               resources: &recursos
                 requests: {cpu: 50m, memory: 512Mi}
                 limits: {memory: 4Gi}

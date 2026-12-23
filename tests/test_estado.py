@@ -1019,35 +1019,6 @@ def prueba_lista_cerrada():
     assert p.exitcode == 1 and len(puts) == antes
 
 
-def prueba_bases_paradas():
-    """INFRA-1923: una base que cambia y Litestream no sube deja la copia de respaldo sin estar al día."""
-    falso = os.path.join(TMP, "litestream-mudo")
-    escribir(TMP, "litestream-mudo", b"#!/bin/sh\nwhile test -d /proc/$PPID; do sleep 0.1; done\n")
-    os.chmod(falso, 0o755)
-    m = cargar(ESTADO_BASES="*.db", ESTADO_RESPALDO="1", ESTADO_LITESTREAM=falso)
-    m.BASE_PARADA = 1.0
-    home = casa(m, "parada", "parada-respaldo")
-    con = sqlite3.connect(os.path.join(home, "a.db"))
-    con.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t (x)")
-    # El S3 falso fecha todos sus objetos el 22-12-2026; la base se escribe ahora, mucho antes o después que eso.
-    objetos["/b/parada-respaldo/db/a.db/0000/1.ltx"] = (b"x", '"1"')
-    subida = 1797969600  # 2026-12-22T20:00:00Z
-    for sufijo in ("", "-wal"):
-        os.utime(os.path.join(home, "a.db" + sufijo), (subida, subida))
-    assert m.bases_paradas(["a.db"]) == []
-    os.utime(os.path.join(home, "a.db"), (subida + 60, subida + 60))
-    assert m.bases_paradas(["a.db"]) == []  # un checkpoint o el arranque de Litestream, sin escrituras nuevas
-    os.utime(os.path.join(home, "a.db-wal"), (subida + 60, subida + 60))
-    assert m.bases_paradas(["a.db"]) == ["a.db"]
-    al_dia = os.path.join(home, m.AL_DIA)
-    p = lanzar(m)
-    esperar(lambda: os.path.isfile(al_dia), "la primera copia")
-    time.sleep(1.2)
-    escribir(home, "f", b"1")
-    esperar(lambda: open(al_dia).read() == "0\n", "no al día con la base parada")
-    parar(p)
-
-
 def prueba_foto():
     """INFRA-1923: la foto de las bases se baja igual que se escribió, aunque se escriban mientras; quedan las tres
     últimas; y una base que no se puede leer no sale como buena."""
@@ -1062,6 +1033,7 @@ def prueba_foto():
     filas = con.execute("SELECT x FROM t ORDER BY rowid").fetchall()
     manifiesto = {"version": 1, "escritor": "o", "base": [], "deltas": [], "dbs": ["a.db", "../fuera.db", "ida.db"]}
     assert m.escribir_manifiesto(manifiesto, None)
+    m.FOTOS_GUARDAR = 3
     original = time.strftime
     for n in range(4):
         m.time.strftime = lambda formato, t=None, n=n: "2026122{}T000000Z".format(n)
@@ -1106,20 +1078,20 @@ def prueba_foto():
     assert open(m.LISTA_DB).read().split() == ["a.db"]
 
 
-def prueba_replicas_nuevas():
-    """INFRA-1923: con otra carpeta de réplicas, ni el destino ni el estado local de Litestream son los de antes."""
-    falso = os.path.join(TMP, "litestream-db2")
-    escribir(TMP, "litestream-db2", b"#!/bin/sh\ncp \"$3\" \"$REGISTRO\"\nwhile test -d /proc/$PPID; do sleep 0.1; done\n")
-    os.chmod(falso, 0o755)
-    registro = os.environ["REGISTRO"] = os.path.join(TMP, "db2.json")
-    m = cargar(ESTADO_BASES="*.db", ESTADO_RESPALDO="1", ESTADO_LITESTREAM=falso, ESTADO_REPLICAS="db2")
-    home = casa(m, "replicas", "replicas-respaldo")
-    sqlite3.connect(os.path.join(home, "a.db")).executescript("PRAGMA journal_mode=WAL; CREATE TABLE t (x)")
+def prueba_respaldo_sin_litestream():
+    """INFRA-1923: sin Litestream las bases y sus -wal tampoco van en las partes, el manifiesto las nombra para la foto y
+    la copia está al día."""
+    m = cargar(ESTADO_BASES="*.db", ESTADO_RESPALDO="1")
+    home = casa(m, "sin-ls", "sin-ls-respaldo")
+    con = sqlite3.connect(os.path.join(home, "a.db"))
+    con.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t (x); INSERT INTO t VALUES (1)")
+    escribir(home, "f", b"1")
+    al_dia = os.path.join(home, m.AL_DIA)
     p = lanzar(m)
-    esperar(lambda: os.path.isfile(registro), "Litestream arrancado")
-    base = json.load(open(registro))["dbs"][0]
-    assert base["replica"]["path"] == "replicas-respaldo/db2/a.db"
-    assert base["meta-path"] == os.path.join(home, m.PROPIO, "db2", "a.db-litestream")
+    esperar(lambda: leer("sin-ls-respaldo") and leer("sin-ls-respaldo")["dbs"] == ["a.db"], "la primera copia")
+    esperar(lambda: os.path.isfile(al_dia) and int(open(al_dia).read()) > time.time(), "al día")
+    assert "f" in rutas("sin-ls-respaldo")
+    assert not [r for r in rutas("sin-ls-respaldo") if r.startswith("a.db")], rutas("sin-ls-respaldo")
     parar(p)
 
 

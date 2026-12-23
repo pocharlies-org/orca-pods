@@ -332,15 +332,10 @@ respaldo:
   # Entradas de daemon.state.exclude que esta copia sí lleva, y las que añade.
   include: []
   exclude: []
-  # Carpetas del home que necesita escribir Litestream (las de las bases); el resto va en solo lectura.
+  # Carpetas del home donde hay bases: la foto necesita escribir en ellas para leerlas; el resto va en solo lectura.
   writable: []
   # Direcciones del endpoint S3: la única salida del pod, además del DNS.
   s3Cidrs: []
-  retention: 48h
-  # Carpeta de las réplicas de Litestream bajo el prefijo (cambiarla empieza una historia nueva) y su imagen; vacía =
-  # image.litestream, la del daemon.
-  replicas: db
-  litestreamImage: ""
   threads: 2
   # Otra base entera cuando los deltas pasan de un cuarto de la base o, si es más, de esto; nunca de la mitad de lo que
   # queda hasta daemon.state.s3.maxBytes.
@@ -348,9 +343,9 @@ respaldo:
   # {size, storageClass, ttlSeconds, mark}: CronJob suspendido del ensayo de restauración; vacío = sin él. `mark` es un
   # texto que tiene que aparecer en algún mensaje de chat restaurado.
   restore: {}
-  # {schedule, size, walMaxBytes}: CronJob que sube una foto de cada base (API de copia de SQLite), la baja y la
+  # {schedule, size, walMaxBytes, keep}: CronJob que sube una foto de cada base (API de copia de SQLite), la baja y la
   # comprueba; vacío = sin él. `size` es lo que caben las bases sin comprimir; `walMaxBytes` corta la foto si el -wal de la
-  # base que se lee pasa de ahí.
+  # base que se lee pasa de ahí; en S3 quedan las `keep` últimas fotos.
   photo: {}
   resources:
     requests: {cpu: 50m, memory: 1Gi}

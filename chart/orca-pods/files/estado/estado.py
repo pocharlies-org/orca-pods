@@ -89,7 +89,6 @@ DELTAS_NUMERO = 10000  # …o son tantos que alargan la restauración
 ESPERA_BASE = 600.0  # segundos hasta volver a intentar una base que ha fallado
 # INFRA-1923: una base cambiada este rato después de lo último que Litestream subió de ella está parada. Se mira en S3
 # como mucho cada tanto, al publicar ficheros: las métricas de Litestream no cuentan lo que no llega a subir.
-BASE_PARADA = 300.0
 # INFRA-1871: procesos y techo de velocidad de la copia. El chart los baja en los pods de workspace y sus
 # pods de copia (discos HDD compartidos); el daemon usa los de siempre.
 HILOS = int(os.environ.get("ESTADO_HILOS") or min(8, os.cpu_count() or 1))
@@ -104,9 +103,6 @@ DELTAS_TANDA_BYTES = 32 * 2 ** 20
 DELTAS_TANDA_MAX = 1000
 LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")  # binario; vacío = este proceso no lo lleva (los tests)
 RETENCION = os.environ.get("ESTADO_RETENCION") or "336h"  # historial de cada base en S3
-# Carpeta de las réplicas bajo el prefijo. Otra que `db` empieza una historia nueva (INFRA-1923): con ella, el estado
-# local de Litestream va aparte, para no continuar el de la anterior.
-REPLICAS = os.environ.get("ESTADO_REPLICAS") or "db"
 MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo de la copia; 0 = sin techo (solo tests)
 PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT; 0 = sin límite
 LEASE_TTL = 30  # segundos, el TTL por defecto del lease de Litestream
@@ -608,26 +604,6 @@ class Abridor:
             aviso("ERROR: {!r} restaurado con un trozo que no encaja: revisar ese fichero".format(rel))
 
 
-def bases_paradas(dbs):
-    """Las de `dbs` con escrituras más de BASE_PARADA segundos posteriores a su última subida a S3."""
-    subidas = {}
-    for nombre, (_, fecha) in listar_objetos(REPLICAS + "/").items():
-        d = next((d for d in dbs if nombre.startswith(REPLICAS + "/" + d + "/")), None)
-        cuando = datetime.datetime.fromisoformat(fecha.replace("Z", "+00:00")).timestamp()
-        subidas[d] = max(subidas.get(d, 0), cuando)
-    paradas = []
-    for d in dbs:
-        # Solo el -wal: ahí van las escrituras. El fichero de la base cambia también con un checkpoint o al arrancar
-        # Litestream, sin nada nuevo que subir, y esa base se quedaba dada por parada (INFRA-1923).
-        try:
-            cambio = os.stat(os.path.join(HOME, d + "-wal")).st_mtime
-        except OSError:
-            continue
-        if cambio - subidas.get(d, 0) > BASE_PARADA:
-            paradas.append(d)
-    return paradas
-
-
 def guardar_lista(dbs):
     """dbs.txt para el initContainer de Litestream. La lista viene de S3: solo rutas relativas que queden dentro del
     home (veredicto de security)."""
@@ -1027,7 +1003,8 @@ def restaurar():
 
 def extraer():
     """INFRA-1923: abre la copia en el home sin reclamarla: ensayar la restauración no puede dejar fuera al vigilante que la
-    está escribiendo (`restaurar` la firma como suya). Deja la lista de bases para Litestream."""
+    está escribiendo (`restaurar` la firma como suya). Las bases no van en las partes:
+    las pone después `bajar-foto`."""
     m = leer_manifiesto()[0]
     if not m:
         sys.exit("estado: no hay copia en S3 ({})".format(os.environ["ESTADO_PREFIJO"]))
@@ -1099,7 +1076,7 @@ def borrar():
 # --- foto de las bases ----------------------------------------------------------------------------
 
 FOTOS = "foto/"
-FOTOS_GUARDAR = 3  # fotos enteras que quedan en S3
+FOTOS_GUARDAR = int(os.environ.get("ESTADO_FOTOS") or 3)  # fotos enteras que quedan en S3
 FOTO_WAL_MAX = int(os.environ.get("ESTADO_FOTO_WAL_MAX") or 0)  # tope del -wal mientras dura una foto; 0 = sin tope
 
 
@@ -1369,7 +1346,6 @@ class Copia:
         self.avisadas = set()
         self.desde = 1.0  # segundo del cambio más viejo que puede faltar en S3; 0, ninguno. Al empezar no se sabe
         self.hasta = None  # lo último escrito en AL_DIA
-        self.paradas, self.miradas = [], time.monotonic()  # bases que Litestream no está subiendo
 
     def constar(self):
         """Pone AL_DIA según lo que falte por subir."""
@@ -1382,8 +1358,6 @@ class Copia:
         # En el respaldo la fecha caduca también sin nada pendiente: un proceso colgado deja de renovarla (INFRA-1923).
         desde = self.desde or (time.time() if RESPALDO else 0)
         hasta = int(desde) + RETRASO_MAXIMO if desde else 2 ** 40
-        if self.paradas:
-            hasta = 0
         if hasta != self.hasta:
             ruta = os.path.join(HOME, AL_DIA)
             with open(ruta + ".tmp", "w") as f:
@@ -1396,16 +1370,6 @@ class Copia:
         if not self.cambios.rutas and not self.cambios.por_revisar:
             self.cambios.leer()
             self.desde = inicio
-        self.constar()
-
-    def mirar_bases(self):
-        """Tras publicar: comprueba, cada BASE_PARADA como mucho, que Litestream sigue subiendo."""
-        if not RESPALDO or time.monotonic() - self.miradas < BASE_PARADA:
-            return
-        self.miradas = time.monotonic()
-        self.paradas = bases_paradas(self.m["dbs"])
-        if self.paradas:
-            aviso("bases que Litestream no está subiendo: {}".format(", ".join(map(repr, self.paradas))))
         self.constar()
 
     def pendiente(self):
@@ -1551,14 +1515,8 @@ class Replica:
         # Retención explícita: por defecto Litestream 0.5 guarda 24 h de historial y aquí está la única copia.
         config = {"snapshot": {"interval": "24h", "retention": RETENCION},
                   "dbs": [{"path": os.path.join(HOME, d),
-                           "replica": dict(comun, path="{}/{}/{}".format(os.environ["ESTADO_PREFIJO"], REPLICAS, d))}
+                           "replica": dict(comun, path="{}/db/{}".format(os.environ["ESTADO_PREFIJO"], d))}
                           for d in self.dbs]}
-        if REPLICAS != "db":
-            for base in config["dbs"]:
-                rel = os.path.relpath(base["path"], HOME)
-                base["meta-path"] = os.path.join(HOME, PROPIO, REPLICAS, rel + "-litestream")
-        if RESPALDO:  # a nivel info escribe una línea por base y segundo
-            config["logging"] = {"level": "warn"}
         ruta = os.path.join(HOME, PROPIO, "litestream.yml")
         with open(ruta, "w") as f:
             json.dump(config, f)  # JSON es YAML
@@ -1672,7 +1630,6 @@ def atender(fin, copia, replica):
                 copia.publicar()
                 copia.publicado(inicio)
                 copia.renovar_base()
-                copia.mirar_bases()
                 replica.poner(copia.m["dbs"])
                 if copia.pendiente():  # sus eventos ya se han leído: nada más va a despertar al select
                     pendiente = time.monotonic()

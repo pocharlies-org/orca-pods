@@ -194,6 +194,7 @@ check "respaldo: el home en solo lectura" "$(n 'mountPath: "/home/orca", readOnl
 check "respaldo: escribe en las bases y el índice" "$(n 'mountPath: "/home/orca/(\.codex|\.orca-pods-estado)", subPath' "$T/resp.out")" 2
 check "respaldo: solo sale a DNS y al S3" "$(n 'ipBlock' "$T/resp.out")-$(n 'ipBlock: \{cidr: "203.0.113.7/32"\}' "$T/resp.out")" "1-1"
 check "respaldo: en su namespace" "$(n '^  namespace: viejo$' "$T/resp.out")" 3
+check "respaldo: sin Litestream" "$(n 'name: ESTADO_LITESTREAM|litestream-bin|image: .*litestream' "$T/resp.out")" 0
 check "respaldo: sin restore no hay CronJob" "$(n '^kind: CronJob$' "$T/resp.out")" 0
 r -f "$T/base.yaml" -f "$T/resp.yaml" --set respaldo.deltasBytes=40000000000 --set respaldo.restore.size=9Gi \
   --set respaldo.restore.storageClass=local-path --set respaldo.restore.ttlSeconds=60 --set respaldo.restore.mark=hola \
@@ -211,11 +212,12 @@ pasos = pod["initContainers"] + pod["containers"]
 print(" ".join(p["name"] for p in pasos))
 print(" ".join(sorted({e["name"] for e in pasos[-1]["env"]})))
 print(sum("LITESTREAM_SECRET_ACCESS_KEY" in [e["name"] for e in p["env"]] for p in pasos))
+print(pasos[1]["command"][-1])
 P
-check "respaldo: restaura en tres pasos, y el que comprueba sin la credencial del S3" "$(tr '\n' '|' < "$T/cron.out")" "ficheros bases comprobar|ESTADO_HOME MARCA|2|"
+check "respaldo: restaura en tres pasos, y el que comprueba sin la credencial del S3" "$(tr '\n' '|' < "$T/cron.out")" "ficheros bases comprobar|ESTADO_HOME MARCA|2|bajar-foto|"
 check "respaldo: sin photo no hay foto" "$(n 'name: VIVA' "$T/rest.out")" 0
 r -f "$T/base.yaml" -f "$T/resp.yaml" --set "respaldo.photo.schedule=0 3 * * *" --set respaldo.photo.size=9Gi \
-  --set respaldo.photo.walMaxBytes=2000000000 -s templates/respaldo.yaml > "$T/foto.out"
+  --set respaldo.photo.walMaxBytes=2000000000 --set respaldo.photo.keep=9 -s templates/respaldo.yaml > "$T/foto.out"
 python3 - "$T/foto.out" > "$T/foto-cron.out" <<'P'
 import sys, yaml
 cron = next(d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d["kind"] == "CronJob")
@@ -226,13 +228,8 @@ print(" ".join(sorted({e["name"] for e in pasos[-1]["env"]})))
 print(sum("LITESTREAM_SECRET_ACCESS_KEY" in [e["name"] for e in p["env"]] for p in pasos))
 P
 check "respaldo: la foto se sube, se baja y se comprueba sin la credencial" "$(tr '\n' '|' < "$T/foto-cron.out")" "0 3 * * * foto bajar comprobar|ESTADO_HOME VIVA|2|"
+check "respaldo: cuántas fotos quedan" "$(n 'name: ESTADO_FOTOS, value: "9"' "$T/foto.out")" 1
 check "respaldo: la foto, solo sale a DNS y al S3" "$(n 'values: \[respaldo, respaldo-restaurar, respaldo-foto\]' "$T/foto.out")" 1
-check "respaldo: las réplicas en db por defecto" "$(n 'name: ESTADO_REPLICAS, value: "db"' "$T/resp.out")" 1
-r -f "$T/base.yaml" -f "$T/resp.yaml" --set respaldo.replicas=db2 --set respaldo.litestreamImage=otra:1 \
-  --set respaldo.restore.size=9Gi --set respaldo.restore.storageClass=local-path --set respaldo.restore.ttlSeconds=60 \
-  -s templates/respaldo.yaml > "$T/db2.out"
-check "respaldo: imagen propia de Litestream en la copia y en la restauración" "$(n 'image: "otra:1"' "$T/db2.out")" 2
-check "respaldo: la restauración lee de la carpeta configurada" "$(n 'ESTADO_PREFIJO\}/\$\{ESTADO_REPLICAS\}/' "$T/db2.out")" 1
 r -f "$T/base.yaml" -f "$T/resp.yaml" -s templates/daemon.yaml > "$T/con.out"
 check "respaldo: el daemon no lleva la lista cerrada" "$(n ESTADO_SOLO "$T/con.out")" 0
 
