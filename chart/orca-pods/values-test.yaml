@@ -127,7 +127,8 @@ hindsight:
 # Lectura: la GitHub App de solo lectura del cto (3818825), charlies-harness (alta del harness) y
 # orca-pods (PRs, checks y actions para la puerta; INFRA-1836/INFRA-1867).
 # Escritura: la App sc-pocharlies-developer (4654106), reducida en el generador a orca-pods con
-# contents:write y pull_requests:write (sin workflows; INFRA-1836). El helper y gh eligen por uso.
+# contents:write, pull_requests:write y statuses:write (la firma de security, INFRA-1916; sin workflows;
+# INFRA-1836). El helper y gh eligen por uso.
 git:
   secretName: orca-pods-test-git
   secretKey: token
@@ -140,6 +141,9 @@ git:
 # 1Password, los mismos del MCP); el rol lo resuelve abrir-sesion con registro_roles.cuentas() y
 # pasa JIRA_CUENTA al abrir el pod (sin tabla duplicada en values).
 jira:
+  # INFRA-1916: el pod maker lleva además qa y architect (sus dictámenes); ningún otro.
+  extraAccounts:
+    maker: [qa, architect]
   accounts:
     maker: {secretName: orca-pods-test-jira-maker, jiraUrl: true}
     cto: {secretName: orca-pods-test-jira-cto}
@@ -180,6 +184,7 @@ secretGenerators:
       permissions:
         contents: write
         pull_requests: write
+        statuses: write
       auth:
         privateKey:
           secretRef:

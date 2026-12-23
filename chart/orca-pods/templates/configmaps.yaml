@@ -124,12 +124,18 @@ data:
     ORCA_PODS_FACHADA_URL={{ .Values.turno.fachadaUrl | quote }}
     {{- /* INFRA-1867: credencial Jira por rol. Cuentas con Secret (cuenta:secret:0|1, 1 = trae jira_url);
       el rol lo resuelve el lanzador (registro_roles.cuentas()) y pasa JIRA_CUENTA. El pod de un rol
-      solo monta la cuenta que le llega. */}}
+      solo monta la cuenta que le llega y las de jira.extraAccounts de esa cuenta. */}}
     {{- $jiraCuentas := list }}
     {{- range $cuenta, $a := .Values.jira.accounts }}
     {{- $jiraCuentas = append $jiraCuentas (printf "%s:%s:%s" $cuenta (required "jira.accounts[].secretName es obligatorio" $a.secretName) (ternary "1" "0" (default false $a.jiraUrl))) }}
     {{- end }}
     ORCA_PODS_JIRA_ACCOUNTS={{ join " " $jiraCuentas | quote }}
+    {{- /* INFRA-1916: "cuenta=extra,extra". */}}
+    {{- $jiraExtra := list }}
+    {{- range $cuenta, $extras := .Values.jira.extraAccounts }}
+    {{- $jiraExtra = append $jiraExtra (printf "%s=%s" $cuenta (join "," $extras)) }}
+    {{- end }}
+    ORCA_PODS_JIRA_EXTRA_ACCOUNTS={{ join " " $jiraExtra | quote }}
     ORCA_PODS_REPO_OWNER={{ .Values.workspace.repoOwner | default "" | quote }}
     ORCA_PODS_AUTH_PROXY_CM={{ .Release.Name }}-auth-proxy
     ORCA_PODS_HINDSIGHT_SECRET={{ .Values.hindsight.secretName | quote }}

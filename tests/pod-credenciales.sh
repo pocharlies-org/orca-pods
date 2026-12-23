@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# INFRA-1867: credencial Jira por rol en el pod (una sola cuenta, 0400, strict; sin rol ninguna),
+# INFRA-1867: credencial Jira por rol en el pod (una sola cuenta, 0400, strict; sin rol ninguna; INFRA-1916: el de
+# cuenta maker monta además qa y architect),
 # rol/cuenta fijados al crear (no se reutilizan pod ni PVC de otro rol) y envoltorio de gh (token
-# de lectura para la puerta, de escritura solo para pr create/ready).
+# de lectura para la puerta, de escritura solo para pr create/ready y la firma de un status del repo del pod).
 # Sin clúster: kubectl de mentira y renders de pod_manifest/pvc_manifest.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -53,17 +54,27 @@ ORCA_PODS_RECIPES_CM=rc
 ORCA_PODS_WS_CPU=1
 ORCA_PODS_WS_MEMORY=1Gi
 ORCA_PODS_WS_MEMORY_LIMIT=2Gi
-ORCA_PODS_JIRA_ACCOUNTS="maker:sec-maker:1 cto:sec-cto:0 qa:sec-qa:0"
+ORCA_PODS_JIRA_ACCOUNTS="maker:sec-maker:1 cto:sec-cto:0 qa:sec-qa:0 architect:sec-architect:1 security:sec-security:1 it:sec-it:1"
+ORCA_PODS_JIRA_EXTRA_ACCOUNTS="maker=qa,architect"
 ORCA_PODS_GIT_SECRET="sec-git"
 ORCA_PODS_GIT_WRITE_SECRET="sec-gitw"
 ORCA_PODS_GIT_WRITE_REPO="org/repo"
 E
 touch "$T/kubeconfig"
-export PATH="$T/bin:$PATH" ORCA_PODS_KUBECONFIG="$T/kubeconfig" ORCA_PODS_ENV="$T/env.sh" FAKE_LOG="$T/log" FAKE_ROOT="$T/repo" ORCA_CLI_COMMAND="$T/bin/orca-ide"
+export ORCA_PODS_BIN="$T/sin-bin" PATH="$T/bin:$PATH" ORCA_PODS_KUBECONFIG="$T/kubeconfig" ORCA_PODS_ENV="$T/env.sh" FAKE_LOG="$T/log" FAKE_ROOT="$T/repo" ORCA_CLI_COMMAND="$T/bin/orca-ide"
 
 manifest() { ( export ORCA_PODS_JIRA_ROLE="$1" ORCA_PODS_JIRA_CUENTA="$2"; . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x ) 2>&1; }
-check "rol devops: monta solo la cuenta maker de su rol" \
-  "$(manifest devops maker | awk '/name: jira-cred/{j=1} j&&/mountPath:/{print $2; exit}')" /home/orca/.company/jira/roles/maker
+montadas() { manifest "$1" "$2" | awk '/mountPath: \/home\/orca\/.company\/jira\/roles\//{sub(".*/", ""); print}' | tr '\n' ' '; }
+secretos() { manifest "$1" "$2" | awk '/secretName: sec-(maker|cto|qa|architect|security|it)$/{print $2}' | tr '\n' ' '; }
+check "rol devops: monta exactamente maker, qa y architect" "$(montadas devops maker)" "maker qa architect "
+check "rol devops: los tres Secrets y ninguno más" "$(secretos devops maker)" "sec-maker sec-qa sec-architect "
+check "rol qa: una sola cuenta" "$(montadas qa qa)$(secretos qa qa)" "qa sec-qa "
+check "rol cto: una sola cuenta" "$(montadas cto cto)$(secretos cto cto)" "cto sec-cto "
+check "rol maker: cada cuenta readOnly, en su volumen con 0400" \
+  "$(manifest devops maker | awk '/mountPath: .*jira\/roles\//{getline; if ($0 ~ /readOnly: true/) ro++} /- name: jira-cred/{v[$3]=1} /^    - name: /{j=/jira-cred/} j&&/defaultMode: 0400/{m++} END{for (i in v) n++; print ro+0, n+0, m+0}')" "3 3 3"
+check "rol maker: ningún Secret Jira por env" "$(manifest devops maker | grep -A2 -E 'secretKeyRef|secretRef' | grep -cE 'name: sec-')" 0
+check "cuenta extra sin Secret en jira.accounts: falla cerrado" \
+  "$( ( export ORCA_PODS_JIRA_ROLE=devops ORCA_PODS_JIRA_CUENTA=maker; . "$R/k8s-lib.sh"; ORCA_PODS_JIRA_ACCOUNTS="maker:sec-maker:1"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x ) >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
 check "rol devops: Secret de su cuenta" "$(manifest devops maker | grep -A3 'name: jira-cred$' | grep 'secretName:' | awk '{print $2}')" sec-maker
 check "rol devops: 0400, user/api.token/jira_url" \
   "$(manifest devops maker | awk '/name: jira-cred$/{j=1} j&&/defaultMode:/{m=$2} j&&/path: user/{u=1} j&&/path: api.token/{a=1} j&&/path: jira_url/{r=1} END{print m, u+a+r}')" "0400 3"
@@ -74,7 +85,7 @@ check "volúmenes de token de git con 0400" \
 check "rol qa: su cuenta qa, sin jira_url si el Secret no lo trae" \
   "$(manifest qa qa | awk '/name: jira-cred$/{j=1} j&&/mountPath:/{m=$2} END{print m, j-0}') $(manifest qa qa | grep -c 'path: jira_url')" "/home/orca/.company/jira/roles/qa 1 0"
 check "rol cto: cuenta sin jira_url" "$(manifest cto cto | grep -c 'path: jira_url')" 0
-check "otra cuenta no aparece en el pod" "$(manifest devops maker | grep -cE 'sec-cto|sec-qa|roles/(qa|cto)')" 0
+check "otra cuenta no aparece en el pod" "$(manifest devops maker | grep -cE 'sec-cto|sec-security|sec-it|roles/(cto|security|it)')" 0
 check "rol fuera de jira.accounts: falla cerrado" "$(manifest inventado inventado >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
 check "rol sin JIRA_CUENTA: falla con qué hacer" "$(manifest devops '' 2>&1 | grep -c 'llega sin JIRA_CUENTA')" 1
 check "JIRA_CUENTA sin rol: falla" "$(manifest '' maker >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
@@ -271,6 +282,18 @@ check "gh pr checks: token de lectura" "$(ghw pr checks 7)" "pr checks lectura"
 check "gh pr create: token de escritura" "$(ghw pr create --draft --title x)" "pr create escritura"
 check "gh pr ready: token de escritura" "$(ghw pr ready 3)" "pr ready escritura"
 check "gh -R o/r pr create: token de escritura" "$(ghw -R o/r pr create --draft)" "-R o/r escritura"
+h=0123456789abcdef0123456789abcdef01234567
+ghf() { env -i PATH="$PATH" GIT_TOKEN_FILE="$T/read" GIT_WRITE_TOKEN_FILE="$T/write" GIT_WRITE_REPO=org/repo "$T/gh/gh" "$@" | awk '{print $NF}'; }
+check "gh api statuses del repo del pod: token de escritura" "$(ghf api "repos/org/repo/statuses/$h" --method POST -f state=success)" escritura
+check "gh api statuses de otro repo: lectura" "$(ghf api "repos/org/otro/statuses/$h")" lectura
+check "gh api statuses con ..: lectura" "$(ghf api "repos/org/repo/statuses/../../otro/statuses/$h")" lectura
+check "gh api statuses con sha corto: lectura" "$(ghf api "repos/org/repo/statuses/0123abc")" lectura
+check "gh api statuses con cola tras el sha: lectura" "$(ghf api "repos/org/repo/statuses/$h/x")" lectura
+check "gh api con la ruta solo como valor de un campo: lectura" "$(ghf api repos/org/otro/issues -f "body=repos/org/repo/statuses/$h")" lectura
+check "gh api con la ruta que no es el primer argumento: lectura" "$(ghf api -X POST "repos/org/repo/statuses/$h")" lectura
+check "gh otro api: lectura" "$(ghf api "repos/org/repo/commits/$h/status")" lectura
+check "gh pr merge: lectura" "$(ghf pr merge 3)" lectura
+check "gh api statuses sin GIT_WRITE_REPO: lectura" "$(env -i PATH="$PATH" GIT_TOKEN_FILE="$T/read" GIT_WRITE_TOKEN_FILE="$T/write" "$T/gh/gh" api "repos//statuses/$h" | awk '{print $NF}')" lectura
 check "gh sin tokens: falla" "$(env -i PATH="$PATH" "$T/gh/gh" auth status >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
 check "gh sin lectura, pr checks cae al de escritura" "$(env -i PATH="$PATH" GIT_WRITE_TOKEN_FILE="$T/write" "$T/gh/gh" pr checks 7)" "pr checks escritura"
 
@@ -278,6 +301,10 @@ check "gh sin lectura, pr checks cae al de escritura" "$(env -i PATH="$PATH" GIT
 if command -v helm >/dev/null 2>&1; then
   envsh="$(helm template orca-pods-test "$HERE/../chart/orca-pods" -f "$HERE/../chart/orca-pods/values-test.yaml" -s templates/configmaps.yaml 2>/dev/null | awk '/ORCA_PODS_JIRA_ACCOUNTS=/{print}')"
   check "chart: ORCA_PODS_JIRA_ACCOUNTS con maker" "$(printf '%s\n' "$envsh" | grep -c 'ORCA_PODS_JIRA_ACCOUNTS="[^"]*maker:orca-pods-test-jira-maker:1')" 1
+  check "chart: values-test da a maker qa y architect, y a nadie más" \
+    "$(helm template orca-pods-test "$HERE/../chart/orca-pods" -f "$HERE/../chart/orca-pods/values-test.yaml" -s templates/configmaps.yaml 2>/dev/null | grep 'ORCA_PODS_JIRA_EXTRA_ACCOUNTS=' | sed 's/^[^=]*=//' | tr -d '"')" "maker=qa,architect"
+  check "chart: sin extraAccounts nadie lleva cuentas extra" \
+    "$(helm template x "$HERE/../chart/orca-pods" --set image.workspace.repository=i --set image.daemon.repository=i -s templates/configmaps.yaml 2>/dev/null | grep -c 'ORCA_PODS_JIRA_EXTRA_ACCOUNTS=""')" 1
   check "chart: sin ORCA_PODS_JIRA_ROLES (la resuelve abrir-sesion)" \
     "$(helm template orca-pods-test "$HERE/../chart/orca-pods" -f "$HERE/../chart/orca-pods/values-test.yaml" -s templates/configmaps.yaml 2>/dev/null | grep -c 'ORCA_PODS_JIRA_ROLES')" 0
   check "chart: los Secrets Jira quedan reservados al pod de rol" \

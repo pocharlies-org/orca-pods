@@ -4,6 +4,8 @@
 # uso (nunca en env general del pod, argv, .git/config ni PVC) y se lo pasa solo al proceso hijo de gh.
 # Por defecto usa el token de lectura (GIT_TOKEN_FILE: auth status, pr checks, pr view, company-aprobar
 # estado); para crear o marcar lista la PR, el de escritura (GIT_WRITE_TOKEN_FILE), que no lee checks.
+# INFRA-1916: también el de escritura para poner un status (la firma de company-aprobar) en el repo del
+# pod, y solo con la forma exacta `gh api repos/$GIT_WRITE_REPO/statuses/<sha> …`.
 set -euo pipefail
 real="$(cd "$(dirname "$0")" && pwd)/gh.real"
 cmd="" sub="" skip=0
@@ -17,7 +19,11 @@ for a in "$@"; do
 done
 lectura="${GIT_TOKEN_FILE:-}"
 escritura="${GIT_WRITE_TOKEN_FILE:-}"
-if [ "$cmd $sub" = "pr create" ] || [ "$cmd $sub" = "pr ready" ]; then
+sha="${2:-}"; sha="${sha##*/}"
+if [ "$cmd $sub" = "pr create" ] || [ "$cmd $sub" = "pr ready" ] || {
+  [ "${1:-}" = api ] && [ -n "${GIT_WRITE_REPO:-}" ] && [[ "$sha" =~ ^[0-9a-fA-F]{40}$ ]] &&
+    [ "${2:-}" = "repos/$GIT_WRITE_REPO/statuses/$sha" ]
+}; then
   t="$escritura"
   otro="$lectura"
 else
