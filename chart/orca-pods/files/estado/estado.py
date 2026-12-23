@@ -96,7 +96,6 @@ DELTAS_TANDA_BYTES = 32 * 2 ** 20
 DELTAS_TANDA_MAX = 1000
 LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")  # binario; vacío = este proceso no lo lleva (los tests)
 RETENCION = os.environ.get("ESTADO_RETENCION") or "336h"  # historial de cada base en S3
-METRICAS = os.environ.get("ESTADO_METRICAS", "")  # dirección de las métricas de Litestream (p. ej. :9090)
 MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo de la copia; 0 = sin techo (solo tests)
 PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT; 0 = sin límite
 LEASE_TTL = 30  # segundos, el TTL por defecto del lease de Litestream
@@ -1402,8 +1401,8 @@ class Replica:
                   "dbs": [{"path": os.path.join(HOME, d),
                            "replica": dict(comun, path="{}/db/{}".format(os.environ["ESTADO_PREFIJO"], d))}
                           for d in self.dbs]}
-        if METRICAS:
-            config["addr"] = METRICAS
+        if RESPALDO:  # a nivel info escribe una línea por base y segundo
+            config["logging"] = {"level": "warn"}
         ruta = os.path.join(HOME, PROPIO, "litestream.yml")
         with open(ruta, "w") as f:
             json.dump(config, f)  # JSON es YAML
