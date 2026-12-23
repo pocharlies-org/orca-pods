@@ -50,13 +50,13 @@ proyecto() {
   [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!2:-}"
 }
 
-# INFRA-1867: credencial Jira del rol (una sola cuenta por pod). El lanzador (abrir-sesion de
+# INFRA-1867: credencial Jira del rol (una sola cuenta por pod, salvo las extra de abajo). El lanzador (abrir-sesion de
 # charlies-harness) resuelve rol -> cuenta con registro_roles.cuentas() y pasa JIRA_CUENTA; la receta
 # no duplica la tabla. ORCA_PODS_JIRA_ACCOUNTS es "cuenta:secret:0|1" (1 = el Secret trae jira_url).
 # Deja en J_CUENTA, J_SECRET y J_URL la credencial de la cuenta; falla cerrado si no está en la
-# matriz o el nombre no es DNS-1123.
+# matriz o el nombre no es DNS-1123. Sin argumento, la cuenta del pod.
 jira_resolver() {
-  local cuenta="${ORCA_PODS_JIRA_CUENTA:-}" e rest
+  local cuenta="${1:-${ORCA_PODS_JIRA_CUENTA:-}}" e rest
   J_CUENTA="" J_SECRET="" J_URL=""
   [[ "$cuenta" =~ ^[a-z][a-z0-9-]*$ ]] || die "cuenta Jira no válida: ${cuenta:-vacía}"
   [ -n "${ORCA_PODS_JIRA_ACCOUNTS:-}" ] || die "no hay cuentas Jira configuradas (jira.accounts): no se puede montar la credencial de la cuenta $cuenta"
@@ -71,6 +71,16 @@ jira_resolver() {
   [[ "$J_SECRET" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || die "nombre de Secret Jira no válido: $J_SECRET"
   case "$J_URL" in 0|1) ;; *) die "jiraUrl no válido para $cuenta: $J_URL" ;; esac
   J_CUENTA="$cuenta"
+}
+
+# jira_extra <cuenta>: las cuentas que el pod de esa cuenta monta además de la suya (INFRA-1916, values
+# jira.extraAccounts; ORCA_PODS_JIRA_EXTRA_ACCOUNTS es "cuenta=extra,extra"). La policy de admisión del clúster
+# solo admite qa y architect en el pod maker.
+jira_extra() {
+  local e
+  for e in ${ORCA_PODS_JIRA_EXTRA_ACCOUNTS:-}; do
+    case "$e" in "$1="*) e="${e#*=}"; printf '%s' "${e//,/ }" ;; esac
+  done
 }
 
 # jira_exigir: valida la pareja rol/cuenta que llega al pod y deja J_CUENTA, J_SECRET y J_URL. Sin rol
@@ -816,27 +826,34 @@ pod_manifest() {
         defaultMode: 0400"
   fi
   # INFRA-1867: rol del pod (ORCA_PODS_JIRA_ROLE y JIRA_CUENTA, salen de --env al abrir). Solo recibe la
-  # credencial de la cuenta Jira de su rol, montada readOnly 0400 en roles/<cuenta>; strict para que
+  # credencial de la cuenta Jira de su rol (y las extra de esa cuenta, INFRA-1916: el maker lanza a qa y
+  # architect, que firman con la suya), cada una montada readOnly 0400 en roles/<cuenta>; strict para que
   # un --rol sin credencial montada falle en vez de caer al operador. Sin rol, ninguna; con rol y sin
   # cuenta o sin cuentas configuradas, falla cerrado.
   if [ -n "${ORCA_PODS_JIRA_ROLE:-}" ]; then
     env_extra="${env_extra}
         - name: JIRA_AGENT_IDENTITY
           value: \"strict\""
-    git_mount="${git_mount}
-        - name: jira-cred
+    local cuenta vol propia="$J_CUENTA"
+    for cuenta in "$propia" $(jira_extra "$propia"); do
+      jira_resolver "$cuenta"
+      vol=jira-cred
+      [ "$cuenta" = "$propia" ] || vol="jira-cred-$cuenta"
+      git_mount="${git_mount}
+        - name: ${vol}
           mountPath: /home/orca/.company/jira/roles/${J_CUENTA}
           readOnly: true"
-    git_vol="${git_vol}
-    - name: jira-cred
+      git_vol="${git_vol}
+    - name: ${vol}
       secret:
         secretName: ${J_SECRET}
         defaultMode: 0400
         items:
           - {key: username, path: user}
           - {key: api_token, path: api.token}"
-    [ "$J_URL" = 0 ] || git_vol="${git_vol}
+      [ "$J_URL" = 0 ] || git_vol="${git_vol}
           - {key: jira_url, path: jira_url}"
+    done
   fi
   if [ -n "${ORCA_PODS_ACTIVADOR_URL:-}" ]; then
     env_extra="${env_extra}

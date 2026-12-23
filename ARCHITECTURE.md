@@ -251,13 +251,18 @@ resto (`tests/git-credential-helper.sh`). `values.jira` da la credencial Jira po
 pod abierto con `--env JIRA_ROL=<rol> --env JIRA_CUENTA=<cuenta>` monta solo el Secret de su cuenta
 (`accounts`; el mapa rol→cuenta lo resuelve `abrir-sesion` con `registro_roles.cuentas()`, sin tabla
 duplicada en values) en `~/.company/jira/roles/<cuenta>` con 0400 y `JIRA_AGENT_IDENTITY=strict`; sin rol
-nada. Las anotaciones `orca-pods/jira-role` y `orca-pods/jira-cuenta` del Service (siempre, vacías si no
+nada. La excepción es `jira.extraAccounts` (INFRA-1916): el pod de una cuenta monta además las de su lista, cada
+una en su volumen y solo en el contenedor de la sesión. En la casa, `maker: [qa, architect]`, para que su sesión
+lance a qa y architect y cada uno suba su dictamen con su cuenta; la admisión del clúster no admite otra. El maker
+puede, saltándose la guarda, leer esos tokens (riesgo aceptado por security: son solo de Jira). Las anotaciones `orca-pods/jira-role` y `orca-pods/jira-cuenta` del Service (siempre, vacías si no
 hay rol), del PVC y del pod fijan la pareja al crear: reutilizar un pod, PVC o Service con otro rol (o sin
 rol) falla; el Service es lo único que sobrevive al suspender un workspace local-path, así que
 `k8s-resume.sh` toma de él la pareja y falla si falta o no lleva las anotaciones, y `k8s-destroy.sh` borra el
 Service el último. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`, el real queda en `gh.real`): lee
 `GIT_TOKEN_FILE` o `GIT_WRITE_TOKEN_FILE` en cada uso y se lo pasa solo al proceso hijo (`pr create` y
-`pr ready` con el de escritura; la puerta con el de lectura).
+`pr ready` con el de escritura, y también `gh api repos/<git.write.repo>/statuses/<sha>`, con esa forma exacta:
+es la firma de security, que pide `statuses: write` en el token de escritura; la puerta y todo lo demás, con el de
+lectura).
 
 La credencial de S3 vale para todo el bucket (el estado del daemon y las copias de todas las sesiones): la tienen `restaurar`,
 `copiar` y los pods de una vez, nunca el contenedor de la sesión, que no comparte procesos con ellos ni ve
