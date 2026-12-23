@@ -23,6 +23,9 @@ cuenta. Cuando los deltas pesan demasiado, un proceso aparte hace otra base sin 
              con todo, SQLite incluidas, y suelta el lease. En un workspace con índice (INFRA-1903) sube solo lo que
              `vigilar` no llegó a subir y comprueba la copia. Su volumen se borra solo si sale.
   extraer    como `restaurar` sobre un disco vacío, pero sin reclamar la copia: ensayo con el vigilante vivo.
+  foto       INFRA-1923: copia coherente de cada base de la copia (API de backup de SQLite), comprimida y por trozos,
+             en `<prefijo>/foto/<sello>/`; su manifiesto, el último. No toca el lease ni el resto de la copia.
+  bajar-foto la última foto entera, en el home (vacío).
   reclamar   antes de descartar un volumen (INFRA-1903): sale con error si la copia de S3 no está entera y, si lo está, la
              firma: el vigilante de ese volumen, si sigue vivo, ya no puede publicar que se está borrando.
   borrar     destroy de un workspace (INFRA-1794): con su lease, borra su copia.
@@ -40,10 +43,12 @@ Solo biblioteca estándar y curl (firma SigV4 de curl; la credencial va por stdi
 """
 
 import concurrent.futures
+import contextlib
 import ctypes
 import datetime
 import errno
 import fnmatch
+import gzip
 import hashlib
 import html
 import io
@@ -62,6 +67,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.parse
 
@@ -233,9 +239,9 @@ def firma_foto(rel, st):
     return FIRMA_FOTO + firma(st) + ("+" + firma(wal) if wal and wal.st_size else "")
 
 
-def foto_sqlite(rel):
+def foto_sqlite(rel, estricta=False):
     """Fichero temporal con una copia coherente de una SQLite, aunque otro proceso la esté escribiendo. La que SQLite no
-    puede leer va tal cual."""
+    puede leer va tal cual; con `estricta`, es un error."""
     foto, conexiones = tempfile.NamedTemporaryFile(), []
 
     def ocupada(estado, *_):
@@ -249,6 +255,9 @@ def foto_sqlite(rel):
         conexiones[1].execute("PRAGMA synchronous=OFF")
         conexiones[0].backup(conexiones[1], progress=ocupada)
     except sqlite3.Error as e:
+        if estricta:
+            foto.close()
+            raise
         aviso("SQLite que no se puede leer, va tal cual: {!r}: {}".format(rel, e))
         foto.close()
         foto = abrir_fichero(rel)
@@ -1084,6 +1093,140 @@ def borrar():
     print("estado: copia de S3 borrada ({})".format(os.environ["ESTADO_PREFIJO"]), flush=True)
 
 
+# --- foto de las bases ----------------------------------------------------------------------------
+
+FOTOS = "foto/"
+FOTOS_GUARDAR = 3  # fotos enteras que quedan en S3
+FOTO_WAL_MAX = int(os.environ.get("ESTADO_FOTO_WAL_MAX") or 0)  # tope del -wal mientras dura una foto; 0 = sin tope
+
+
+@contextlib.contextmanager
+def vigilar_wal(rel):
+    """La foto se lee en un solo paso y, mientras, el -wal de esa base no se puede reiniciar: si pasa de FOTO_WAL_MAX se
+    corta el proceso, que suelta la lectura."""
+    fin, wal = threading.Event(), os.path.join(HOME, rel + "-wal")
+
+    def mirar():
+        while not fin.wait(1):
+            try:
+                tam = os.stat(wal).st_size
+            except OSError:
+                continue
+            if tam > FOTO_WAL_MAX:
+                aviso("ERROR: el -wal de {!r} pasa de {} bytes: corto la foto".format(rel, FOTO_WAL_MAX))
+                os._exit(3)
+
+    hilo = threading.Thread(target=mirar, daemon=True)
+    if FOTO_WAL_MAX:
+        hilo.start()
+    try:
+        yield
+    finally:
+        fin.set()
+
+
+def subir_trozos(fichero, objeto):
+    """(sha256, [[objeto, bytes], …]) de `fichero`, subido comprimido en trozos de PARTE_BYTES."""
+    resumen, partes = hashlib.sha256(), []
+    with open(fichero, "rb") as f:
+        while True:
+            datos = f.read(PARTE_BYTES)
+            if not datos:
+                return resumen.hexdigest(), partes
+            resumen.update(datos)
+            with tempfile.NamedTemporaryFile() as trozo:
+                trozo.write(gzip.compress(datos, 1))
+                trozo.flush()
+                nombre = "{}.{:05d}.gz".format(objeto, len(partes))
+                subir(trozo.name, nombre)
+                partes.append([nombre, os.path.getsize(trozo.name)])
+
+
+def fotos_enteras(objetos):
+    """Los sellos con manifiesto, del más viejo al más nuevo."""
+    return sorted(n.split("/")[1] for n in objetos if n.count("/") == 2 and n.endswith("/manifiesto.json"))
+
+
+def foto():
+    """Sube una foto de cada base de la copia. Las que no salen se dicen y la orden acaba en error."""
+    if not os.path.isfile(os.path.join(HOME, PROPIO, "indice.db")):
+        sys.exit("estado: este home no es el de la copia (no tiene su índice): sin foto")
+    m = leer_manifiesto()[0]
+    if not m or not m["dbs"]:
+        sys.exit("estado: la copia no nombra ninguna base ({})".format(os.environ["ESTADO_PREFIJO"]))
+    sello, empezo = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), time.monotonic()
+    bases, fallos = [], []
+    for rel in m["dbs"]:
+        ruta = os.path.join(HOME, rel)
+        if os.path.isabs(rel) or not (admitida(rel) and _dentro(ruta)):  # la lista viene de S3
+            aviso("base fuera de la lista, no va: {!r}".format(rel))
+            continue
+        if not os.path.isfile(ruta):
+            print("estado: {!r} ya no está: sin foto".format(rel), flush=True)
+            continue
+        hora = time.time()
+        try:
+            with vigilar_wal(rel), foto_sqlite(rel, estricta=True) as f:
+                tam = os.path.getsize(f.name)
+                sha256, partes = subir_trozos(f.name, "{}{}/{}".format(FOTOS, sello, rel))
+        except (sqlite3.Error, RuntimeError) as e:
+            aviso("ERROR: sin foto de {!r}: {}".format(rel, e))
+            fallos.append(rel)
+            continue
+        bases.append({"ruta": rel, "hora": hora, "bytes": tam, "sha256": sha256, "partes": partes})
+        print("estado: foto de {!r}: {} bytes, {} en S3, {:.0f} s".format(
+            rel, tam, ocupan(partes), time.time() - hora), flush=True)
+    if not bases:  # una foto vacía desplazaría a las buenas
+        sys.exit("estado: ninguna base que fotografiar")
+    with tempfile.NamedTemporaryFile("w") as f:
+        json.dump({"version": 1, "bases": bases, "fallos": fallos}, f)
+        f.flush()
+        subir(f.name, "{}{}/manifiesto.json".format(FOTOS, sello))
+    print("estado: foto {}: {} bases, {} bytes, {} en S3, {:.0f} s".format(
+        sello, len(bases), sum(b["bytes"] for b in bases), sum(ocupan(b["partes"]) for b in bases),
+        time.monotonic() - empezo), flush=True)
+    if fallos:  # una foto a medias no desplaza a las anteriores
+        sys.exit("estado: sin foto de {} bases".format(len(fallos)))
+    objetos = listar_objetos(FOTOS)
+    enteras = fotos_enteras(objetos)[-FOTOS_GUARDAR:]
+    primera = enteras[0] if len(enteras) == FOTOS_GUARDAR else ""
+    borrar_objetos([n for n in objetos if n.split("/")[1] < primera])
+
+
+def bajar_foto():
+    """La última foto sin fallos, en el home; deja la lista de bases como `extraer`."""
+    for sello in reversed(fotos_enteras(listar_objetos(FOTOS))):
+        with tempfile.TemporaryDirectory() as tmp:
+            trozo = os.path.join(tmp, "m")
+            bajar("{}{}/manifiesto.json".format(FOTOS, sello), trozo)
+            with open(trozo) as f:
+                m = json.load(f)
+            if m["fallos"]:
+                continue
+            for b in m["bases"]:
+                destino, resumen = os.path.join(HOME, b["ruta"]), hashlib.sha256()
+                if os.path.isabs(b["ruta"]) or not (admitida(b["ruta"]) and _dentro(destino)):
+                    sys.exit("estado: la foto nombra una ruta fuera de la lista: {!r}".format(b["ruta"]))
+                os.makedirs(os.path.dirname(destino), exist_ok=True)
+                for sufijo in SUFIJOS_DB[1:]:
+                    quitar(destino + sufijo)
+                with open(destino, "wb") as salida:
+                    for objeto, _ in b["partes"]:
+                        if not bajar(objeto, trozo):
+                            sys.exit("estado: a la foto le falta {}".format(objeto))
+                        with open(trozo, "rb") as comprimido:
+                            datos = gzip.decompress(comprimido.read())
+                        resumen.update(datos)
+                        salida.write(datos)
+                if resumen.hexdigest() != b["sha256"]:
+                    sys.exit("estado: {!r} no llega como se subió".format(b["ruta"]))
+                print("estado: {!r} bajada, foto de {}".format(
+                    b["ruta"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(b["hora"]))), flush=True)
+            guardar_lista([b["ruta"] for b in m["bases"]])
+            return print("estado: foto {} bajada ({} bases)".format(sello, len(m["bases"])), flush=True)
+    sys.exit("estado: no hay ninguna foto entera")
+
+
 # --- vigilar --------------------------------------------------------------------------------------
 
 IN_MODIFY, IN_ATTRIB, IN_MOVED_FROM, IN_MOVED_TO = 0x2, 0x4, 0x40, 0x80
@@ -1553,4 +1696,4 @@ def despedir(copia):
 
 if __name__ == "__main__":
     {"restaurar": restaurar, "vigilar": vigilar, "subir": subir_una_vez, "reclamar": reclamar_entera,
-     "borrar": borrar, "extraer": extraer}[sys.argv[1]]()
+     "borrar": borrar, "extraer": extraer, "foto": foto, "bajar-foto": bajar_foto}[sys.argv[1]]()
