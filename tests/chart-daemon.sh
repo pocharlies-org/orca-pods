@@ -227,6 +227,12 @@ print(sum("LITESTREAM_SECRET_ACCESS_KEY" in [e["name"] for e in p["env"]] for p 
 P
 check "respaldo: la foto se sube, se baja y se comprueba sin la credencial" "$(tr '\n' '|' < "$T/foto-cron.out")" "0 3 * * * foto bajar comprobar|ESTADO_HOME VIVA|2|"
 check "respaldo: la foto, solo sale a DNS y al S3" "$(n 'values: \[respaldo, respaldo-restaurar, respaldo-foto\]' "$T/foto.out")" 1
+check "respaldo: las réplicas en db por defecto" "$(n 'name: ESTADO_REPLICAS, value: "db"' "$T/resp.out")" 1
+r -f "$T/base.yaml" -f "$T/resp.yaml" --set respaldo.replicas=db2 --set respaldo.litestreamImage=otra:1 \
+  --set respaldo.restore.size=9Gi --set respaldo.restore.storageClass=local-path --set respaldo.restore.ttlSeconds=60 \
+  -s templates/respaldo.yaml > "$T/db2.out"
+check "respaldo: imagen propia de Litestream en la copia y en la restauración" "$(n 'image: "otra:1"' "$T/db2.out")" 2
+check "respaldo: la restauración lee de la carpeta configurada" "$(n 'ESTADO_PREFIJO\}/\$\{ESTADO_REPLICAS\}/' "$T/db2.out")" 1
 r -f "$T/base.yaml" -f "$T/resp.yaml" -s templates/daemon.yaml > "$T/con.out"
 check "respaldo: el daemon no lleva la lista cerrada" "$(n ESTADO_SOLO "$T/con.out")" 0
 
