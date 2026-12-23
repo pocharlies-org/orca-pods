@@ -1,0 +1,176 @@
+{{- /*
+  INFRA-1923: copia continua a S3 del home de OTRO daemon (un PVC que ya existe en su namespace), sin tocar su pod:
+  estado.py `vigilar` y Litestream, con lista cerrada (respaldo.only), el home en solo lectura salvo las carpetas de las
+  bases y la del índice, y el prefijo `<prefijo del daemon>-respaldo`. Temporal: se quita cuando ese daemon se retira.
+  Las exclusiones son las de daemon.state.exclude (menos respaldo.include) más respaldo.exclude.
+*/}}
+{{- if .Values.respaldo.enabled }}
+{{- $r := .Values.respaldo }}
+{{- $home := .Values.daemon.homePath }}
+{{- $nombre := printf "%s-respaldo" .Release.Name }}
+{{- $ns := required "respaldo.namespace es obligatorio" $r.namespace }}
+{{- $excluir := list }}
+{{- range .Values.daemon.state.exclude }}{{ if not (has . $r.include) }}{{ $excluir = append $excluir . }}{{ end }}{{ end }}
+{{- $v := deepCopy (.Values | toYaml | fromYaml) }}
+{{- $_ := set $v.daemon.state.s3 "prefix" (printf "%s-respaldo" (.Values.daemon.state.s3.prefix | default .Release.Name)) }}
+{{- $_ := set $v.daemon.state "exclude" (concat $excluir $r.exclude) }}
+{{- $_ := set $v.daemon.state "seedClaim" "" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $nombre }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+data:
+  estado.py: |
+{{ .Files.Get "files/estado/estado.py" | indent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $nombre }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+    app.kubernetes.io/component: respaldo
+spec:
+  replicas: 1
+  strategy: {type: Recreate}  # un solo escritor
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: respaldo
+  template:
+    metadata:
+      annotations:
+        checksum/estado: {{ .Files.Get "files/estado/estado.py" | sha256sum }}
+      labels:
+        {{- include "orca-pods.labels" . | nindent 8 }}
+        app.kubernetes.io/component: respaldo
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $r.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Sin fsGroup: el kubelet no toca los permisos de un home que está usando otro pod.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 120
+      initContainers:
+        - name: preparar
+          image: {{ required "image.litestream.repository es obligatorio" .Values.image.litestream.repository | quote }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              cp /usr/local/bin/litestream /opt/litestream/litestream
+              mkdir -p {{ range prepend $r.writable ".orca-pods-estado" }}{{ printf "/home-rw/%s" . }} {{ end }}
+          resources:
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: home, mountPath: /home-rw}
+            - {name: litestream-bin, mountPath: /opt/litestream}
+      containers:
+        - name: copia
+          image: {{ .Values.image.daemon.repository | quote }}
+          imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
+          command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "vigilar"]
+          env:
+            {{- include "orca-pods.estadoEnv" (dict "Values" $v "Release" .Release) | nindent 12 }}
+            - {name: ESTADO_SOLO, value: {{ join "," $r.only | quote }}}
+            - {name: ESTADO_RESPALDO, value: "1"}
+            - {name: ESTADO_LITESTREAM, value: /opt/litestream/litestream}
+            - {name: ESTADO_RETENCION, value: {{ $r.retention | quote }}}
+            - {name: ESTADO_HILOS, value: {{ $r.threads | quote }}}
+          # No está lista mientras algún cambio lleve demasiado sin subir: lo que mira la alerta.
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "read -r h < {{ $home }}/.orca-pods-estado/al-dia-hasta && [ $h -gt $(date +%s) ]"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml $r.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: home, mountPath: {{ $home | quote }}, readOnly: true}
+            {{- range prepend $r.writable ".orca-pods-estado" }}
+            - {name: home, mountPath: {{ printf "%s/%s" $home . | quote }}, subPath: {{ . | quote }}}
+            {{- end }}
+            - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
+            - {name: litestream-bin, mountPath: /opt/litestream, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: home
+          persistentVolumeClaim:
+            claimName: {{ required "respaldo.claim es obligatorio" $r.claim }}
+        - name: estado
+          configMap: {name: {{ $nombre }}}
+        - name: litestream-bin
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {sizeLimit: 8Gi}
+---
+# Sin entrada; de salida, DNS y HTTPS fuera de las redes privadas (el S3).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $nombre }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: respaldo
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
+      ports:
+        - {protocol: TCP, port: 443}
+{{- with $r.alert }}
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: {{ $nombre }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "orca-pods.labels" $ | nindent 4 }}
+spec:
+  groups:
+    - name: {{ $nombre }}
+      rules:
+        - alert: OrcaRespaldoParado
+          expr: >-
+            kube_deployment_status_replicas_available{namespace="{{ $ns }}",deployment="{{ $nombre }}"} < 1
+            or absent(kube_deployment_status_replicas_available{namespace="{{ $ns }}",deployment="{{ $nombre }}"})
+          for: {{ .for }}
+          labels:
+            {{- toYaml .labels | nindent 12 }}
+          annotations:
+            summary: "La copia continua a S3 de Orca está parada o atrasada"
+            description: "kubectl -n {{ $ns }} logs deploy/{{ $nombre }} -c copia. Runbook: {{ .runbook }}"
+{{- end }}
+{{- end }}

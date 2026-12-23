@@ -236,4 +236,7 @@ metadata:
 data:
   estado.py: |
 {{ .Files.Get "files/estado/estado.py" | indent 4 }}
+  {{- with .Values.respaldo.only }}
+  solo: {{ join "," . | quote }}
+  {{- end }}
 {{- end }}
