@@ -104,6 +104,9 @@ DELTAS_TANDA_BYTES = 32 * 2 ** 20
 DELTAS_TANDA_MAX = 1000
 LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")  # binario; vacío = este proceso no lo lleva (los tests)
 RETENCION = os.environ.get("ESTADO_RETENCION") or "336h"  # historial de cada base en S3
+# Carpeta de las réplicas bajo el prefijo. Otra que `db` empieza una historia nueva (INFRA-1923): con ella, el estado
+# local de Litestream va aparte, para no continuar el de la anterior.
+REPLICAS = os.environ.get("ESTADO_REPLICAS") or "db"
 MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo de la copia; 0 = sin techo (solo tests)
 PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT; 0 = sin límite
 LEASE_TTL = 30  # segundos, el TTL por defecto del lease de Litestream
@@ -608,8 +611,8 @@ class Abridor:
 def bases_paradas(dbs):
     """Las de `dbs` con escrituras más de BASE_PARADA segundos posteriores a su última subida a S3."""
     subidas = {}
-    for nombre, (_, fecha) in listar_objetos("db/").items():
-        d = next((d for d in dbs if nombre.startswith("db/" + d + "/")), None)
+    for nombre, (_, fecha) in listar_objetos(REPLICAS + "/").items():
+        d = next((d for d in dbs if nombre.startswith(REPLICAS + "/" + d + "/")), None)
         cuando = datetime.datetime.fromisoformat(fecha.replace("Z", "+00:00")).timestamp()
         subidas[d] = max(subidas.get(d, 0), cuando)
     paradas = []
@@ -1149,6 +1152,8 @@ def fotos_enteras(objetos):
 
 def foto():
     """Sube una foto de cada base de la copia. Las que no salen se dicen y la orden acaba en error."""
+    if not os.environ["ESTADO_PREFIJO"].endswith("-respaldo"):
+        sys.exit("estado: la foto solo sube a un prefijo *-respaldo")
     if not os.path.isfile(os.path.join(HOME, PROPIO, "indice.db")):
         sys.exit("estado: este home no es el de la copia (no tiene su índice): sin foto")
     m = leer_manifiesto()[0]
@@ -1546,8 +1551,12 @@ class Replica:
         # Retención explícita: por defecto Litestream 0.5 guarda 24 h de historial y aquí está la única copia.
         config = {"snapshot": {"interval": "24h", "retention": RETENCION},
                   "dbs": [{"path": os.path.join(HOME, d),
-                           "replica": dict(comun, path="{}/db/{}".format(os.environ["ESTADO_PREFIJO"], d))}
+                           "replica": dict(comun, path="{}/{}/{}".format(os.environ["ESTADO_PREFIJO"], REPLICAS, d))}
                           for d in self.dbs]}
+        if REPLICAS != "db":
+            for base in config["dbs"]:
+                rel = os.path.relpath(base["path"], HOME)
+                base["meta-path"] = os.path.join(HOME, PROPIO, REPLICAS, rel + "-litestream")
         if RESPALDO:  # a nivel info escribe una línea por base y segundo
             config["logging"] = {"level": "warn"}
         ruta = os.path.join(HOME, PROPIO, "litestream.yml")

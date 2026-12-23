@@ -11,6 +11,7 @@
 - {name: ESTADO_RETENCION, value: {{ .r.retention | quote }}}
 - {name: ESTADO_HILOS, value: {{ .r.threads | quote }}}
 - {name: ESTADO_DELTAS_BYTES, value: {{ .r.deltasBytes | int64 | quote }}}
+- {name: ESTADO_REPLICAS, value: {{ .r.replicas | quote }}}
 {{- end }}
 {{- define "orca-pods.comprobarBases" -}}
 const fs = require("node:fs"), { DatabaseSync } = require("node:sqlite")
@@ -21,7 +22,8 @@ let malas = 0
 const viva = process.env.VIVA
 const comparar = (rel) => {
   const db = new DatabaseSync(home + "/" + rel, { timeout: 10000 })
-  db.exec("ATTACH DATABASE '" + (viva + "/" + rel).replaceAll("'", "''") + "' AS v")
+  const uri = "file:" + (viva + "/" + rel).split("/").map(encodeURIComponent).join("/") + "?mode=ro"
+  db.exec("ATTACH DATABASE '" + uri.replaceAll("'", "''") + "' AS v")
   const uno = (sql) => db.prepare(sql).get().n
   let filas = 0
   const distintas = []
@@ -66,6 +68,7 @@ process.exit(malas ? 1 : 0)
 {{- if .Values.respaldo.enabled }}
 {{- $r := .Values.respaldo }}
 {{- $home := .Values.daemon.homePath }}
+{{- $litestream := $r.litestreamImage | default (required "image.litestream.repository es obligatorio" .Values.image.litestream.repository) }}
 {{- $nombre := printf "%s-respaldo" .Release.Name }}
 {{- $ns := required "respaldo.namespace es obligatorio" $r.namespace }}
 {{- $excluir := list }}
@@ -124,7 +127,7 @@ spec:
       terminationGracePeriodSeconds: 120
       initContainers:
         - name: preparar
-          image: {{ required "image.litestream.repository es obligatorio" .Values.image.litestream.repository | quote }}
+          image: {{ $litestream | quote }}
           command: ["/bin/sh", "-c"]
           args:
             - |
@@ -262,7 +265,7 @@ spec:
                 - {name: litestream-bin, mountPath: /opt/litestream}
             # Las réplicas de Litestream, como en el init estado-restaurar-db del daemon.
             - name: bases
-              image: {{ $.Values.image.litestream.repository | quote }}
+              image: {{ $litestream | quote }}
               command: ["/bin/sh", "-c"]
               args:
                 - |
@@ -275,7 +278,7 @@ spec:
                     mkdir -p "$(dirname "$db")"
                     rm -f "$db.restaurada"
                     litestream restore -if-replica-exists -o "$db.restaurada" \
-                      "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/db/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"
+                      "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${ESTADO_REPLICAS}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"
                     [ -f "$db.restaurada" ] || continue
                     rm -f "$db-wal" "$db-shm"
                     mv "$db.restaurada" "$db"

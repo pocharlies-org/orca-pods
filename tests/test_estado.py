@@ -1094,8 +1094,33 @@ def prueba_foto():
     except SystemExit as e:
         assert "índice" in str(e)
     m.bajar_foto()  # salta la de los fallos
+    casa(m, "foto", "foto")  # el prefijo de producción: se niega sin escribir nada
+    antes = len(puts)
+    try:
+        m.foto()
+        raise AssertionError("fuera de *-respaldo no hay foto")
+    except SystemExit as e:
+        assert "respaldo" in str(e) and len(puts) == antes
+    casa(m, "foto-otra", "foto-respaldo")
     assert not os.path.exists(os.path.join(otra, "a.db-wal"))
     assert open(m.LISTA_DB).read().split() == ["a.db"]
+
+
+def prueba_replicas_nuevas():
+    """INFRA-1923: con otra carpeta de réplicas, ni el destino ni el estado local de Litestream son los de antes."""
+    falso = os.path.join(TMP, "litestream-db2")
+    escribir(TMP, "litestream-db2", b"#!/bin/sh\ncp \"$3\" \"$REGISTRO\"\nwhile test -d /proc/$PPID; do sleep 0.1; done\n")
+    os.chmod(falso, 0o755)
+    registro = os.environ["REGISTRO"] = os.path.join(TMP, "db2.json")
+    m = cargar(ESTADO_BASES="*.db", ESTADO_RESPALDO="1", ESTADO_LITESTREAM=falso, ESTADO_REPLICAS="db2")
+    home = casa(m, "replicas", "replicas-respaldo")
+    sqlite3.connect(os.path.join(home, "a.db")).executescript("PRAGMA journal_mode=WAL; CREATE TABLE t (x)")
+    p = lanzar(m)
+    esperar(lambda: os.path.isfile(registro), "Litestream arrancado")
+    base = json.load(open(registro))["dbs"][0]
+    assert base["replica"]["path"] == "replicas-respaldo/db2/a.db"
+    assert base["meta-path"] == os.path.join(home, m.PROPIO, "db2", "a.db-litestream")
+    parar(p)
 
 
 def prueba_latido_respaldo():
