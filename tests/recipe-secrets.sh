@@ -51,8 +51,10 @@ prueba "orca-pods: sus tres Secrets de git" "$(estado_ok "$U_ORCA" orca-ws-git-o
   "$U_ORCA" acepta
 check "orca-pods: el manifiesto monta los tres de su repo" \
   "$(manifiesto "$(cat "$T/out")" 'secretName: orca-ws-git-orca-pods')$(manifiesto "$(cat "$T/out")" 'secretName: orca-ws-gitw-orca-pods')$(manifiesto "$(cat "$T/out")" 'value: "pocharlies-org/orca-pods"')" 111
-check "managed-settings va montado en solo lectura" \
-  "$(awk '/mountPath: \/etc\/claude-code/{getline; print; exit}' "$T/out" | grep -c 'readOnly: true')" 1
+check "managed-settings va montado como fichero por subPath y en solo lectura" \
+  "$(awk '/mountPath: \/etc\/claude-code\/managed-settings.json$/{f=1} f&&/subPath: managed-settings.json$/{s=1} f&&/readOnly: true$/{r=1; exit} END{print s+r}' "$T/out")" 2
+check "managed-settings no monta el directorio /etc/claude-code" \
+  "$(awk '/mountPath: \/etc\/claude-code$/{n++} END{print n+0}' "$T/out")" 0
 # DGX-2449: el único token del pod es el que lee la tabla de modelos; el automount sigue apagado.
 check "la tabla de modelos: token de una hora en solo lectura, sin automount" \
   "$(awk '/mountPath: \/var\/run\/orca-pods\/modelos/{getline; print; exit}' "$T/out" | grep -c 'readOnly: true')$(manifiesto "$(cat "$T/out")" 'serviceAccountToken: {path: token, expirationSeconds: 3600}')$(manifiesto "$(cat "$T/out")" 'automountServiceAccountToken: false')" 111

@@ -701,7 +701,7 @@ EOF
 }
 
 # Pod del workspace: su PVC en /home/orca (clon, worktree y ~/.claude), managed settings de Claude
-# en /etc/claude-code, y el sidecar del proxy de AgentGateway si está activado.
+# en /etc/claude-code/managed-settings.json (fichero por subPath, solo lectura), y el sidecar del proxy de AgentGateway si está activado.
 # Uso: pod_manifest <nombre> <repo_url> <repo_ref> <puerto> <pairing_address>
 pod_manifest() {
   local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5"
@@ -1053,7 +1053,8 @@ ${prio_yaml}${sc_yaml}
           mountPath: /opt/orca-pods/recipes
           readOnly: true
         - name: managed-settings
-          mountPath: /etc/claude-code
+          mountPath: /etc/claude-code/managed-settings.json
+          subPath: managed-settings.json
           readOnly: true
         - name: modelos
           mountPath: /var/run/orca-pods/modelos
