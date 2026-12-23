@@ -4,6 +4,14 @@
   bases y la del índice, y el prefijo `<prefijo del daemon>-respaldo`. Temporal: se quita cuando ese daemon se retira.
   Las exclusiones son las de daemon.state.exclude (menos respaldo.include) más respaldo.exclude.
 */}}
+{{- define "orca-pods.respaldoEnv" -}}
+{{- include "orca-pods.estadoEnv" (dict "Values" .Values "Release" .Release) }}
+- {name: ESTADO_SOLO, value: {{ join "," .r.only | quote }}}
+- {name: ESTADO_RESPALDO, value: "1"}
+- {name: ESTADO_RETENCION, value: {{ .r.retention | quote }}}
+- {name: ESTADO_HILOS, value: {{ .r.threads | quote }}}
+- {name: ESTADO_DELTAS_BYTES, value: {{ .r.deltasBytes | int64 | quote }}}
+{{- end }}
 {{- if .Values.respaldo.enabled }}
 {{- $r := .Values.respaldo }}
 {{- $home := .Values.daemon.homePath }}
@@ -15,6 +23,7 @@
 {{- $_ := set $v.daemon.state.s3 "prefix" (printf "%s-respaldo" (.Values.daemon.state.s3.prefix | default .Release.Name)) }}
 {{- $_ := set $v.daemon.state "exclude" (concat $excluir $r.exclude) }}
 {{- $_ := set $v.daemon.state "seedClaim" "" }}
+{{- $entorno := include "orca-pods.respaldoEnv" (dict "Values" $v "Release" .Release "r" $r) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -85,12 +94,8 @@ spec:
           imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
           command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "vigilar"]
           env:
-            {{- include "orca-pods.estadoEnv" (dict "Values" $v "Release" .Release) | nindent 12 }}
-            - {name: ESTADO_SOLO, value: {{ join "," $r.only | quote }}}
-            - {name: ESTADO_RESPALDO, value: "1"}
+            {{- $entorno | nindent 12 }}
             - {name: ESTADO_LITESTREAM, value: /opt/litestream/litestream}
-            - {name: ESTADO_RETENCION, value: {{ $r.retention | quote }}}
-            - {name: ESTADO_HILOS, value: {{ $r.threads | quote }}}
           # No está lista mientras algún cambio lleve demasiado sin subir: lo que mira la alerta.
           readinessProbe:
             exec:
@@ -134,7 +139,8 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name }}
-      app.kubernetes.io/component: respaldo
+    matchExpressions:
+      - {key: app.kubernetes.io/component, operator: In, values: [respaldo, respaldo-restaurar]}
   policyTypes: [Ingress, Egress]
   egress:
     - to:
@@ -149,6 +155,131 @@ spec:
         {{- end }}
       ports:
         - {protocol: TCP, port: 443}
+{{- with $r.restore }}
+---
+# Ensayo de restauración: `kubectl create job --from=cronjob/<nombre> <job>`. Suspendido: nunca corre solo. No reclama la
+# copia (`estado.py extraer`) y el volumen se va con el pod. Es la única definición de la restauración: el caso de disco
+# perdido la lee de aquí (k8s-orca-pocharlies scripts/restaurar-respaldo.py).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $nombre }}-restaurar
+  namespace: {{ $ns }}
+  labels:
+    {{- include "orca-pods.labels" $ | nindent 4 }}
+spec:
+  suspend: true
+  schedule: "0 0 1 1 *"
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      ttlSecondsAfterFinished: {{ .ttlSeconds }}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/instance: {{ $.Release.Name }}
+            app.kubernetes.io/component: respaldo-restaurar
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          {{- with $r.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile: {type: RuntimeDefault}
+          initContainers:
+            - name: ficheros
+              image: {{ $.Values.image.daemon.repository | quote }}
+              command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "extraer"]
+              env: &entorno
+                {{- $entorno | nindent 16 }}
+              resources: &recursos
+                requests: {cpu: 50m, memory: 512Mi}
+                limits: {memory: 4Gi}
+              securityContext: &seguro
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
+              volumeMounts: &montajes
+                - {name: home, mountPath: {{ $home | quote }}}
+                - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
+                - {name: litestream-bin, mountPath: /opt/litestream}
+            # Las réplicas de Litestream, como en el init estado-restaurar-db del daemon.
+            - name: bases
+              image: {{ $.Values.image.litestream.repository | quote }}
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  umask 077
+                  cp /usr/local/bin/litestream /opt/litestream/litestream
+                  while IFS= read -r rel; do
+                    [ -n "$rel" ] || continue
+                    db="$ESTADO_HOME/$rel"
+                    mkdir -p "$(dirname "$db")"
+                    rm -f "$db.restaurada"
+                    litestream restore -if-replica-exists -o "$db.restaurada" \
+                      "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/db/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"
+                    [ -f "$db.restaurada" ] || continue
+                    rm -f "$db-wal" "$db-shm"
+                    mv "$db.restaurada" "$db"
+                    echo "base restaurada $rel"
+                  done < "$ESTADO_HOME/.orca-pods-estado/dbs.txt"
+              env: *entorno
+              resources: *recursos
+              securityContext: *seguro
+              volumeMounts: *montajes
+          containers:
+            # Solo lee el disco: sin la credencial del S3. Con node: las bases de Orca usan funciones que el SQLite del
+            # python de la imagen no tiene (octet_length).
+            - name: comprobar
+              image: {{ $.Values.image.daemon.repository | quote }}
+              command: ["node", "-e"]
+              args:
+                - |
+                  const fs = require("node:fs"), { DatabaseSync } = require("node:sqlite")
+                  const home = process.env.ESTADO_HOME, marca = process.env.MARCA
+                  let malas = 0
+                  for (const rel of fs.readFileSync(home + "/.orca-pods-estado/dbs.txt", "utf8").split("\n").filter(Boolean)) {
+                    const db = new DatabaseSync(home + "/" + rel)
+                    const dice = db.prepare("PRAGMA integrity_check").all().map((f) => f.integrity_check)
+                    db.close()
+                    if (dice.join() !== "ok") malas++
+                    console.log(rel, fs.statSync(home + "/" + rel).size, dice.slice(0, 3).join("; "))
+                  }
+                  if (marca) {
+                    const db = new DatabaseSync(home + "/.config/orca/agent-session-domain.db")
+                    const n = db.prepare("SELECT count(*) AS n FROM journal_items WHERE instr(CAST(payload_json AS TEXT), ?) > 0 " +
+                      "OR instr(CAST(wire_json AS TEXT), ?) > 0").get(marca, marca).n
+                    db.close()
+                    if (!n) malas++
+                    console.log("mensajes de chat con la marca", n)
+                  }
+                  process.exit(malas ? 1 : 0)
+              env:
+                - {name: ESTADO_HOME, value: {{ $home | quote }}}
+                - {name: MARCA, value: {{ .mark | default "" | quote }}}
+              resources: *recursos
+              securityContext: *seguro
+              volumeMounts: *montajes
+          volumes:
+            - name: home
+              ephemeral:
+                volumeClaimTemplate:
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                    storageClassName: {{ .storageClass | quote }}
+                    resources: {requests: {storage: {{ .size | quote }}}}
+            - name: estado
+              configMap: {name: {{ $nombre }}}
+            - name: litestream-bin
+              emptyDir: {}
+{{- end }}
 {{- with $r.alert }}
 ---
 apiVersion: operator.victoriametrics.com/v1beta1

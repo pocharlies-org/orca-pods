@@ -338,6 +338,12 @@ respaldo:
   s3Cidrs: []
   retention: 48h
   threads: 2
+  # Otra base entera cuando los deltas pasan de un cuarto de la base o, si es más, de esto; nunca de la mitad de lo que
+  # queda hasta daemon.state.s3.maxBytes.
+  deltasBytes: 0
+  # {size, storageClass, ttlSeconds, mark}: CronJob suspendido del ensayo de restauración; vacío = sin él. `mark` es un
+  # texto que tiene que aparecer en algún mensaje de chat restaurado.
+  restore: {}
   resources:
     requests: {cpu: 50m, memory: 1Gi}
     limits: {cpu: "2", memory: 4Gi}

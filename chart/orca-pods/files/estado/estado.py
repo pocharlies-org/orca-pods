@@ -77,6 +77,8 @@ PARTE_BYTES = 256 * 2 ** 20  # datos por parte, sin comprimir; un fichero mayor 
 PARTE_FICHEROS = 20000
 RUTAS_POR_DELTA = 200000  # las demás, en el siguiente: acota la memoria
 DELTAS_MINIMO = 2 ** 30  # otra base cuando los deltas pasan de esto y de un cuarto de la base…
+# …o de estos bytes, si son más que ese cuarto y caben bajo el techo (la copia de respaldo, INFRA-1923).
+DELTAS_BYTES = int(os.environ.get("ESTADO_DELTAS_BYTES") or 0)
 DELTAS_NUMERO = 10000  # …o son tantos que alargan la restauración
 ESPERA_BASE = 600.0  # segundos hasta volver a intentar una base que ha fallado
 # INFRA-1923: una base cambiada este rato después de lo último que Litestream subió de ella está parada. Se mira en S3
@@ -1353,7 +1355,7 @@ class Copia:
     def renovar_base(self):
         """Empieza otra base si los deltas ya pesan demasiado."""
         base, deltas = ocupan(self.m["base"]), ocupan(self.m["deltas"])
-        tope = base // 4
+        tope = max(base // 4, DELTAS_BYTES)
         if MAX_BYTES:
             tope = min(tope, (MAX_BYTES - base) // 2)  # que quepan los deltas de mientras se hace
         if (self.hijo or self.base or time.monotonic() < self.sin_base_hasta
