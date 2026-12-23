@@ -99,6 +99,9 @@ metadata:
     app.kubernetes.io/component: respaldo
 spec:
   replicas: 1
+  # INFRA-1923: congelado. El arranque de Litestream 0.5.21 puede bloquear las bases vivas de Orca, así que ninguna
+  # fusión reinicia la copia. Un desalojo o una caída del nodo sí lo hacen. Se quita al pasar a la copia intermedia.
+  paused: true
   strategy: {type: Recreate}  # un solo escritor
   selector:
     matchLabels:

@@ -194,6 +194,7 @@ check "respaldo: el home en solo lectura" "$(n 'mountPath: "/home/orca", readOnl
 check "respaldo: escribe en las bases y el índice" "$(n 'mountPath: "/home/orca/(\.codex|\.orca-pods-estado)", subPath' "$T/resp.out")" 2
 check "respaldo: solo sale a DNS y al S3" "$(n 'ipBlock' "$T/resp.out")-$(n 'ipBlock: \{cidr: "203.0.113.7/32"\}' "$T/resp.out")" "1-1"
 check "respaldo: en su namespace" "$(n '^  namespace: viejo$' "$T/resp.out")" 3
+check "respaldo: congelado, ninguna fusión reinicia la copia" "$(n '^  paused: true$' "$T/resp.out")" 1
 check "respaldo: sin restore no hay CronJob" "$(n '^kind: CronJob$' "$T/resp.out")" 0
 r -f "$T/base.yaml" -f "$T/resp.yaml" --set respaldo.deltasBytes=40000000000 --set respaldo.restore.size=9Gi \
   --set respaldo.restore.storageClass=local-path --set respaldo.restore.ttlSeconds=60 --set respaldo.restore.mark=hola \
