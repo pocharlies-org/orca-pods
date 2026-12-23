@@ -23,7 +23,8 @@ c2="$(git -C "$T/origen" rev-parse HEAD)"
 
 alta() {
   : > "$T/out"
-  HARNESS_TEST_OUT="$T/out" HARNESS_SETUP_REPO="file://$T/origen" HARNESS_SETUP_REF="$1" bash "$SCRIPT" || return 1
+  HARNESS_TEST_OUT="$T/out" HARNESS_MANAGED_SETTINGS="$T/no-settings.json" \
+    HARNESS_SETUP_REPO="file://$T/origen" HARNESS_SETUP_REF="$1" bash "$SCRIPT" || return 1
   cat "$T/out"
 }
 check "SHA de commit: checkout de ese commit" "$(alta "$c1")" "$c1 file://$T/origen#$c1"
@@ -35,7 +36,8 @@ git -C "$T/origen" config uploadpack.allowReachableSHA1InWant true
 : > "$T/out"
 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$T/origen.insteadOf" \
   GIT_CONFIG_VALUE_0="https://github.com/pocharlies-org/charlies-harness.git" \
-  HARNESS_TEST_OUT="$T/out" HARNESS_SETUP_REPO="https://github.com/pocharlies-org/charlies-harness.git" \
+  HARNESS_TEST_OUT="$T/out" HARNESS_MANAGED_SETTINGS="$T/no-settings.json" \
+  HARNESS_SETUP_REPO="https://github.com/pocharlies-org/charlies-harness.git" \
   HARNESS_SETUP_REF="$c1" bash "$SCRIPT" || true
 src="$(cat "$T/out" | cut -d' ' -f2-)"
 check "URL github: fuente corta owner/repo#ref" "$(cat "$T/out")" "$c1 pocharlies-org/charlies-harness#$c1"
@@ -53,11 +55,40 @@ chmod +x "$T/bin/git"
 : > "$T/out"
 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$T/origen.insteadOf" \
   GIT_CONFIG_VALUE_0="https://github.com/pocharlies-org/charlies-harness.git" \
-  PATH="$T/bin:$PATH" HARNESS_TEST_OUT="$T/out" \
+  PATH="$T/bin:$PATH" HARNESS_TEST_OUT="$T/out" HARNESS_MANAGED_SETTINGS="$T/no-settings.json" \
   HARNESS_SETUP_REPO="https://github.com/pocharlies-org/charlies-harness.git" \
   HARNESS_SETUP_REF="${ms#*#}" bash "$SCRIPT" || true
 check "fuente github = repo#ref del managed-settings" "$(cat "$T/out")" "$c1 $ms"
 check "sin HARNESS_SETUP_REPO: no hace nada" \
   "$(env -u HARNESS_SETUP_REPO bash "$SCRIPT" >/dev/null 2>&1; echo $?)" 0
+# INFRA-1883: si managed-settings declara el marketplace de este repo con ref, esa es la ref del
+# alta (checkout y marketplace), aunque HARNESS_SETUP_REF traiga la vieja.
+cat > "$T/managed-settings.json" <<EOF
+{"extraKnownMarketplaces":{"charlies-harness":{"source":{"source":"github","repo":"pocharlies-org/charlies-harness","ref":"$c2"},"autoUpdate":false}}}
+EOF
+: > "$T/out"
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$T/origen.insteadOf" \
+  GIT_CONFIG_VALUE_0="https://github.com/pocharlies-org/charlies-harness.git" \
+  HARNESS_TEST_OUT="$T/out" HARNESS_MANAGED_SETTINGS="$T/managed-settings.json" \
+  HARNESS_SETUP_REPO="https://github.com/pocharlies-org/charlies-harness.git" \
+  HARNESS_SETUP_REF="$c1" bash "$SCRIPT" || true
+check "managed-settings con ref nueva manda sobre la variable vieja" "$(cat "$T/out")" \
+  "$c2 pocharlies-org/charlies-harness#$c2"
+# Sin el fichero de managed-settings: HARNESS_SETUP_REF como hasta ahora.
+: > "$T/out"
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$T/origen.insteadOf" \
+  GIT_CONFIG_VALUE_0="https://github.com/pocharlies-org/charlies-harness.git" \
+  HARNESS_TEST_OUT="$T/out" HARNESS_MANAGED_SETTINGS="$T/no-existe.json" \
+  HARNESS_SETUP_REPO="https://github.com/pocharlies-org/charlies-harness.git" \
+  HARNESS_SETUP_REF="$c1" bash "$SCRIPT" || true
+check "sin managed-settings: usa HARNESS_SETUP_REF" "$(cat "$T/out")" \
+  "$c1 pocharlies-org/charlies-harness#$c1"
+# El fichero existe y no es JSON válido: falla con un mensaje claro.
+printf '{roto' > "$T/managed-settings-roto.json"
+roto="$(HARNESS_MANAGED_SETTINGS="$T/managed-settings-roto.json" \
+  HARNESS_SETUP_REPO="https://github.com/pocharlies-org/charlies-harness.git" \
+  HARNESS_SETUP_REF="$c1" bash "$SCRIPT" 2>&1)"; rc=$?
+check "managed-settings no es JSON válido: falla" "$rc" 1
+check "managed-settings no es JSON válido: mensaje claro" "$(printf '%s' "$roto" | grep -c 'JSON válido')" 1
 echo "failures: $bad"
 exit $((bad > 0))
