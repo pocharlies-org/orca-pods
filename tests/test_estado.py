@@ -999,6 +999,19 @@ def prueba_lista_cerrada():
     assert leer("lista-respaldo")["dbs"] == ["orca/dentro.db"]
     parar(p)
 
+    # Ensayar la restauración no le quita la copia a quien la escribe.
+    p = lanzar(m)
+    escribir(home, "orca/otro", b"3")
+    esperar(lambda: "orca/otro" in rutas("lista-respaldo"), "sigue subiendo")
+    otra = casa(m, "lista-extraida", "lista-respaldo")
+    m.extraer()
+    assert open(os.path.join(otra, "orca/otro"), "rb").read() == b"3"
+    assert open(m.LISTA_DB).read().split() == ["orca/dentro.db"]
+    casa(m, "lista", "lista-respaldo")
+    escribir(home, "orca/despues", b"4")
+    esperar(lambda: "orca/despues" in rutas("lista-respaldo"), "sube tras extraer")
+    parar(p)
+
     casa(m, "lista", "lista")  # el prefijo de producción: se niega sin escribir nada
     antes = len(puts)
     p = lanzar(m)

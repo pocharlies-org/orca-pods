@@ -22,6 +22,7 @@ cuenta. Cuando los deltas pesan demasiado, un proceso aparte hace otra base sin 
   subir      copia de un home parado (un workspace que se suspende, INFRA-1794; el traslado de un home): una base
              con todo, SQLite incluidas, y suelta el lease. En un workspace con índice (INFRA-1903) sube solo lo que
              `vigilar` no llegó a subir y comprueba la copia. Su volumen se borra solo si sale.
+  extraer    como `restaurar` sobre un disco vacío, pero sin reclamar la copia: ensayo con el vigilante vivo.
   reclamar   antes de descartar un volumen (INFRA-1903): sale con error si la copia de S3 no está entera y, si lo está, la
              firma: el vigilante de ese volumen, si sigue vivo, ya no puede publicar que se está borrando.
   borrar     destroy de un workspace (INFRA-1794): con su lease, borra su copia.
@@ -987,6 +988,19 @@ def restaurar():
         marcar_restaurado()
 
 
+def extraer():
+    """INFRA-1923: abre la copia en el home sin reclamarla: ensayar la restauración no puede dejar fuera al vigilante que la
+    está escribiendo (`restaurar` la firma como suya). Deja la lista de bases para Litestream."""
+    m = leer_manifiesto()[0]
+    if not m:
+        sys.exit("estado: no hay copia en S3 ({})".format(os.environ["ESTADO_PREFIJO"]))
+    guardar_lista([])
+    abrir_copia(m)
+    guardar_lista(m["dbs"])
+    print("estado: copia extraída ({} partes, {} deltas, {} bytes)".format(
+        len(m["base"]), len(m["deltas"]), ocupan(m["base"] + m["deltas"])), flush=True)
+
+
 def subir_una_vez():
     if WORKSPACE and not marcado():
         sys.exit("estado: el home no terminó de restaurarse: no lo subo")
@@ -1496,4 +1510,4 @@ def despedir(copia):
 
 if __name__ == "__main__":
     {"restaurar": restaurar, "vigilar": vigilar, "subir": subir_una_vez, "reclamar": reclamar_entera,
-     "borrar": borrar}[sys.argv[1]]()
+     "borrar": borrar, "extraer": extraer}[sys.argv[1]]()
