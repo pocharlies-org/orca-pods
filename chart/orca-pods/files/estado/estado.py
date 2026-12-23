@@ -22,6 +22,7 @@ cuenta. Cuando los deltas pesan demasiado, un proceso aparte hace otra base sin 
   subir      copia de un home parado (un workspace que se suspende, INFRA-1794; el traslado de un home): una base
              con todo, SQLite incluidas, y suelta el lease. En un workspace con índice (INFRA-1903) sube solo lo que
              `vigilar` no llegó a subir y comprueba la copia. Su volumen se borra solo si sale.
+  extraer    como `restaurar` sobre un disco vacío, pero sin reclamar la copia: ensayo con el vigilante vivo.
   reclamar   antes de descartar un volumen (INFRA-1903): sale con error si la copia de S3 no está entera y, si lo está, la
              firma: el vigilante de ese volumen, si sigue vivo, ya no puede publicar que se está borrando.
   borrar     destroy de un workspace (INFRA-1794): con su lease, borra su copia.
@@ -33,11 +34,14 @@ Un solo escritor: se publica con el lease `<prefijo>/ficheros.lock` (If-None-Mat
 `lock.json` de Litestream), renovado mientras dura cada subida. El manifiesto se escribe además con If-Match, y
 `restaurar` lo firma antes de leerlo: un vigilante anterior que siga vivo ya no puede publicar y sale con error.
 Una copia mayor que ESTADO_MAX_BYTES no se publica y el vigilante sale con error.
+Con ESTADO_SOLO (INFRA-1923) la copia es una lista cerrada de rutas del home.
+
 Solo biblioteca estándar y curl (firma SigV4 de curl; la credencial va por stdin, nunca en argv).
 """
 
 import concurrent.futures
 import ctypes
+import datetime
 import errno
 import fnmatch
 import hashlib
@@ -75,6 +79,9 @@ RUTAS_POR_DELTA = 200000  # las demás, en el siguiente: acota la memoria
 DELTAS_MINIMO = 2 ** 30  # otra base cuando los deltas pasan de esto y de un cuarto de la base…
 DELTAS_NUMERO = 10000  # …o son tantos que alargan la restauración
 ESPERA_BASE = 600.0  # segundos hasta volver a intentar una base que ha fallado
+# INFRA-1923: una base cambiada este rato después de lo último que Litestream subió de ella está parada. Se mira en S3
+# como mucho cada tanto, al publicar ficheros: las métricas de Litestream no cuentan lo que no llega a subir.
+BASE_PARADA = 300.0
 # INFRA-1871: procesos y techo de velocidad de la copia. El chart los baja en los pods de workspace y sus
 # pods de copia (discos HDD compartidos); el daemon usa los de siempre.
 HILOS = int(os.environ.get("ESTADO_HILOS") or min(8, os.cpu_count() or 1))
@@ -88,6 +95,7 @@ FDATASYNC_MIN = 4 * 2 ** 20
 DELTAS_TANDA_BYTES = 32 * 2 ** 20
 DELTAS_TANDA_MAX = 1000
 LITESTREAM = os.environ.get("ESTADO_LITESTREAM", "")  # binario; vacío = este proceso no lo lleva (los tests)
+RETENCION = os.environ.get("ESTADO_RETENCION") or "336h"  # historial de cada base en S3
 MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo de la copia; 0 = sin techo (solo tests)
 PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT; 0 = sin límite
 LEASE_TTL = 30  # segundos, el TTL por defecto del lease de Litestream
@@ -137,6 +145,16 @@ else:
     EXCLUIR_BASE += ["*/.git/*.lock", "*/.git/objects/*tmp*"]
 _excluido = patrones(EXCLUIR_BASE + os.environ.get("ESTADO_EXCLUIR", "").split(","))
 es_db = patrones(os.environ.get("ESTADO_BASES", "").split(","))
+# INFRA-1923: lista cerrada. Con ella solo va lo que cuelga de estas rutas desde el home; lo que aparezca fuera después
+# de arrancar tampoco entra. Cada tramo admite comodines, que aquí no cruzan `/`. Vacía = todo lo no excluido.
+SOLO = [p.strip().strip("/").split("/") for p in os.environ.get("ESTADO_SOLO", "").split(",") if p.strip()]
+
+
+def en_lista(rel, es_dir):
+    """Dentro de una ruta de SOLO o, si es una carpeta, camino de una."""
+    partes = rel.split("/")
+    return not SOLO or any((es_dir or len(partes) >= len(p)) and all(map(fnmatch.fnmatchcase, partes, p))
+                           for p in SOLO)
 # Lo que solo se escribe por el final: del que ya está en S3 se sube solo el trozo nuevo.
 solo_crece = patrones([".claude/projects/*.jsonl", ".codex/sessions/*.jsonl", "*.log"])
 
@@ -157,7 +175,8 @@ def listar(d):
     """{nombre: DirEntry} de un directorio del home, sin lo excluido; vacío si ya no está, None si es ilegible."""
     try:
         with os.scandir(os.path.join(HOME, d)) as entradas:
-            return {e.name: e for e in entradas if not excluido(os.path.join(d, e.name))}
+            return {e.name: e for e in entradas if not excluido(os.path.join(d, e.name))
+                    and en_lista(os.path.join(d, e.name), e.is_dir(follow_symlinks=False))}
     except (FileNotFoundError, NotADirectoryError):
         return {}
     except PermissionError as e:
@@ -240,7 +259,7 @@ def foto_sqlite(rel):
 def admitida(rel):
     """Ni la ruta ni ninguna de las carpetas en que está son de las excluidas."""
     partes = rel.split("/")
-    return not any(excluido("/".join(partes[:i])) for i in range(1, len(partes) + 1))
+    return en_lista(rel, False) and not any(excluido("/".join(partes[:i])) for i in range(1, len(partes) + 1))
 
 
 def replicada(rel):
@@ -575,6 +594,26 @@ class Abridor:
             aviso("ERROR: {!r} restaurado con un trozo que no encaja: revisar ese fichero".format(rel))
 
 
+def bases_paradas(dbs):
+    """Las de `dbs` que han cambiado más de BASE_PARADA segundos después de su última subida a S3."""
+    subidas = {}
+    for nombre, (_, fecha) in listar_objetos("db/").items():
+        d = next((d for d in dbs if nombre.startswith("db/" + d + "/")), None)
+        cuando = datetime.datetime.fromisoformat(fecha.replace("Z", "+00:00")).timestamp()
+        subidas[d] = max(subidas.get(d, 0), cuando)
+    paradas = []
+    for d in dbs:
+        cambios = []
+        for sufijo in ("", "-wal"):
+            try:
+                cambios.append(os.stat(os.path.join(HOME, d + sufijo)).st_mtime)
+            except OSError:
+                pass
+        if cambios and max(cambios) - subidas.get(d, 0) > BASE_PARADA:
+            paradas.append(d)
+    return paradas
+
+
 def guardar_lista(dbs):
     """dbs.txt para el initContainer de Litestream. La lista viene de S3: solo rutas relativas que queden dentro del
     home (veredicto de security)."""
@@ -900,6 +939,10 @@ MARCA_RESTAURADO = PROPIO + "/restaurado"
 # proceso esté parado en una subida.
 AL_DIA = PROPIO + "/al-dia-hasta"
 RETRASO_MAXIMO = 40
+# INFRA-1923: copia de respaldo del home de un daemon ajeno. También dice hasta cuándo está al día, y solo sube a un
+# prefijo `*-respaldo`: su credencial escribe también en el de producción.
+RESPALDO = os.environ.get("ESTADO_RESPALDO") == "1"
+CON_AL_DIA = WORKSPACE or RESPALDO
 
 
 def marcado():
@@ -966,6 +1009,19 @@ def restaurar():
             raise RuntimeError("otro escritor ha publicado su copia a la vez: repito la restauración")
         Indice(nuevo=True).poner_meta(escritor=ESCRITOR)
         marcar_restaurado()
+
+
+def extraer():
+    """INFRA-1923: abre la copia en el home sin reclamarla: ensayar la restauración no puede dejar fuera al vigilante que la
+    está escribiendo (`restaurar` la firma como suya). Deja la lista de bases para Litestream."""
+    m = leer_manifiesto()[0]
+    if not m:
+        sys.exit("estado: no hay copia en S3 ({})".format(os.environ["ESTADO_PREFIJO"]))
+    guardar_lista([])
+    abrir_copia(m)
+    guardar_lista(m["dbs"])
+    print("estado: copia extraída ({} partes, {} deltas, {} bytes)".format(
+        len(m["base"]), len(m["deltas"]), ocupan(m["base"] + m["deltas"])), flush=True)
 
 
 def subir_una_vez():
@@ -1107,7 +1163,7 @@ class Cambios:
             self.dirs.pop(wd, None)
         elif nombre and wd in self.dirs:
             rel = os.path.join(self.dirs[wd], nombre)
-            if not excluido(rel):
+            if not excluido(rel) and en_lista(rel, mascara & IN_ISDIR):
                 self.anotar(rel)
                 if mascara & IN_ISDIR and mascara & (IN_CREATE | IN_MOVED_TO):
                     self.por_revisar.append(rel)
@@ -1163,16 +1219,19 @@ class Copia:
         self.avisadas = set()
         self.desde = 1.0  # segundo del cambio más viejo que puede faltar en S3; 0, ninguno. Al empezar no se sabe
         self.hasta = None  # lo último escrito en AL_DIA
+        self.paradas, self.miradas = [], time.monotonic()  # bases que Litestream no está subiendo
 
     def constar(self):
         """Pone AL_DIA según lo que falte por subir."""
-        if not WORKSPACE:
+        if not CON_AL_DIA:
             return
         if self.cambios.por_revisar or self.pendiente():
             self.desde = self.desde or time.time()
         else:
             self.desde = 0
         hasta = int(self.desde) + RETRASO_MAXIMO if self.desde else 2 ** 40
+        if self.paradas:
+            hasta = 0
         if hasta != self.hasta:
             ruta = os.path.join(HOME, AL_DIA)
             with open(ruta + ".tmp", "w") as f:
@@ -1185,6 +1244,16 @@ class Copia:
         if not self.cambios.rutas and not self.cambios.por_revisar:
             self.cambios.leer()
             self.desde = inicio
+        self.constar()
+
+    def mirar_bases(self):
+        """Tras publicar: comprueba, cada BASE_PARADA como mucho, que Litestream sigue subiendo."""
+        if not RESPALDO or time.monotonic() - self.miradas < BASE_PARADA:
+            return
+        self.miradas = time.monotonic()
+        self.paradas = bases_paradas(self.m["dbs"])
+        if self.paradas:
+            aviso("bases que Litestream no está subiendo: {}".format(", ".join(map(repr, self.paradas))))
         self.constar()
 
     def pendiente(self):
@@ -1328,10 +1397,12 @@ class Replica:
         comun = {"type": "s3", "bucket": os.environ["ESTADO_BUCKET"], "endpoint": os.environ["ESTADO_ENDPOINT"],
                  "region": os.environ["ESTADO_REGION"]}
         # Retención explícita: por defecto Litestream 0.5 guarda 24 h de historial y aquí está la única copia.
-        config = {"snapshot": {"interval": "24h", "retention": "336h"},
+        config = {"snapshot": {"interval": "24h", "retention": RETENCION},
                   "dbs": [{"path": os.path.join(HOME, d),
                            "replica": dict(comun, path="{}/db/{}".format(os.environ["ESTADO_PREFIJO"], d))}
                           for d in self.dbs]}
+        if RESPALDO:  # a nivel info escribe una línea por base y segundo
+            config["logging"] = {"level": "warn"}
         ruta = os.path.join(HOME, PROPIO, "litestream.yml")
         with open(ruta, "w") as f:
             json.dump(config, f)  # JSON es YAML
@@ -1391,6 +1462,8 @@ def abrir_copia_propia(fin=None):
 
 
 def vigilar():
+    if RESPALDO and not os.environ["ESTADO_PREFIJO"].endswith("-respaldo"):
+        sys.exit("estado: una copia de respaldo solo sube a un prefijo *-respaldo")
     # La señal es un descriptor más del select(): una subida en marcha acaba, y nada queda a medias.
     fin = os.eventfd(0)
     signal.signal(signal.SIGTERM, lambda *_: os.eventfd_write(fin, 1))
@@ -1441,6 +1514,7 @@ def atender(fin, copia, replica):
                 copia.publicar()
                 copia.publicado(inicio)
                 copia.renovar_base()
+                copia.mirar_bases()
                 replica.poner(copia.m["dbs"])
                 if copia.pendiente():  # sus eventos ya se han leído: nada más va a despertar al select
                     pendiente = time.monotonic()
@@ -1473,4 +1547,4 @@ def despedir(copia):
 
 if __name__ == "__main__":
     {"restaurar": restaurar, "vigilar": vigilar, "subir": subir_una_vez, "reclamar": reclamar_entera,
-     "borrar": borrar}[sys.argv[1]]()
+     "borrar": borrar, "extraer": extraer}[sys.argv[1]]()

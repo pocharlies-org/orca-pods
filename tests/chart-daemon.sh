@@ -166,5 +166,36 @@ for k in git-secret-prefix git-write-secret-prefix; do
   check "admisión: $k es el que exige la receta" "$(grep -cF "= \"$(datos)\${nombre}\"" "$CHART/files/recipes/k8s-lib.sh")" 1
 done
 
+# INFRA-1923: la copia de respaldo del home de otro daemon. Apagada no pinta nada; encendida, lista cerrada, sus
+# exclusiones, prefijo `<el del daemon>-respaldo` y el home en solo lectura salvo las carpetas de las bases.
+cat > "$T/resp.yaml" <<'V'
+daemon:
+  state: {exclude: [/k8s, /.netrc], s3: {prefix: prod}}
+respaldo:
+  enabled: true
+  namespace: viejo
+  claim: home-viejo
+  only: [orca, "k8s/*/.git"]
+  include: [/k8s]
+  exclude: ["*.token"]
+  writable: [.codex]
+  s3Cidrs: [203.0.113.7/32]
+V
+helm template t "$CHART" -f "$T/base.yaml" -s templates/respaldo.yaml >/dev/null 2>&1
+check "respaldo: apagado no pinta nada" "$?" 1
+r -f "$T/base.yaml" -f "$T/resp.yaml" -s templates/respaldo.yaml > "$T/resp.out"
+r -f "$T/base.yaml" -f "$T/resp.yaml" -s templates/configmaps.yaml > "$T/resp-cm.out"
+env_de() { sed -nE "s/.*name: $1, value: \"(.*)\"\}$/\1/p" "$T/resp.out"; grep -A1 -E "name: $1\$" "$T/resp.out" | sed -nE 's/^ *value: "?([^"]*)"?$/\1/p'; }
+check "respaldo: prefijo propio" "$(env_de ESTADO_PREFIJO)" "prod-respaldo"
+check "respaldo: exclusiones del daemon menos las incluidas, más las suyas" "$(env_de ESTADO_EXCLUIR)" "/.netrc,*.token"
+check "respaldo: lista cerrada" "$(env_de ESTADO_SOLO)" "orca,k8s/*/.git"
+check "respaldo: la misma lista para exportar" "$(sed -nE 's/^  solo: "(.*)"$/\1/p' "$T/resp-cm.out")" "orca,k8s/*/.git"
+check "respaldo: el home en solo lectura" "$(n 'mountPath: "/home/orca", readOnly: true' "$T/resp.out")" 1
+check "respaldo: escribe en las bases y el índice" "$(n 'mountPath: "/home/orca/(\.codex|\.orca-pods-estado)", subPath' "$T/resp.out")" 2
+check "respaldo: solo sale a DNS y al S3" "$(n 'ipBlock' "$T/resp.out")-$(n 'ipBlock: \{cidr: "203.0.113.7/32"\}' "$T/resp.out")" "1-1"
+check "respaldo: en su namespace" "$(n '^  namespace: viejo$' "$T/resp.out")" 3
+r -f "$T/base.yaml" -f "$T/resp.yaml" -s templates/daemon.yaml > "$T/con.out"
+check "respaldo: el daemon no lleva la lista cerrada" "$(n ESTADO_SOLO "$T/con.out")" 0
+
 echo "failures: $bad"
 exit $((bad > 0))

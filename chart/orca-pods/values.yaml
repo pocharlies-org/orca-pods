@@ -319,3 +319,27 @@ externalSecrets: []
 #    data:
 #      - secretKey: LITELLM_API_KEY
 #        remoteRef: {key: item-del-llavero, property: LITELLM_API_KEY}
+
+# INFRA-1923: copia continua a S3 del home de un daemon que no es de este chart (plantilla respaldo.yaml). Apagada no
+# pinta nada; `only` se publica igual en el ConfigMap del estado para quien exporte ese home una vez.
+respaldo:
+  enabled: false
+  namespace: ""
+  claim: ""
+  nodeSelector: {}
+  # Lista cerrada: rutas desde el home (cada tramo admite comodines que no cruzan `/`).
+  only: []
+  # Entradas de daemon.state.exclude que esta copia sí lleva, y las que añade.
+  include: []
+  exclude: []
+  # Carpetas del home que necesita escribir Litestream (las de las bases); el resto va en solo lectura.
+  writable: []
+  # Direcciones del endpoint S3: la única salida del pod, además del DNS.
+  s3Cidrs: []
+  retention: 48h
+  threads: 2
+  resources:
+    requests: {cpu: 50m, memory: 1Gi}
+    limits: {cpu: "2", memory: 4Gi}
+  # {for, labels, runbook}; vacío = sin regla de alerta.
+  alert: {}
