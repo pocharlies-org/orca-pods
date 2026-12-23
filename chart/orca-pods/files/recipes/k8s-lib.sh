@@ -667,6 +667,54 @@ borrar_copia() {
   echo "destroy: copia de $name en S3 borrada" >&2
 }
 
+# escribir_env_pod <pod> <projectRoot> <json>: variables de la sesión en .claude/settings.local.json del pod, que es
+# de donde las lee la guarda del rol (INFRA-1835). No pisa un fichero versionado ni sigue enlaces.
+escribir_env_pod() {
+  local pod="$1" root="$2" env_json="$3"
+  kubectl -n "$NS" exec -i "$pod" -c orca -- python3 -I - "$root" "$env_json" <<'PY'
+import json, os, subprocess, sys, tempfile
+root, env = sys.argv[1], json.loads(sys.argv[2])
+rel = ".claude/settings.local.json"
+git = lambda *a: subprocess.run(["git", "-C", root, *a], capture_output=True, text=True)
+if git("ls-files", "--error-unmatch", "--", rel).returncode == 0:
+    sys.exit(f"el repo versiona {rel}: no se pisa")
+path = os.path.join(root, rel)
+if os.path.islink(os.path.dirname(path)) or os.path.islink(path):
+    sys.exit(f"{rel} es un enlace: no se escribe")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+data = json.load(open(path)) if os.path.exists(path) else {}
+data.setdefault("env", {}).update(env)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))   # 0600, y no sigue un enlace puesto de antemano
+with os.fdopen(fd, "w") as out:
+    json.dump(data, out, indent=2)
+os.replace(tmp, path)
+exclude = os.path.join(root, git("rev-parse", "--git-path", "info/exclude").stdout.strip())
+os.makedirs(os.path.dirname(exclude), exist_ok=True)
+with open(exclude, "a+") as out:
+    out.seek(0)
+    if rel not in out.read().splitlines():
+        out.write(f"\n{rel}\n")
+PY
+}
+
+# preparar_rol_pod <pod> <projectRoot> (INFRA-1884): con rol, el pod queda listo antes de que nadie abra un chat en
+# él: las cuatro variables, la credencial Jira de su cuenta, gh y git. Si falta algo, la receta falla y dice qué.
+preparar_rol_pod() {
+  local pod="$1" root="$2" env_json falta
+  [ -n "${ORCA_PODS_JIRA_ROLE:-}" ] || return 0
+  env_json="$(jq -cn --arg rol "$ORCA_PODS_JIRA_ROLE" --arg cuenta "$J_CUENTA" \
+    '{JIRA_ROL: $rol, JIRA_CUENTA: $cuenta, COMPANY_AGENT: ("company-" + $rol), COMPANY_SESION: "1"}')"
+  escribir_env_pod "$pod" "$root" "$env_json" || die "falta en el pod: las variables del rol (no se pudo escribir $root/.claude/settings.local.json)"
+  falta="$(kubectl -n "$NS" exec "$pod" -c orca -- sh -c '
+    for programa in gh git; do command -v "$programa" >/dev/null 2>&1 || printf "%s " "$programa"; done
+    for variable in JIRA_ROL JIRA_CUENTA COMPANY_AGENT COMPANY_SESION; do
+      jq -e --arg v "$variable" ".env[\$v] // empty" "$1/.claude/settings.local.json" >/dev/null 2>&1 || printf "%s " "$variable"
+    done
+    test -s "$HOME/.company/jira/roles/$2/api.token" || printf "Secret-de-Jira-de-la-cuenta-%s " "$2"
+  ' sh "$root" "$J_CUENTA")" || die "falta en el pod: no se pudo comprobar su preparación"
+  [ -z "$falta" ] || die "falta en el pod: ${falta% }"
+}
+
 # svc_jira_anotaciones <nombre>: la pareja rol/cuenta que el Service guarda (sobrevive al suspender en
 # local-path). 0 = existe con las dos claves (aunque estén vacías), 1 = no existe, 2 = existe sin ambas.
 # Un error de la API no es «no existe»: muere para que create/resume no sigan a ciegas.
@@ -833,7 +881,11 @@ pod_manifest() {
   if [ -n "${ORCA_PODS_JIRA_ROLE:-}" ]; then
     env_extra="${env_extra}
         - name: JIRA_AGENT_IDENTITY
-          value: \"strict\""
+          value: \"strict\"
+        - name: ORCA_PODS_ROL
+          value: \"${ORCA_PODS_JIRA_ROLE}\"
+        - name: ORCA_PODS_CUENTA
+          value: \"${J_CUENTA}\""
     local cuenta vol propia="$J_CUENTA"
     for cuenta in "$propia" $(jira_extra "$propia"); do
       jira_resolver "$cuenta"
@@ -1125,12 +1177,24 @@ reuse_or_recreate() {
   return 1
 }
 
+# Lo que el contenedor de la sesión dejó dicho al morir (in-pod-setup.sh), para el error de la receta.
+motivo_arranque() {
+  local motivo
+  motivo="$(kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.containerStatuses[?(@.name=="orca")].lastState.terminated.message}' 2>/dev/null)" || return 0
+  [ -z "$motivo" ] || printf ': %s' "$motivo"
+}
+
+# wait_ready <pod> [apertura nueva: lo que creó esta ejecución se retira si el pod no cabe]
 wait_ready() {
-  local name="$1" init_timeout="${ORCA_PODS_INIT_TIMEOUT:-3600}" ready_timeout="${ORCA_PODS_READY_TIMEOUT:-300}" contenedores=orca c
-  # Primero que el pod quepa (Pending no llega nunca a Initialized): PodScheduled con el plazo de siempre.
-  kubectl -n "$NS" wait --for=condition=PodScheduled "pod/$name" --timeout="${ready_timeout}s" || {
+  local name="$1" nuevo="${2:-}" init_timeout="${ORCA_PODS_INIT_TIMEOUT:-3600}" ready_timeout="${ORCA_PODS_READY_TIMEOUT:-300}" contenedores=orca c motivo
+  # Primero que el pod quepa (Pending no llega nunca a Initialized). Un pod que cabe se coloca en segundos.
+  kubectl -n "$NS" wait --for=condition=PodScheduled "pod/$name" --timeout="${ORCA_PODS_SCHEDULED_TIMEOUT:-60}s" || {
+    motivo="$(kubectl -n "$NS" get pod "$name" -o jsonpath='{.status.conditions[?(@.type=="PodScheduled")].message}' 2>/dev/null)" || motivo=""
     kubectl -n "$NS" describe "pod/$name" >&2
-    die "el pod $name no quedó PodScheduled"
+    # Sin borrarlo arrancaría solo cuando hubiera sitio, sin nadie esperándolo.
+    kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
+    [ -z "$nuevo" ] || kubectl -n "$NS" delete service,pvc "$name" --ignore-not-found --wait=false
+    die "el pod $name no quedó PodScheduled${motivo:+: $motivo}"
   }
   # Un volumen local restaura la copia de S3 en el initContainer `restaurar`: a 20 MB/s un home grande tarda
   # mucho más que el plazo de Ready. Initialized con su plazo y después los contenedores con el de siempre.
@@ -1144,14 +1208,14 @@ wait_ready() {
     for c in $contenedores; do
       kubectl -n "$NS" wait --for=jsonpath="{.status.containerStatuses[?(@.name==\"$c\")].ready}"=true "pod/$name" --timeout="${ready_timeout}s" || {
         kubectl -n "$NS" describe "pod/$name" >&2
-        die "el contenedor $c del pod $name no quedó Ready"
+        die "el contenedor $c del pod $name no quedó Ready$(motivo_arranque "$name")"
       }
     done
     return 0
   fi
   kubectl -n "$NS" wait --for=condition=Ready "pod/$name" --timeout="${ready_timeout}s" || {
     kubectl -n "$NS" describe "pod/$name" >&2
-    die "el pod $name no quedó Ready"
+    die "el pod $name no quedó Ready$(motivo_arranque "$name")"
   }
 }
 

@@ -32,6 +32,28 @@ else
 fi
 
 wait "$alta"
+# INFRA-1884: con rol, Orca solo arranca si la cuenta Jira es la que el registro del harness da a ese rol.
+no_arranca() {
+  echo "cuenta Jira: $1" >&2
+  { echo "cuenta Jira: $1" >/dev/termination-log; } 2>/dev/null || true
+  exit 1
+}
+if [ -n "${ORCA_PODS_ROL:-}" ]; then
+  esperada="$(python3 -I - "$HOME/.claude/plugins/installed_plugins.json" "$ORCA_PODS_ROL" <<'PY'
+import json, sys
+
+with open(sys.argv[1]) as f:
+    plugin = json.load(f)["plugins"]["harness@charlies-harness"][0]["installPath"]
+sys.path.insert(0, plugin + "/bin")
+import registro_roles
+
+print(registro_roles.cuentas().get(sys.argv[2], ""))
+PY
+)" || no_arranca "no se pudo leer el registro de roles del harness para el rol $ORCA_PODS_ROL"
+  [ -n "$esperada" ] || no_arranca "el registro de roles del harness no conoce el rol $ORCA_PODS_ROL"
+  [ "$esperada" = "${ORCA_PODS_CUENTA:-}" ] \
+    || no_arranca "el rol $ORCA_PODS_ROL usa la cuenta $esperada, no ${ORCA_PODS_CUENTA:-ninguna}"
+fi
 # Sin estos dos, un Claude recién instalado se para en el primer arranque y ningún worker recibe su tarea.
 claude_json="$HOME/.claude.json"
 [ -s "$claude_json" ] || echo '{}' >"$claude_json"

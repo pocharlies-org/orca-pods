@@ -27,6 +27,8 @@ un pod por workspace»).
 - `chart/orca-pods/files/recipes/` — los scripts de la receta (contrato de Orca: `create`,
   `suspend`, `resume`, `destroy` + `in-pod-setup.sh` + `k8s-lib.sh`). stdout reservado al JSON de
   la receta. Sin valores de clúster: leen `env.sh` (ConfigMap del chart) y el state file del proyecto.
+  Con rol, `create` deja el pod listo antes de devolver (INFRA-1884): las variables del rol en
+  `.claude/settings.local.json`, la credencial Jira de su cuenta, `gh` y `git`; si falta algo, falla y dice qué.
   `orca-pod.sh` (INFRA-1835) es la entrada por orden, sin la interfaz de Orca (que solo ofrece recetas a
   proyectos locales del escritorio): `abrir` = `create` + `environment add` + `repo add` en el pod (+ `--env` al
   `settings.local.json` del pod) y `cerrar` = `destroy` + `environment rm`. Lo llama `abrir-sesion` (Charlies
@@ -216,7 +218,8 @@ un pod por workspace»).
   `mac-dedicated-only` de k8s-infra. El tope de pods por nodo (`workspace.maxPodsPerNode`, sin panel
   de Macs) se comprueba antes de crear nada en el nodo destino (`nodeSite` o hostname del
   nodeSelector): al alcanzarlo falla con cuántos hay y qué hacer, sin dejar pod Pending ni PVC.
-  `wait_ready` espera `PodScheduled` 300 s, y en volumen local `Initialized` hasta 3600 s y después 300 s a los contenedores de la sesión;
+  `wait_ready` espera `PodScheduled` 60 s (`ORCA_PODS_SCHEDULED_TIMEOUT`; si vence, borra el pod y, en una apertura sin Service ni PVC previos, también estos),
+  y en volumen local `Initialized` hasta 3600 s y después 300 s a los contenedores de la sesión;
   `correr_estado` espera la copia hasta 3600 s. Los pods de workspace llevan la reserva de memoria de 1Gi,
   `priorityClassName` y `limits.cpu` de los values; la copia a S3 (`ws_s3_env`: `restaurar`, `copiar` y los pods de una vez) lleva
   `ESTADO_HILOS` (`workspace.s3Threads`, 1 por defecto) y `ESTADO_LIMITE` (`workspace.s3RateLimit`,
@@ -252,7 +255,8 @@ resto (`tests/git-credential-helper.sh`). `values.jira` da la credencial Jira po
 pod abierto con `--env JIRA_ROL=<rol> --env JIRA_CUENTA=<cuenta>` monta solo el Secret de su cuenta
 (`accounts`; el mapa rol→cuenta lo resuelve `abrir-sesion` con `registro_roles.cuentas()`, sin tabla
 duplicada en values) en `~/.company/jira/roles/<cuenta>` con 0400 y `JIRA_AGENT_IDENTITY=strict`; sin rol
-nada. La excepción es `jira.extraAccounts` (INFRA-1916): el pod de una cuenta monta además las de su lista, cada
+nada. Con rol, `in-pod-setup.sh` no arranca Orca si la cuenta no es la que `registro_roles.cuentas()` del harness
+instalado en el pod da a ese rol, o si el registro no se puede leer (INFRA-1884). La excepción es `jira.extraAccounts` (INFRA-1916): el pod de una cuenta monta además las de su lista, cada
 una en su volumen y solo en el contenedor de la sesión. En la casa, `maker: [qa, architect]`, para que su sesión
 lance a qa y architect y cada uno suba su dictamen con su cuenta; la admisión del clúster no admite otra. El maker
 puede, saltándose la guarda, leer esos tokens (riesgo aceptado por security: son solo de Jira). Las anotaciones `orca-pods/jira-role` y `orca-pods/jira-cuenta` del Service (siempre, vacías si no
