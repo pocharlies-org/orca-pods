@@ -105,5 +105,23 @@ pod() { # <casa> <ref>: in-pod-setup.sh hasta `orca-ide serve`, que aquí siempr
 }
 check "alta lenta: Orca espera a que termine" "$(pod bien lenta) $(cat "$T/bien/serve")" "falla despues"
 check "alta que falla: el pod no arranca Orca" "$(pod mal no-existe) $([ -e "$T/mal/serve" ] && echo arranca || echo no-arranca)" "falla no-arranca"
+# INFRA-1884: con rol, Orca solo arranca si el registro del harness instalado da esa cuenta a ese rol.
+rol() { # <casa> <rol> <cuenta> <registro roto: 0|1>
+  local plugin="$T/$1/plugin"
+  mkdir -p "$plugin/bin" "$T/$1/.claude/plugins"
+  printf '{"plugins":{"harness@charlies-harness":[{"installPath":"%s"}]}}' "$plugin" >"$T/$1/.claude/plugins/installed_plugins.json"
+  if [ "$4" = 0 ]; then
+    printf 'def cuentas():\n    return {"devops": "maker"}\n' >"$plugin/bin/registro_roles.py"
+  else
+    printf 'raise RuntimeError("roto")\n' >"$plugin/bin/registro_roles.py"
+  fi
+  env -u ORCA_PODS_PANEL_URL HOME="$T/$1" PATH="$T/pod-bin:$PATH" REPO_URL="" REPO_REF=main ORCA_PODS_PORT=1 PAIRING_ADDRESS=x \
+    HARNESS_SETUP_REPO= ORCA_PODS_ROL="$2" ORCA_PODS_CUENTA="$3" bash "$(dirname "$SCRIPT")/in-pod-setup.sh" >/dev/null 2>"$T/$1/err"
+  printf '%s %s' "$([ -e "$T/$1/serve" ] && echo arranca || echo no-arranca)" "$(sed -n 's/^cuenta Jira: //p' "$T/$1/err")"
+}
+check "rol con su cuenta: arranca" "$(rol propia devops maker 0)" "arranca "
+check "rol con la cuenta de otro: no arranca" "$(rol ajena devops qa 0)" "no-arranca el rol devops usa la cuenta maker, no qa"
+check "rol que el registro no conoce: no arranca" "$(rol raro inventado maker 0)" "no-arranca el registro de roles del harness no conoce el rol inventado"
+check "registro ilegible: no arranca" "$(rol roto devops maker 1)" "no-arranca no se pudo leer el registro de roles del harness para el rol devops"
 echo "failures: $bad"
 exit $((bad > 0))

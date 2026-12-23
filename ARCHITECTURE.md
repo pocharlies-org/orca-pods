@@ -254,7 +254,8 @@ resto (`tests/git-credential-helper.sh`). `values.jira` da la credencial Jira po
 pod abierto con `--env JIRA_ROL=<rol> --env JIRA_CUENTA=<cuenta>` monta solo el Secret de su cuenta
 (`accounts`; el mapa rol→cuenta lo resuelve `abrir-sesion` con `registro_roles.cuentas()`, sin tabla
 duplicada en values) en `~/.company/jira/roles/<cuenta>` con 0400 y `JIRA_AGENT_IDENTITY=strict`; sin rol
-nada. La excepción es `jira.extraAccounts` (INFRA-1916): el pod de una cuenta monta además las de su lista, cada
+nada. Con rol, `in-pod-setup.sh` no arranca Orca si la cuenta no es la que `registro_roles.cuentas()` del harness
+instalado en el pod da a ese rol, o si el registro no se puede leer (INFRA-1884). La excepción es `jira.extraAccounts` (INFRA-1916): el pod de una cuenta monta además las de su lista, cada
 una en su volumen y solo en el contenedor de la sesión. En la casa, `maker: [qa, architect]`, para que su sesión
 lance a qa y architect y cada uno suba su dictamen con su cuenta; la admisión del clúster no admite otra. El maker
 puede, saltándose la guarda, leer esos tokens (riesgo aceptado por security: son solo de Jira). Las anotaciones `orca-pods/jira-role` y `orca-pods/jira-cuenta` del Service (siempre, vacías si no

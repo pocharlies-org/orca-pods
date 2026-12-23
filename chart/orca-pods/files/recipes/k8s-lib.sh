@@ -881,7 +881,11 @@ pod_manifest() {
   if [ -n "${ORCA_PODS_JIRA_ROLE:-}" ]; then
     env_extra="${env_extra}
         - name: JIRA_AGENT_IDENTITY
-          value: \"strict\""
+          value: \"strict\"
+        - name: ORCA_PODS_ROL
+          value: \"${ORCA_PODS_JIRA_ROLE}\"
+        - name: ORCA_PODS_CUENTA
+          value: \"${J_CUENTA}\""
     local cuenta vol propia="$J_CUENTA"
     for cuenta in "$propia" $(jira_extra "$propia"); do
       jira_resolver "$cuenta"
@@ -1173,6 +1177,13 @@ reuse_or_recreate() {
   return 1
 }
 
+# Lo que el contenedor de la sesión dejó dicho al morir (in-pod-setup.sh), para el error de la receta.
+motivo_arranque() {
+  local motivo
+  motivo="$(kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.containerStatuses[?(@.name=="orca")].lastState.terminated.message}' 2>/dev/null)" || return 0
+  [ -z "$motivo" ] || printf ': %s' "$motivo"
+}
+
 wait_ready() {
   local name="$1" init_timeout="${ORCA_PODS_INIT_TIMEOUT:-3600}" ready_timeout="${ORCA_PODS_READY_TIMEOUT:-300}" contenedores=orca c
   # Primero que el pod quepa (Pending no llega nunca a Initialized): PodScheduled con el plazo de siempre.
@@ -1192,14 +1203,14 @@ wait_ready() {
     for c in $contenedores; do
       kubectl -n "$NS" wait --for=jsonpath="{.status.containerStatuses[?(@.name==\"$c\")].ready}"=true "pod/$name" --timeout="${ready_timeout}s" || {
         kubectl -n "$NS" describe "pod/$name" >&2
-        die "el contenedor $c del pod $name no quedó Ready"
+        die "el contenedor $c del pod $name no quedó Ready$(motivo_arranque "$name")"
       }
     done
     return 0
   fi
   kubectl -n "$NS" wait --for=condition=Ready "pod/$name" --timeout="${ready_timeout}s" || {
     kubectl -n "$NS" describe "pod/$name" >&2
-    die "el pod $name no quedó Ready"
+    die "el pod $name no quedó Ready$(motivo_arranque "$name")"
   }
 }
 
