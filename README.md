@@ -110,8 +110,9 @@ que lee el token de lectura o de escritura del proyecto en cada uso (`gh pr crea
 
 Con `panel.url` y `panel.tokenFile`, cada pod de workspace sirve al panel de la casa las sesiones de Claude que viven en
 su disco: descarga el exportador del propio panel (`<url>/exportador.py`) y lo deja en el puerto `exportador` (19915),
-que es por el que el panel descubre el pod. El token es propio de cada pod (HMAC-SHA256 del compartido con su nombre): el
-compartido se queda en el daemon. Si el panel no contesta, la sesión arranca igual. Sin `panel.url` no se expone nada.
+que es por el que el panel descubre el pod. El token es propio de cada pod (HMAC-SHA256 del compartido con su nombre) y
+no sale del daemon, como el compartido: el pod solo lleva su SHA-256. Si el panel no contesta, la sesión arranca igual.
+Sin `panel.url` no se expone nada.
 
 ## Prueba en esta casa
 
