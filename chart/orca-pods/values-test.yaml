@@ -5,8 +5,8 @@
 image:
   daemon:
     # Imagen del servidor Orca que construye k8s-orca-pocharlies (su build.yml). INFRA-1884: imagen de prueba
-    # de la rama del fork (tag infra1884-prueba19, run 51376345406), solo para esta instancia.
-    repository: harbor.lan.e-dani.com/homelab/orca@sha256:504fc1856b59599301e62a9928a29e9e217df1fcb4a46401947726d95494f856
+    # de la rama del fork (tag infra1884-prueba26, run 51396024123), solo para esta instancia.
+    repository: harbor.lan.e-dani.com/homelab/orca@sha256:ed8419c565801ae9a0095ceebcb0cd3f8dd858343fa03c99aebec1ec1ccc02a2
   workspace:
     # Imagen de este repo (su build.yml): run 51287459872 sobre a2f2614 (tag keep-9cd6f282f1de), amd64+arm64.
     repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:9cd6f282f1de93d1fb44afd35cc827473e799a8cbcc41fa72ec279cfc986a5ef
@@ -30,6 +30,10 @@ storage:
 
 daemon:
   homeSize: 40Gi
+  # INFRA-1884: aquí no se monta la credencial cto; el chat nuevo de la app entra como devops.
+  extraEnv:
+    - name: ORCA_POD_CHAT_ROLE
+      value: devops
   # INFRA-1774 (decisión de Dani, 14-12): estado en disco local + S3 de OVH, sin PVC Longhorn.
   # Sembrado desde home-orca-pods-test-daemon-0 el 14-12 (23:32Z); el PVC queda Retain como vuelta
   # atrás y ya no se monta (cada montaje por la WAN tardaba ~10 min).
