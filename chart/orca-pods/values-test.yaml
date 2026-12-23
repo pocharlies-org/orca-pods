@@ -5,8 +5,8 @@
 image:
   daemon:
     # Imagen del servidor Orca que construye k8s-orca-pocharlies (su build.yml). INFRA-1884: imagen de prueba
-    # de la rama del fork (tag infra1884-prueba31, run 51441841058), solo para esta instancia.
-    repository: harbor.lan.e-dani.com/homelab/orca@sha256:642f8c0b672ebb90a4e72e820b627a1fb9f30ce3f39d7159eef5c9fd861bc8b4
+    # de la rama del fork (tag infra1884-prueba33, run 51451964674), solo para esta instancia.
+    repository: harbor.lan.e-dani.com/homelab/orca@sha256:719018a48c00366716b483f73c7442c623388fc60c0659c0832b142c12b9af6c
   workspace:
     # Imagen de este repo (su build.yml): run 51287459872 sobre a2f2614 (tag keep-9cd6f282f1de), amd64+arm64.
     repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:9cd6f282f1de93d1fb44afd35cc827473e799a8cbcc41fa72ec279cfc986a5ef
