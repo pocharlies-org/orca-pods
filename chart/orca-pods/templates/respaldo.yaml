@@ -318,6 +318,113 @@ spec:
             - name: litestream-bin
               emptyDir: {}
 {{- end }}
+{{- with $r.replicaCheck }}
+---
+# Ensayo de la réplica de Litestream sin tocar la copia: `kubectl create job --from=cronjob/<nombre> <job>`. Restaura solo
+# las bases en un volumen aparte y las comprueba (`integrity_check` y filas contra la viva). Suspendido: nunca corre solo.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $nombre }}-replica
+  namespace: {{ $ns }}
+  labels:
+    {{- include "orca-pods.labels" $ | nindent 4 }}
+spec:
+  suspend: true
+  schedule: "0 0 1 1 *"
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 7200
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/instance: {{ $.Release.Name }}
+            app.kubernetes.io/component: respaldo-restaurar
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          {{- with $r.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile: {type: RuntimeDefault}
+          initContainers:
+            - name: lista
+              image: {{ $.Values.image.daemon.repository | quote }}
+              command: ["env", "ESTADO_HOME=/copia", "python3", "-I", "-c", "import sys; sys.path.insert(0, '/opt/orca-pods/estado'); import estado as e; e.guardar_lista(e.leer_manifiesto()[0]['dbs'])"]
+              env: &entorno
+                {{- $entorno | nindent 16 }}
+              resources: &recursos
+                requests: {cpu: 50m, memory: 512Mi}
+                limits: {memory: 4Gi}
+              securityContext: &seguro
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
+              volumeMounts: &montajes
+                - {name: copia, mountPath: /copia}
+                - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
+                - {name: tmp, mountPath: /tmp}
+            - name: bases
+              image: {{ $litestream | quote }}
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -u
+                  umask 077
+                  mal=0
+                  while IFS= read -r rel; do
+                    [ -n "$rel" ] || continue
+                    mkdir -p "$(dirname "/copia/$rel")"
+                    antes=$(date +%s)
+                    if litestream restore -o "/copia/$rel" \
+                      "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${ESTADO_REPLICAS}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"; then
+                      echo "base restaurada $rel en $(($(date +%s) - antes)) s"
+                    else
+                      echo "NO restaura $rel"; mal=$((mal + 1))
+                    fi
+                  done < /copia/.orca-pods-estado/dbs.txt
+                  # La que no restaura sale como FALTA en el paso que comprueba, que es el que falla el Job.
+                  echo "sin restaurar: $mal"
+              env: *entorno
+              resources: *recursos
+              securityContext: *seguro
+              volumeMounts: *montajes
+          containers:
+            # Sin la credencial del S3.
+            - name: comprobar
+              image: {{ $.Values.image.daemon.repository | quote }}
+              command: ["node", "-e"]
+              args:
+                - {{ include "orca-pods.comprobarBases" $ | quote }}
+              env:
+                - {name: ESTADO_HOME, value: /copia}
+                - {name: VIVA, value: {{ $home | quote }}}
+              resources: *recursos
+              securityContext: *seguro
+              volumeMounts:
+                - {name: copia, mountPath: /copia}
+                - {name: home, mountPath: {{ $home | quote }}, readOnly: true}
+                {{- range $r.writable }}
+                - {name: home, mountPath: {{ printf "%s/%s" $home . | quote }}, subPath: {{ . | quote }}}
+                {{- end }}
+          volumes:
+            - name: home
+              persistentVolumeClaim:
+                claimName: {{ $r.claim }}
+            - name: copia
+              emptyDir: {sizeLimit: {{ required "respaldo.replicaCheck.size es obligatorio" .size | quote }}}
+            - name: estado
+              configMap: {name: {{ $nombre }}}
+            - name: tmp
+              emptyDir: {sizeLimit: 8Gi}
+{{- end }}
 {{- with $r.photo }}
 ---
 # Foto diaria de las bases con la API de copia de SQLite, mientras Litestream no esté comprobado: se sube, se baja de S3
@@ -359,7 +466,9 @@ spec:
           initContainers:
             - name: foto
               image: {{ $.Values.image.daemon.repository | quote }}
-              command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "foto"]
+              # `keep` entra por aquí y no por estado.py: cambiar el script reinicia la copia continua, y su arranque puede
+              # bloquear las bases vivas (INFRA-1923).
+              command: ["python3", "-I", "-c", "import sys; sys.path.insert(0, '/opt/orca-pods/estado'); import estado as e; e.FOTOS_GUARDAR = {{ .keep | default 3 | int }}; e.foto()"]
               env:
                 {{- $entorno | nindent 16 }}
                 - {name: ESTADO_FOTO_WAL_MAX, value: {{ .walMaxBytes | int64 | quote }}}

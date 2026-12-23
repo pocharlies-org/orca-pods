@@ -234,6 +234,22 @@ r -f "$T/base.yaml" -f "$T/resp.yaml" --set respaldo.replicas=db2 --set respaldo
   -s templates/respaldo.yaml > "$T/db2.out"
 check "respaldo: imagen propia de Litestream en la copia y en la restauración" "$(n 'image: "otra:1"' "$T/db2.out")" 2
 check "respaldo: la restauración lee de la carpeta configurada" "$(n 'ESTADO_PREFIJO\}/\$\{ESTADO_REPLICAS\}/' "$T/db2.out")" 1
+r -f "$T/base.yaml" -f "$T/resp.yaml" --set "respaldo.photo.schedule=30 */6 * * *" --set respaldo.photo.size=9Gi \
+  --set respaldo.photo.walMaxBytes=2000000000 --set respaldo.photo.keep=9 --set respaldo.replicaCheck.size=9Gi \
+  -s templates/respaldo.yaml > "$T/rep.out"
+cat > "$T/rep.py" <<'P'
+import sys, yaml
+def docs(f): return [d for d in yaml.safe_load_all(open(f)) if d]
+sin, con = docs(sys.argv[1]), docs(sys.argv[2])
+dep = lambda l: next(d for d in l if d["kind"] == "Deployment")
+crons = {d["metadata"]["name"].rsplit("-", 1)[1]: d["spec"]["jobTemplate"]["spec"]["template"]["spec"] for d in con if d["kind"] == "CronJob"}
+pasos = crons["replica"]["initContainers"] + crons["replica"]["containers"]
+print(dep(sin) == dep(con))
+print(" ".join(p["name"] for p in pasos), "LITESTREAM_SECRET_ACCESS_KEY" in [e["name"] for e in pasos[-1]["env"]])
+print("FOTOS_GUARDAR = 9" in crons["foto"]["initContainers"][0]["command"][-1])
+P
+check "respaldo: la foto y el ensayo de la réplica no cambian el Deployment, y comprobar va sin la credencial" \
+  "$(python3 "$T/rep.py" "$T/resp.out" "$T/rep.out" | tr '\n' '|')" "True|lista bases comprobar False|True|"
 r -f "$T/base.yaml" -f "$T/resp.yaml" -s templates/daemon.yaml > "$T/con.out"
 check "respaldo: el daemon no lleva la lista cerrada" "$(n ESTADO_SOLO "$T/con.out")" 0
 
