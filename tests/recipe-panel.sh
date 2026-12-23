@@ -20,6 +20,9 @@ touch "$T/kubeconfig"; echo '{}' > "$T/state.json"; echo compartido > "$T/token"
 export ORCA_PODS_KUBECONFIG="$T/kubeconfig" ORCA_PODS_ENV="$T/env.sh" ORCA_PODS_STATE_FILE="$T/state.json"
 pod() { ( . "$R/k8s-lib.sh"; exec 1>&3; ORCA_PODS_PANEL_URL="$1" ORCA_PODS_PANEL_TOKEN_FILE="$2" pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null; }
 check "sin panel: el pod no declara nada" "$(pod '' '' | grep -cE 'exportador|PANEL')" 0
+check "readiness: cada 1 s, y 15 fallos antes de salir del Service (INFRA-1913)" \
+  "$(pod '' '' | sed -n '/^      readinessProbe:$/,/^      livenessProbe:$/p' | grep -E 'periodSeconds|failureThreshold' | tr -d ' ' | paste -sd' ')" \
+  "periodSeconds:1 failureThreshold:15"
 pod http://panel:1 "$T/token" > "$T/pod"
 check "con panel: el puerto por el que lo descubre" "$(grep -A1 'name: exportador$' "$T/pod" | tail -1 | tr -d ' ')" containerPort:19915
 suyo="$(printf n1 | openssl dgst -sha256 -hmac compartido | sed 's/.* //')"

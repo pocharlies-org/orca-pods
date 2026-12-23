@@ -1025,11 +1025,13 @@ ${prio_yaml}${sc_yaml}
       ports:
         - name: ws
           containerPort: ${port}${p_port}
-      # INFRA-1913: cada segundo desde el arranque: `wait_ready` sigue en cuanto Orca escucha.
+      # INFRA-1913: cada segundo desde el arranque: `wait_ready` sigue en cuanto Orca escucha. Con 15 fallos, un pod
+      # ocupado aguanta los mismos 15 s sin contestar antes de salir del Service.
       readinessProbe:
         tcpSocket:
           port: ws
         periodSeconds: 1
+        failureThreshold: 15
       livenessProbe:
         tcpSocket:
           port: ws
