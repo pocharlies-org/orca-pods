@@ -90,5 +90,20 @@ roto="$(HARNESS_MANAGED_SETTINGS="$T/managed-settings-roto.json" \
   HARNESS_SETUP_REF="$c1" bash "$SCRIPT" 2>&1)"; rc=$?
 check "managed-settings no es JSON válido: falla" "$rc" 1
 check "managed-settings no es JSON válido: mensaje claro" "$(printf '%s' "$roto" | grep -c 'JSON válido')" 1
+# INFRA-1913: in-pod-setup.sh hace el alta a la vez que el repo, y Orca solo arranca cuando el alta ha salido bien.
+git -C "$T/origen" checkout -q -b lenta
+printf '#!/bin/sh\nsleep 1\n: > "$HOME/alta-hecha"\n' > "$T/origen/alta.sh"
+git -C "$T/origen" -c user.name=t -c user.email=t@t commit -q -am lenta
+mkdir -p "$T/pod-bin"
+printf '#!/bin/sh\n[ -e "$HOME/alta-hecha" ] && echo despues > "$HOME/serve" || echo antes > "$HOME/serve"\nexit 1\n' > "$T/pod-bin/orca-ide"
+chmod +x "$T/pod-bin/orca-ide"
+pod() { # <casa> <ref>: in-pod-setup.sh hasta `orca-ide serve`, que aquí siempre falla
+  mkdir -p "$T/$1"
+  env -u ORCA_PODS_PANEL_URL HOME="$T/$1" PATH="$T/pod-bin:$PATH" REPO_URL="" REPO_REF=main ORCA_PODS_PORT=1 PAIRING_ADDRESS=x \
+    HARNESS_MANAGED_SETTINGS="$T/no-settings.json" HARNESS_SETUP_REPO="file://$T/origen" HARNESS_SETUP_REF="$2" \
+    bash "$(dirname "$SCRIPT")/in-pod-setup.sh" >/dev/null 2>&1 && echo sale-bien || echo falla
+}
+check "alta lenta: Orca espera a que termine" "$(pod bien lenta) $(cat "$T/bien/serve")" "falla despues"
+check "alta que falla: el pod no arranca Orca" "$(pod mal no-existe) $([ -e "$T/mal/serve" ] && echo arranca || echo no-arranca)" "falla no-arranca"
 echo "failures: $bad"
 exit $((bad > 0))
