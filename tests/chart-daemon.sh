@@ -194,6 +194,25 @@ check "respaldo: el home en solo lectura" "$(n 'mountPath: "/home/orca", readOnl
 check "respaldo: escribe en las bases y el índice" "$(n 'mountPath: "/home/orca/(\.codex|\.orca-pods-estado)", subPath' "$T/resp.out")" 2
 check "respaldo: solo sale a DNS y al S3" "$(n 'ipBlock' "$T/resp.out")-$(n 'ipBlock: \{cidr: "203.0.113.7/32"\}' "$T/resp.out")" "1-1"
 check "respaldo: en su namespace" "$(n '^  namespace: viejo$' "$T/resp.out")" 3
+check "respaldo: sin restore no hay CronJob" "$(n '^kind: CronJob$' "$T/resp.out")" 0
+r -f "$T/base.yaml" -f "$T/resp.yaml" --set respaldo.deltasBytes=40000000000 --set respaldo.restore.size=9Gi \
+  --set respaldo.restore.storageClass=local-path --set respaldo.restore.ttlSeconds=60 --set respaldo.restore.mark=hola \
+  -s templates/respaldo.yaml > "$T/rest.out"
+check "respaldo: restauración suspendida y con volumen que se va con el pod" "$(n 'suspend: true|ephemeral:|storage: "9Gi"' "$T/rest.out")" 3
+check "respaldo: el umbral de deltas" "$(n 'name: ESTADO_DELTAS_BYTES, value: "40000000000"' "$T/rest.out")" 2
+helm template t "$CHART" -f "$T/base.yaml" -f "$T/resp.yaml" --set respaldo.restore.size=9Gi \
+  --set respaldo.restore.storageClass=local-path -s templates/respaldo.yaml >/dev/null 2>&1
+check "respaldo: una restauración sin caducidad no se pinta" "$?" 1
+python3 - "$T/rest.out" > "$T/cron.out" <<'P'
+import sys, yaml
+cron = next(d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d["kind"] == "CronJob")
+pod = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+pasos = pod["initContainers"] + pod["containers"]
+print(" ".join(p["name"] for p in pasos))
+print(" ".join(sorted({e["name"] for e in pasos[-1]["env"]})))
+print(sum("LITESTREAM_SECRET_ACCESS_KEY" in [e["name"] for e in p["env"]] for p in pasos))
+P
+check "respaldo: restaura en tres pasos, y el que comprueba sin la credencial del S3" "$(tr '\n' '|' < "$T/cron.out")" "ficheros bases comprobar|ESTADO_HOME MARCA|2|"
 r -f "$T/base.yaml" -f "$T/resp.yaml" -s templates/daemon.yaml > "$T/con.out"
 check "respaldo: el daemon no lleva la lista cerrada" "$(n ESTADO_SOLO "$T/con.out")" 0
 

@@ -1046,6 +1046,37 @@ def prueba_bases_paradas():
     parar(p)
 
 
+def prueba_latido_respaldo():
+    """INFRA-1923: la fecha de «al día» del respaldo caduca aunque no haya nada pendiente y el proceso la renueva."""
+    m = cargar(ESTADO_RESPALDO="1")
+    m.RETRASO_MAXIMO = 4
+    home = casa(m, "latido", "latido-respaldo")
+    al_dia = os.path.join(home, m.AL_DIA)
+    p = lanzar(m)
+    esperar(lambda: os.path.isfile(al_dia) and time.time() < int(open(al_dia).read()) < time.time() + 10,
+            "la primera copia")
+    primera = int(open(al_dia).read())
+    esperar(lambda: primera + 2 < int(open(al_dia).read()) < time.time() + 10, "el latido")
+    parar(p)
+
+
+def prueba_tope_de_deltas():
+    """INFRA-1923: ESTADO_DELTAS_BYTES atrasa la base nueva, y la mitad de lo que queda hasta el techo sigue mandando."""
+    casos = (({}, 100, 26, True), ({}, 100, 25, False), ({"ESTADO_DELTAS_BYTES": "40"}, 100, 40, False),
+             ({"ESTADO_DELTAS_BYTES": "40"}, 100, 41, True), ({"ESTADO_DELTAS_BYTES": "40", "ESTADO_MAX_BYTES": "160"}, 100, 31, True),
+             ({"ESTADO_DELTAS_BYTES": "40", "ESTADO_MAX_BYTES": "160"}, 100, 30, False))
+    for env, base, deltas, otra in casos:
+        m = cargar(**env)
+        m.DELTAS_MINIMO, hechas = 1, []
+        m.Hijo = lambda funcion: hechas.append(funcion) or True
+        copia = m.Copia.__new__(m.Copia)
+        copia.m = {"base": [["b", base]], "deltas": [["d", deltas]]}
+        copia.hijo = copia.base = None
+        copia.sin_base_hasta = 0.0
+        copia.renovar_base()
+        assert bool(hechas) == otra, (env, deltas)
+
+
 def prueba_enlace_hostil():
     """INFRA-1903: la sesión cambia una carpeta por un enlace entre el plan y la lectura: lo de fuera no se copia."""
     m = cargar(ESTADO_MODO_WORKSPACE="1")
