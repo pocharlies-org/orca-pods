@@ -1069,20 +1069,22 @@ hindsight_pod_vars() {
 # panel_pod_vars <nombre>
 # INFRA-1873: con ORCA_PODS_PANEL_URL el pod sirve sus sesiones al panel de la casa en el puerto `exportador`
 # (in-pod-setup.sh), que es por el que el panel lo descubre. Su token solo abre este pod: HMAC-SHA256 del compartido con el
-# nombre del pod; el compartido no sale del daemon. Deja p_env/p_port en el llamante (pod_manifest las declara locales).
+# nombre del pod. Ninguno de los dos sale del daemon: el pod lleva el SHA-256 del suyo, que no abre nada (INFRA-1909).
+# Deja p_env/p_port en el llamante (pod_manifest las declara locales).
 panel_pod_vars() {
   p_env="" p_port=""
   [ -n "${ORCA_PODS_PANEL_URL:-}" ] || return 0
-  local tok
-  tok="$(python3 -I -c 'import hmac, sys
+  local huella
+  huella="$(python3 -I -c 'import hashlib, hmac, sys
 clave = open(sys.argv[1]).read().strip().encode() or sys.exit("token vacío")
-print(hmac.new(clave, sys.argv[2].encode(), "sha256").hexdigest())' "${ORCA_PODS_PANEL_TOKEN_FILE:-}" "$1")" \
+token = hmac.new(clave, sys.argv[2].encode(), "sha256").hexdigest()
+print(hashlib.sha256(token.encode()).hexdigest())' "${ORCA_PODS_PANEL_TOKEN_FILE:-}" "$1")" \
     || die "sin el token del panel (panel.tokenFile): ${ORCA_PODS_PANEL_TOKEN_FILE:-vacío}"
   p_env="
         - name: ORCA_PODS_PANEL_URL
           value: \"${ORCA_PODS_PANEL_URL}\"
-        - name: ORCA_PODS_PANEL_TOKEN
-          value: \"${tok}\""
+        - name: ORCA_PODS_PANEL_TOKEN_SHA256
+          value: \"${huella}\""
   p_port="
         - name: exportador
           containerPort: 19915"

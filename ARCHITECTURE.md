@@ -125,8 +125,9 @@ un pod por workspace»).
    `extraKnownMarketplaces`, fijada en producción junto a `autoUpdate` apagado, INFRA-1868)
    y arranca `orca-ide serve --recipe-json`; el JSON queda en `~/.orca/recipe.json`. Con `panel.url`
    deja además en marcha el exportador de sesiones del panel (`<url>/exportador.py`, puerto `exportador`,
-   token derivado por pod en `panel_pod_vars`; INFRA-1873): el panel observa los pods del namespace y lee
-   de ahí las sesiones, que viven en el PVC del workspace. Con `activador.url` el pod lleva `ACTIVADOR_URL`
+   INFRA-1873; el pod solo lleva el SHA-256 de su token de panel, `panel_pod_vars`, INFRA-1909): el panel
+   observa los pods del namespace y lee de ahí las sesiones, que viven en el PVC del workspace. Con
+   `activador.url` el pod lleva `ACTIVADOR_URL`
    (INFRA-1870): el harness avisa ahí del fin de turno y espera por él la puerta de sus PR; el pod no tiene
    credencial del bus de eventos.
 3. El script lo lee por `kubectl exec`, añade `userData` (`resourceId`, `namespace`, `pvcName`) y lo

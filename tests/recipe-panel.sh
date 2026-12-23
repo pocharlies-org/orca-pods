@@ -22,10 +22,11 @@ pod() { ( . "$R/k8s-lib.sh"; exec 1>&3; ORCA_PODS_PANEL_URL="$1" ORCA_PODS_PANEL
 check "sin panel: el pod no declara nada" "$(pod '' '' | grep -cE 'exportador|PANEL')" 0
 pod http://panel:1 "$T/token" > "$T/pod"
 check "con panel: el puerto por el que lo descubre" "$(grep -A1 'name: exportador$' "$T/pod" | tail -1 | tr -d ' ')" containerPort:19915
-check "con panel: el token es el HMAC-SHA256 del compartido con el nombre del pod" \
-  "$(grep -A1 'name: ORCA_PODS_PANEL_TOKEN$' "$T/pod" | tail -1 | tr -d ' "' )" \
-  "value:$(printf n1 | openssl dgst -sha256 -hmac compartido | sed 's/.* //')"
-check "con panel: el compartido no entra en el pod" "$(grep -c compartido "$T/pod")" 0
+suyo="$(printf n1 | openssl dgst -sha256 -hmac compartido | sed 's/.* //')"
+check "con panel: el SHA-256 de su token, que es el HMAC-SHA256 del compartido con el nombre del pod" \
+  "$(grep -A1 'name: ORCA_PODS_PANEL_TOKEN_SHA256$' "$T/pod" | tail -1 | tr -d ' "' )" \
+  "value:$(printf %s "$suyo" | sha256sum | cut -d' ' -f1)"
+check "con panel: ni el compartido ni su token entran en el pod" "$(grep -cE "compartido|$suyo" "$T/pod")" 0
 check "token vacío: rechazado" "$(pod http://panel:1 "$T/vacio" >/dev/null && echo acepta || echo rechaza)" rechaza
 check "sin fichero de token: rechazado" "$(pod http://panel:1 '' >/dev/null && echo acepta || echo rechaza)" rechaza
 
@@ -40,12 +41,12 @@ chmod +x "$T/bin/orca-ide"
 cat > "$T/panel/exportador.py" <<'P'
 import os, sys
 with open(os.environ["VISTO"], "w") as f:
-    print(*sys.argv[1:], os.environ["LISTEN_HOST"], os.environ["PORT"], open(os.environ["RC_TOKEN_FILE"]).read(), file=f)
+    print(*sys.argv[1:], os.environ["LISTEN_HOST"], os.environ["PORT"], os.environ["RC_TOKEN_SHA256"], repr(open(os.environ["RC_TOKEN_FILE"]).read()), file=f)
 P
 arranca() { # <casa> <url del panel>: in-pod-setup.sh en su grupo de procesos
   mkdir -p "$T/$1"
   HOME="$T/$1" PATH="$T/bin:$PATH" VISTO="$T/$1/visto" REPO_URL="" REPO_REF=main ORCA_PODS_PORT=6767 PAIRING_ADDRESS=ws://x \
-    ORCA_PODS_PANEL_URL="$2" ORCA_PODS_PANEL_TOKEN=derivado setsid bash "$R/in-pod-setup.sh" >"$T/$1/log" 2>&1 &
+    ORCA_PODS_PANEL_URL="$2" ORCA_PODS_PANEL_TOKEN_SHA256=huella setsid bash "$R/in-pod-setup.sh" >"$T/$1/log" 2>&1 &
   pids+=("$!")
 }
 espera() { for _ in $(seq 100); do grep -qs "$2" "$1" && return; sleep 0.1; done; cat "${1%/*}/log" >&2; }
@@ -58,7 +59,7 @@ panel=$!; pids+=("$panel")
 espera "$T/puerto" .
 arranca con "http://127.0.0.1:$(cat "$T/puerto")"
 espera "$T/con/visto" .
-check "el pod arranca el exportador que da el panel, con su token" "$(cat "$T/con/visto")" "--exportador 0.0.0.0 19915 derivado"
+check "el pod arranca el exportador que da el panel, solo con la huella de su token" "$(cat "$T/con/visto")" "--exportador 0.0.0.0 19915 huella ''"
 kill "$panel"
 arranca sin "http://127.0.0.1:$(cat "$T/puerto")"
 espera "$T/sin/log" 'orcad corriendo'
