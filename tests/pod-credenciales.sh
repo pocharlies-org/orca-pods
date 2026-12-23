@@ -5,6 +5,9 @@
 # de lectura para la puerta, de escritura solo para pr create/ready y la firma de un status del repo del pod).
 # Sin clúster: kubectl de mentira y renders de pod_manifest/pvc_manifest.
 set -uo pipefail
+# Dentro de un pod de sesión vienen puestas GIT_*, ORCA_PODS_*, REPO_* y JIRA_AGENT_IDENTITY, que cambian lo que hacen
+# receta y envoltorio: el test se relanza con el entorno vacío.
+[ "${1:-}" = limpio ] || exec env -i HOME="$HOME" PATH="$PATH" bash "$0" limpio
 HERE="$(cd "$(dirname "$0")" && pwd)"
 R="$HERE/../chart/orca-pods/files/recipes"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
