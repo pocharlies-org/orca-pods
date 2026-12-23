@@ -1036,6 +1036,8 @@ def prueba_bases_paradas():
         os.utime(os.path.join(home, "a.db" + sufijo), (subida, subida))
     assert m.bases_paradas(["a.db"]) == []
     os.utime(os.path.join(home, "a.db"), (subida + 60, subida + 60))
+    assert m.bases_paradas(["a.db"]) == []  # un checkpoint o el arranque de Litestream, sin escrituras nuevas
+    os.utime(os.path.join(home, "a.db-wal"), (subida + 60, subida + 60))
     assert m.bases_paradas(["a.db"]) == ["a.db"]
     al_dia = os.path.join(home, m.AL_DIA)
     p = lanzar(m)

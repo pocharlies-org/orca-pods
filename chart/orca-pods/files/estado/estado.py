@@ -597,7 +597,7 @@ class Abridor:
 
 
 def bases_paradas(dbs):
-    """Las de `dbs` que han cambiado más de BASE_PARADA segundos después de su última subida a S3."""
+    """Las de `dbs` con escrituras más de BASE_PARADA segundos posteriores a su última subida a S3."""
     subidas = {}
     for nombre, (_, fecha) in listar_objetos("db/").items():
         d = next((d for d in dbs if nombre.startswith("db/" + d + "/")), None)
@@ -605,13 +605,13 @@ def bases_paradas(dbs):
         subidas[d] = max(subidas.get(d, 0), cuando)
     paradas = []
     for d in dbs:
-        cambios = []
-        for sufijo in ("", "-wal"):
-            try:
-                cambios.append(os.stat(os.path.join(HOME, d + sufijo)).st_mtime)
-            except OSError:
-                pass
-        if cambios and max(cambios) - subidas.get(d, 0) > BASE_PARADA:
+        # Solo el -wal: ahí van las escrituras. El fichero de la base cambia también con un checkpoint o al arrancar
+        # Litestream, sin nada nuevo que subir, y esa base se quedaba dada por parada (INFRA-1923).
+        try:
+            cambio = os.stat(os.path.join(HOME, d + "-wal")).st_mtime
+        except OSError:
+            continue
+        if cambio - subidas.get(d, 0) > BASE_PARADA:
             paradas.append(d)
     return paradas
 
