@@ -86,13 +86,19 @@ un pod por workspace»).
     - `restaurar` deja la marca `.orca-pods-estado/restaurado` lo último. Con ella no restaura; sin ella `vigilar` y `subir`
       salen con error: un home a medias nunca pisa la copia buena.
     - `subir` compara el volumen con el índice, sube la diferencia y comprueba la copia: que cada parte del manifiesto está
-      en S3 con su tamaño. `reclamar` la comprueba igual, sale con error si no está entera y, si lo está, la firma.
+      en S3 con su tamaño. `reclamar` la comprueba igual, sale con error si no está entera y, si lo está, firma esa
+      misma (`If-Match` con su etag): si otro publica entre medias, comprueba la nueva.
+    - `vigilar` escribe en `.orca-pods-estado/al-dia-hasta` hasta cuándo vale decir que la copia está al día: 40 s desde el
+      cambio más viejo sin subir, o siempre si no falta nada. El fichero no existe hasta acabar la primera pasada. Lo lee el
+      `readinessProbe` de `copiar` cada 20 s, y así consta en la API, que sobrevive al nodo.
     - `vigilar` no publica si la marca ya no está: el volumen se está borrando.
     - No van `workspace.s3Exclude` (lo que se regenera solo) ni los `*.lock` y temporales de `.git`.
     - Los ficheros se abren sin seguir enlaces en ningún tramo de la ruta: la sesión escribe en el mismo volumen y podría
       cambiar una carpeta por un enlace a `/proc/self` para que el sidecar copiara su propia credencial.
-    - Ventana de pérdida: los cambios de los últimos 10 s como mucho, más lo que tarde su subida (20 MB/s). Un cambio de más
-      de 1 GB de golpe la alarga. Si el nodo muere a mitad de un commit, la copia puede tener la rama sin su último objeto.
+    - Ventana de pérdida: lo escrito desde la última copia que consta como hecha. Con S3 bien son unos 10 s más lo que tarde
+      la subida (20 MB/s). Como mucho, un volumen se descarta con 60 s sin copiar (los 40 s de margen más los 20 del probe),
+      contados hasta que el nodo deja de contestar. Lo que una sesión aislada escriba después sin llegar a S3 no lo puede
+      saber nadie, y también se pierde. Si el nodo muere a mitad de un commit, la copia puede tener la rama sin su último objeto.
 - Extensiones del pod del daemon (INFRA-1776), todas apagadas por defecto: `daemon.homePath` (el home
   dentro del pod; llega al montaje y a `ESTADO_HOME`: migrar un home existente sin reescribir rutas
   absolutas); `daemon.sshSecret` (init
@@ -149,14 +155,20 @@ un pod por workspace»).
    (`ws://<pod>.<ns>.svc.cluster.local:<puerto>`).
 4. Con volumen local (Mac o nodo de `workspace.localNodes`), el pod lleva detrás de `restaurar` el sidecar nativo `copiar`
    (`estado.py vigilar`, INFRA-1903): sube cada cambio mientras la sesión trabaja y, al parar Orca, lo último (el pod tiene
-   120 s para acabar). Si el sidecar falla, el pod pierde el Ready pero su Service sigue sirviendo la sesión.
+   120 s para acabar). `copiar` está Ready solo con la copia al día, así que el pod pierde el Ready cuando
+   va atrasada o el sidecar falla. La sesión no lo nota: el Service sirve igual (`publishNotReadyAddresses`), `create`
+   reutiliza el pod y `wait_ready` espera solo a los contenedores de la sesión.
 5. `suspend` borra el pod (el PVC es el estado; del de un nodo local se sube lo que falte, se comprueba la copia y se
    borra); `resume` lo recrea (en otro nodo si lo hay; el de un nodo local, sobre un PVC nuevo restaurado de S3) y re-emite
    el JSON; `destroy` borra pod, PVC, Service y la copia en S3. Un repo que ya está en el volumen sigue en su rama y con sus
    cambios: al arrancar solo se hace `fetch`.
-6. Si el nodo del volumen no está Ready, `resume` y `create` comprueban y firman la copia (pod `<nombre>-reclamar`, sin
-   volumen: el sidecar viejo, si vuelve, ya no puede publicar), borran el pod y el PVC viejos y abren la sesión en otro nodo de `workspace.localNodes` que esté Ready. Sin una copia entera, o sin
-   otro nodo, fallan sin crear ni borrar nada; `resume` sin PVC también exige la copia. La sesión se queda donde esté su volumen
+6. Si el nodo del volumen no está Ready, `resume` y `create` solo descartan ese volumen si consta que la copia está al día:
+   el pod de la sesión sigue en la API, en ese nodo, con `copiar` Ready. Si iba atrasada, si ya no hay pod (un `suspend` que
+   no acabó de copiar o que murió a medias) o si no se puede leer, fallan sin tocar el pod, el PVC ni la copia: hay que
+   esperar al nodo. Si consta, comprueban y firman la copia (pod `<nombre>-reclamar`, sin volumen: el sidecar viejo, si
+   vuelve, ya no puede publicar), borran el PVC y el pod viejos y abren la sesión en otro nodo de `workspace.localNodes` que
+   esté Ready. Sin una copia entera, o sin otro nodo, fallan sin crear ni borrar nada. Un PVC ya marcado para borrar no se
+   vuelve a juzgar: no tiene vuelta atrás; `resume` sin PVC también exige la copia. La sesión se queda donde esté su volumen
    aunque el nodo de siempre vuelva. Leer el nodo es el único permiso de clúster de la receta: un ClusterRole de solo
    `get` sobre los nodos de `workspace.localNodes`.
 
@@ -194,7 +206,7 @@ un pod por workspace»).
   `mac-dedicated-only` de k8s-infra. El tope de pods por nodo (`workspace.maxPodsPerNode`, sin panel
   de Macs) se comprueba antes de crear nada en el nodo destino (`nodeSite` o hostname del
   nodeSelector): al alcanzarlo falla con cuántos hay y qué hacer, sin dejar pod Pending ni PVC.
-  `wait_ready` espera `PodScheduled` 300 s, y en volumen local `Initialized` hasta 3600 s y después Ready 300 s;
+  `wait_ready` espera `PodScheduled` 300 s, y en volumen local `Initialized` hasta 3600 s y después 300 s a los contenedores de la sesión;
   `correr_estado` espera la copia hasta 3600 s. Los pods de workspace llevan la reserva de memoria de 1Gi,
   `priorityClassName` y `limits.cpu` de los values; la copia a S3 (`ws_s3_env`: `restaurar`, `copiar` y los pods de una vez) lleva
   `ESTADO_HILOS` (`workspace.s3Threads`, 1 por defecto) y `ESTADO_LIMITE` (`workspace.s3RateLimit`,

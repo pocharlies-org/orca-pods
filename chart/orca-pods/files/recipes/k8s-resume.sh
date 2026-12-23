@@ -61,6 +61,8 @@ elif volumen_local; then
   [ -n "$pvc" ] || exigir_copia "$name"
 fi
 pvc_preparar "$name"
+# El de una sesión anterior a INFRA-1903 deja de servir si el pod no está Ready.
+svc_manifest "$name" "$port" | kubectl -n "$NS" apply -f -
 kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
 pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" | kubectl -n "$NS" apply -f -
 wait_ready "$name"

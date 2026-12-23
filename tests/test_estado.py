@@ -881,6 +881,83 @@ def prueba_comprobar():
     m.comprobar()
 
 
+def prueba_reclamar_lo_comprobado():
+    """INFRA-1903: se firma la copia que se ha comprobado, no una publicada después."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1")
+    home = casa(m, "reclamo", "reclamo")
+    m.restaurar()
+    escribir(home, "a", b"x")
+    m.subir_una_vez()
+    buena, real = leer("reclamo"), m.listar_objetos
+    rota = dict(buena, escritor="otro", deltas=[["objetos/falta/d000001.tar.gz", 5]])
+
+    def publica_despues(*a):
+        m.listar_objetos = real
+        hay = real(*a)
+        objetos["/b/reclamo/manifiesto.json"] = (json.dumps(rota).encode(), '"otra"')
+        return hay
+
+    m.ESCRITOR, m.listar_objetos = "pod-reclamar", publica_despues
+    try:
+        m.reclamar_entera()
+        raise AssertionError("ha dado por buena una copia que no comprobó")
+    except SystemExit as e:
+        assert "no está entera" in str(e), e
+    assert leer("reclamo") == rota, "ha firmado una copia que no comprobó"
+
+
+def prueba_al_dia():
+    """INFRA-1903: `copiar` dice que la copia está al día solo si nada lleva más de RETRASO_MAXIMO sin subir."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1")
+    m.RETRASO_MAXIMO = 2
+    home = casa(m, "aldia", "aldia")
+    m.restaurar()
+
+    def al_dia():
+        try:
+            return int(open(os.path.join(home, m.AL_DIA)).read()) > time.time()
+        except (FileNotFoundError, ValueError):
+            return False
+
+    p = lanzar(m)
+    esperar(al_dia, "al día tras la primera pasada")
+    escribir(home, "a", b"1")
+    esperar(lambda: "a" in rutas("aldia"), "a en S3")
+    time.sleep(3)
+    assert al_dia(), "sin nada pendiente sigue al día"
+
+    # S3 caído con la sesión en marcha.
+    endpoint(MAL)
+    escribir(home, "b", b"1")
+    esperar(lambda: not al_dia(), "atrasada con S3 caído")
+    # Un reinicio del copiador no la da por buena.
+    p.kill()
+    p.join()
+    open(os.path.join(home, m.AL_DIA), "w").write("{}\n".format(2 ** 40))
+    p = lanzar(m)
+    esperar(lambda: not al_dia(), "la de antes de reiniciarse ya no vale")
+    time.sleep(2)
+    assert not al_dia()
+    endpoint(BIEN)
+    esperar(lambda: "b" in rutas("aldia") and al_dia(), "al día al volver S3")
+
+    # Una subida larga: el proceso no atiende y aun así consta el retraso, también el de lo que cambia entretanto.
+    retraso["/b/aldia/objetos/"] = 4
+    try:
+        escribir(home, "c", b"1")
+        esperar(lambda: not al_dia(), "atrasada durante una subida larga")
+        assert "c" not in rutas("aldia")
+        escribir(home, "d", b"1")
+        esperar(lambda: "c" in rutas("aldia"), "c en S3")
+        time.sleep(0.5)
+        assert "d" not in rutas("aldia") and not al_dia(), "d lleva esperando desde antes de publicarse c"
+    finally:
+        retraso.clear()
+    esperar(lambda: "d" in rutas("aldia") and al_dia(), "al día otra vez")
+    p.terminate()
+    p.join(20)
+
+
 def prueba_enlace_hostil():
     """INFRA-1903: la sesión cambia una carpeta por un enlace entre el plan y la lectura: lo de fuera no se copia."""
     m = cargar(ESTADO_MODO_WORKSPACE="1")

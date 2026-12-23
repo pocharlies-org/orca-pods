@@ -895,6 +895,11 @@ def reclamar():
 
 
 MARCA_RESTAURADO = PROPIO + "/restaurado"
+# INFRA-1903: hasta qué segundo vale decir que la copia está al día. Lo lee el readinessProbe de `copiar`, y así consta en
+# la API, que sobrevive al nodo. Un cambio que lleva más de RETRASO_MAXIMO sin subir la deja atrasada, aunque este
+# proceso esté parado en una subida.
+AL_DIA = PROPIO + "/al-dia-hasta"
+RETRASO_MAXIMO = 40
 
 
 def marcado():
@@ -984,8 +989,9 @@ def subir_una_vez():
 
 
 def comprobar():
-    """Sale con error si no hay copia o le falta alguna parte: con ella se decide descartar un volumen."""
-    m, hay = leer_manifiesto()[0], listar_objetos()
+    """(manifiesto, etag) de la copia. Sale con error si no hay o le falta alguna parte: con ella se decide descartar un
+    volumen."""
+    (m, etag), hay = leer_manifiesto(), listar_objetos()
     partes = m["base"] + m["deltas"] if m else []
     if not partes:
         sys.exit("estado: no hay copia en S3 ({})".format(os.environ["ESTADO_PREFIJO"]))
@@ -995,11 +1001,15 @@ def comprobar():
             len(faltan), len(partes), faltan[0]))
     print("estado: copia de S3 entera: {} partes, {} bytes, última subida {}".format(
         len(partes), ocupan(partes), hay[MANIFIESTO][1]), flush=True)
+    return m, etag
 
 
 def reclamar_entera():
-    comprobar()
-    reclamar()
+    """Firma la copia que ha comprobado y ninguna otra: si alguien publica entre medias, comprueba la nueva."""
+    while True:
+        m, etag = comprobar()
+        if escribir_manifiesto(dict(m, escritor=ESCRITOR), etag):
+            return
 
 
 def borrar():
@@ -1151,6 +1161,31 @@ class Copia:
         self.base = None  # la base nueva, subida y sin publicar
         self.sin_base_hasta = 0.0
         self.avisadas = set()
+        self.desde = 1.0  # segundo del cambio más viejo que puede faltar en S3; 0, ninguno. Al empezar no se sabe
+        self.hasta = None  # lo último escrito en AL_DIA
+
+    def constar(self):
+        """Pone AL_DIA según lo que falte por subir."""
+        if not WORKSPACE:
+            return
+        if self.cambios.por_revisar or self.pendiente():
+            self.desde = self.desde or time.time()
+        else:
+            self.desde = 0
+        hasta = int(self.desde) + RETRASO_MAXIMO if self.desde else 2 ** 40
+        if hasta != self.hasta:
+            ruta = os.path.join(HOME, AL_DIA)
+            with open(ruta + ".tmp", "w") as f:
+                f.write("{}\n".format(hasta))
+            os.replace(ruta + ".tmp", ruta)
+            self.hasta = hasta
+
+    def publicado(self, inicio):
+        """Lo que falte tras una publicación que empezó en `inicio` cambió después: sus eventos esperaban en la cola."""
+        if not self.cambios.rutas and not self.cambios.por_revisar:
+            self.cambios.leer()
+            self.desde = inicio
+        self.constar()
 
     def pendiente(self):
         """Hay algo que publicar. La primera copia espera a tener el home entero."""
@@ -1359,6 +1394,7 @@ def vigilar():
     # La señal es un descriptor más del select(): una subida en marcha acaba, y nada queda a medias.
     fin = os.eventfd(0)
     signal.signal(signal.SIGTERM, lambda *_: os.eventfd_write(fin, 1))
+    quitar(os.path.join(HOME, AL_DIA))  # la de antes de reiniciarse no vale
     copia, replica = abrir_copia_propia(fin), Replica()
     try:
         replica.poner(sorted(copia.cambios.dbs))
@@ -1396,14 +1432,18 @@ def atender(fin, copia, replica):
             cambios.leer()
         calma = not listo and not cambios.por_revisar
         cambios.revisar()
+        copia.constar()
         if pendiente is None and copia.pendiente():
             pendiente = time.monotonic()
         elif pendiente is not None and (calma or time.monotonic() - pendiente >= ESPERA_MAXIMA):
-            pendiente = None
+            pendiente, inicio = None, time.time()
             try:
                 copia.publicar()
+                copia.publicado(inicio)
                 copia.renovar_base()
                 replica.poner(copia.m["dbs"])
+                if copia.pendiente():  # sus eventos ya se han leído: nada más va a despertar al select
+                    pendiente = time.monotonic()
             except RuntimeError as e:  # S3 caído o lease ajeno: reintenta tras ESPERA_RAFAGA
                 aviso(str(e))
                 pendiente = time.monotonic()
@@ -1424,6 +1464,7 @@ def despedir(copia):
     while True:
         try:
             copia.cambios.leer()
+            copia.constar()
             return poner_al_dia(copia)
         except RuntimeError as e:
             aviso(str(e))

@@ -3,6 +3,7 @@
 # aplicado y borrado, con el estado de los nodos y de la copia que diga cada caso.
 # - El pod: sidecar `copiar` tras `restaurar`, la credencial de S3 fuera del contenedor de la sesión, plazo para acabar.
 # - Reanudar sin el volumen o con su nodo caído: solo con una copia entera; sin ella no se crea ni se borra nada.
+# - Un volumen en un nodo caído solo se descarta si consta en la API que su copia está al día.
 # - El chart: exclusiones en values y permiso de leer solo los nodos locales. in-pod-setup no mueve la rama de la sesión.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -35,7 +36,7 @@ case "$1 $2" in
     f="$E/PersistentVolumeClaim-$3"; [ -f "$f" ] || exit 0
     nodo="$(cat "$E/nodo-$3" 2>/dev/null)"
     case "$* " in
-      *"-o json "*) printf '{"metadata":{"annotations":{"volume.kubernetes.io/selected-node":"%s"}},"spec":{"storageClassName":"local-path"}}' "$nodo";;
+      *"-o json "*) printf '{"metadata":{"annotations":{"volume.kubernetes.io/selected-node":"%s"}%s},"spec":{"storageClassName":"local-path"}}' "$nodo" "${FAKE_BORRANDOSE:+,\"deletionTimestamp\":\"x\"}";;
       *selected-node*) printf '%s' "$nodo";;
       *storageClassName*) printf local-path;;
       *jira-role*) awk -F'"' '/jira-role:/{print $2}' "$f";;
@@ -43,9 +44,22 @@ case "$1 $2" in
       *) printf '%s' "$3";;
     esac;;
   "get pod")
-    case "$*" in *status.phase*) printf '%s' "$FAKE_COPIA";; *) exit 1;; esac;;
+    case "$*" in
+      *status.phase*) printf '%s' "$FAKE_COPIA";;
+      *"-o json")
+        [ "${FAKE_POD_ERR:-}" = 1 ] && { echo "Unable to connect: fake" >&2; exit 1; }
+        [ -f "$E/Pod-$3" ] || exit 0
+        # FAKE_COPIADO: el ready de `copiar` (vacío: el pod no llegó a tener estado).
+        printf '{"metadata":{},"spec":{"nodeName":"%s"},"status":{"containerStatuses":[{"name":"orca","ready":true}]%s}}' \
+          "$(cat "$E/nodo-$3")" "${FAKE_COPIADO:+,\"initContainerStatuses\":[{\"name\":\"restaurar\",\"ready\":true\},{\"name\":\"copiar\",\"ready\":$FAKE_COPIADO\}]}";;
+      *Ready*) [ "${FAKE_COPIADO:-}" = true ] && printf True || printf False;;
+      *jira-role*) awk -F'"' '/jira-role:/{print $2}' "$E/Pod-$3";;
+      *jira-cuenta*) awk -F'"' '/jira-cuenta:/{print $2}' "$E/Pod-$3";;
+      *) [ -f "$E/Pod-$3" ];;
+    esac; exit;;
   "delete pod"|"delete pvc")
-    [ "$2" = pvc ] && rm -f "$E/PersistentVolumeClaim-$3" "$E/nodo-$3" || rm -f "$E/Pod-$3";;
+    [ "$2" = pvc ] && rm -f "$E/PersistentVolumeClaim-$3" "$E/nodo-$3" || rm -f "$E/Pod-$3"
+    [ -z "${FAKE_MUERE:-}" ] || kill -9 "$FAKE_PID";;
   exec*) case "$*" in *recipe.json*) printf '{"pairingCode":"orca://pair?code=x","projectRoot":"/home/orca/repo"}\n';; esac;;
 esac
 exit 0
@@ -81,7 +95,7 @@ ORCA_PODS_AUTH_PROXY_CM=ap
 E
 touch "$T/kubeconfig"
 export PATH="$T/bin:$PATH" ORCA_PODS_KUBECONFIG="$T/kubeconfig" ORCA_PODS_ENV="$T/env.sh" FAKE_LOG="$T/log" \
-  FAKE_ESTADO="$T/estado" ORCA_RECIPE_ID=k8s ORCA_VM_INSTANCE_ID=n1 FAKE_COPIA=Succeeded
+  FAKE_ESTADO="$T/estado" ORCA_RECIPE_ID=k8s ORCA_VM_INSTANCE_ID=n1 FAKE_COPIA=Succeeded FAKE_COPIADO=true
 echo '{"repoUrl":"https://g/r"}' > "$T/proyecto/scripts/orca-vm/k8s-state.json"
 N=orca-k8s-n1
 
@@ -104,6 +118,14 @@ check "la carpeta del índice y de la marca, tapada en la sesión" \
 check "sin emptyDir ni hostPath: la política de admisión del clúster los rechaza" "$(grep -cE 'emptyDir|hostPath' "$T/pod.yaml")" 0
 check "plazo para la última subida" "$(grep -c 'terminationGracePeriodSeconds: 120$' "$T/pod.yaml")" 1
 check "auth-proxy arranca con el tini de la imagen: atiende SIGTERM" "$(contenedor auth-proxy | grep -cE '^      command:') $(contenedor auth-proxy | grep -c '^      args: \["node"')" "0 1"
+# El probe, tal cual va en el pod, sobre lo que escribe estado.py.
+sonda() { contenedor copiar | sed -n 's/^ *command: \(.*al-dia-hasta.*\)/\1/p' | jq -r '.[2]' | sed "s#/home/orca/.orca-pods-estado/al-dia-hasta#$T/al-dia#" > "$T/sonda"; sh "$T/sonda" 2>/dev/null && echo si || echo no; }
+rm -f "$T/al-dia"; r="$(sonda)"
+echo $(( $(date +%s) - 1 )) > "$T/al-dia"; r="$r $(sonda)"
+echo $(( $(date +%s) + 40 )) > "$T/al-dia"; r="$r $(sonda)"
+: > "$T/al-dia"; r="$r $(sonda)"
+echo 1099511627776 > "$T/al-dia"; r="$r $(sonda)"
+check "copiar está Ready solo con la copia al día: sin fichero, vencida, vigente, vacío y sin nada pendiente" "$r" "no no si no si"
 check "el Service sigue sirviendo si el sidecar falla" \
   "$( ( . "$R/k8s-lib.sh"; exec 1>&3; svc_manifest n1 6767 ) 2>/dev/null | grep -c '^  publishNotReadyAddresses: true')" 1
 sed 's/^ORCA_PODS_LOCAL_NODES=.*/ORCA_PODS_LOCAL_NODES=/' "$T/env.sh" > "$T/env-replicada.sh"
@@ -121,12 +143,12 @@ hechos() { grep -oE "^aplica [A-Za-z]+ $N(-[a-z]+)?\$|delete (pod|pvc) $N .*" "$
 nueva; rc=$?
 check "abrir en su nodo, sin comprobar copia: es nueva" "$rc $(nodo) $(grep -c reclamar "$FAKE_LOG")" "0 uno 0"
 reanuda; rc=$?
-check "reanudar con su volumen y su nodo: sin comprobar ni descartar" "$rc $(hechos)" "0 delete pod n1;aplica Pod n1;"
+check "reanudar con su volumen y su nodo: sin comprobar ni descartar" "$rc $(hechos)" "0 aplica Service n1;delete pod n1;aplica Pod n1;"
 
 rm -f "$T/estado/"*
 reanuda; rc=$?
 check "sin pod ni PVC: comprueba la copia y abre desde ella" "$rc $(hechos)" \
-  "0 aplica Pod n1-reclamar;aplica PersistentVolumeClaim n1;delete pod n1;aplica Pod n1;"
+  "0 aplica Pod n1-reclamar;aplica PersistentVolumeClaim n1;aplica Service n1;delete pod n1;aplica Pod n1;"
 check "sin pod ni PVC: con el rol y la cuenta de Jira de antes" \
   "$(grep -c 'orca-pods/jira-role: "devops"' "$T/estado/Pod-$N") $(grep -c 'roles/maker$' "$T/estado/Pod-$N") $(grep -c 'orca-pods/jira-cuenta: "maker"' "$T/estado/PersistentVolumeClaim-$N")" "1 1 1"
 check "el pod que comprueba no monta el home" "$(grep -c 'claimName' "$T/estado-visto-Pod-$N-reclamar")" 0
@@ -137,10 +159,10 @@ check "sin copia entera: lo dice" "$(grep -c "no hay una copia entera de $N en S
 
 nueva
 FAKE_CAIDOS=uno reanuda; rc=$?
-check "nodo caído: comprueba, descarta y abre en otro nodo permitido" "$rc $(nodo) $(hechos)" \
-  "0 dos aplica Pod n1-reclamar;delete pod n1 --force;delete pvc n1;aplica PersistentVolumeClaim n1;delete pod n1;aplica Pod n1;"
+DESCARTA="aplica Pod n1-reclamar;delete pvc n1;delete pod n1 --force;delete pvc n1;aplica PersistentVolumeClaim n1;aplica Service n1;delete pod n1;aplica Pod n1;"
+check "nodo caído y copia al día: comprueba, descarta y abre en otro nodo permitido" "$rc $(nodo) $(hechos)" "0 dos $DESCARTA"
 FAKE_CAIDOS="" reanuda; rc=$?
-check "el nodo de siempre vuelve: la sesión sigue donde está su volumen" "$rc $(nodo) $(hechos)" "0 dos delete pod n1;aplica Pod n1;"
+check "el nodo de siempre vuelve: la sesión sigue donde está su volumen" "$rc $(nodo) $(hechos)" "0 dos aplica Service n1;delete pod n1;aplica Pod n1;"
 nueva
 FAKE_CAIDOS=uno FAKE_COPIA=Failed reanuda; rc=$?
 check "nodo caído y copia no válida: no borra ni crea nada" "$rc $(nodo) $(hechos)" "1 uno aplica Pod n1-reclamar;"
@@ -153,6 +175,45 @@ check "error al leer el nodo: no es un nodo caído" "$rc $(hechos) $(grep -c 'no
 check "abrir otra vez la misma sesión con su nodo caído: también desde la copia" "$rc $(nodo) $(grep -c 'aplica Pod orca-k8s-n1-reclamar' "$FAKE_LOG")" "0 dos 1"
 rm -f "$T/estado/"*; FAKE_CAIDOS=uno abre; rc=$?
 check "abrir una sesión nueva con el nodo de siempre caído: va al otro" "$rc $(nodo)" "0 dos"
+
+# --- nodo caído con datos sin copiar: no se borra ni el pod, ni el PVC, ni se firma la copia ---
+suspende() { : > "$FAKE_LOG"; printf '{"recipeResult":{"userData":{"resourceId":"%s"}}}' "$N" | ( cd "$T/proyecto"; bash -c 'export FAKE_PID=$$; exec bash "$0"' "$R/k8s-suspend.sh" ) >/dev/null 2>"$T/err"; }
+queda() { ls "$T/estado" | grep -E "^(Pod|PersistentVolumeClaim)-$N\$" | sed 's/-.*//' | tr '\n' ' '; }
+# niega <texto del error>: resume y create se niegan sin tocar nada.
+niega() {
+  local antes r=""
+  antes="$(queda)"
+  FAKE_CAIDOS=uno reanuda && r="resume sale bien"
+  r="$r$(hechos)"; grep -q "no se borra\|No se borra\|no se pudo leer" "$T/err" && grep -q "$1" "$T/err" || r="$r resume no lo dice"
+  : > "$FAKE_LOG"; FAKE_CAIDOS=uno abre && r="$r create sale bien"
+  r="$r$(hechos)"; grep -q "$1" "$T/err" || r="$r create no lo dice"
+  [ "$(queda)" = "$antes" ] || r="$r queda $(queda)"
+  echo "$r"
+}
+nueva; FAKE_COPIA=Failed suspende; rc=$?
+check "suspender sin poder subir: falla y se queda el PVC" "$([ $rc -ne 0 ] && echo falla) $(queda)" "falla PersistentVolumeClaim "
+check "suspendida sin copiar y nodo caído: no se descarta" "$(niega 'espera a que vuelva uno')" ""
+reanuda; rc=$?
+check "suspendida sin copiar y su nodo vuelve: se reanuda allí" "$rc $(nodo) $(hechos)" "0 uno aplica Service n1;delete pod n1;aplica Pod n1;"
+nueva; FAKE_MUERE=1 suspende 2>/dev/null; rc=$?
+check "suspender que muere tras borrar el pod: se queda el PVC" "$rc $(queda)" "137 PersistentVolumeClaim "
+check "suspendida a medias y nodo caído: no se descarta" "$(niega 'ya no tiene pod')" ""
+nueva
+check "copiador atrasado y nodo caído: no se descarta" "$(FAKE_COPIADO=false niega 'espera a que vuelva uno')" ""
+check "pod sin estado de copiar y nodo caído: no se descarta" "$(FAKE_COPIADO='' niega 'espera a que vuelva uno')" ""
+check "no se puede leer el pod: no se descarta" "$(FAKE_POD_ERR=1 niega 'no se pudo leer el pod')" ""
+FAKE_CAIDOS=uno reanuda; rc=$?
+check "la misma sesión con la copia al día: se descarta y abre en el otro" "$rc $(nodo) $(hechos)" "0 dos $DESCARTA"
+nueva; rm "$T/estado/Pod-$N"
+FAKE_BORRANDOSE=1 FAKE_CAIDOS=uno reanuda; rc=$?
+check "descarte cortado a medias (PVC ya marcado, sin pod): el reintento acaba" "$rc $(nodo)" "0 dos"
+
+# --- el pod sin Ready por ir atrasada su copia: la sesión sigue ---
+nueva; : > "$FAKE_LOG"; FAKE_COPIADO=false abre; rc=$?
+check "abrir otra vez una sesión con la copia atrasada: se reutiliza, no se corta" "$rc $(hechos)" "0 aplica Service n1;"
+nueva
+check "abrir espera a los contenedores de la sesión, no a todo el pod" \
+  "$(grep -c 'wait --for=condition=Ready' "$FAKE_LOG") $(grep -oE 'name=="[a-z-]+"\)\].ready\}=true' "$FAKE_LOG" | cut -d'"' -f2 | tr '\n' ' ')" "0 orca auth-proxy "
 
 # --- el chart ---
 if command -v helm >/dev/null 2>&1; then

@@ -236,11 +236,12 @@ out="$(prep local-path sauvage)"; rc=$?
 check "C3 pvc_preparar: PVC existente en su nodo no se recrea" "$rc $(grep -c 'apply -f -' "$FAKE_LOG")" "0 0"
 out="$(prep '' '' 1)"; rc=$?
 check "C3 pvc_preparar con error de la API: falla y no lo toma por inexistente" "$([ $rc -ne 0 ] && echo rechaza || echo acepta) $(grep -c 'no se pudo leer el PVC n1: Unable to connect to the server: fake' <<<"$out") $(grep -c 'apply -f -' "$FAKE_LOG")" "rechaza 1 0"
-# Plazos: en volumen local wait_ready espera Initialized (3600 s) y después Ready (300 s); correr_estado 3600 s.
+# Plazos: en volumen local wait_ready espera Initialized (3600 s) y después el contenedor de la sesión (300 s; el pod
+# entero no, que espera a su copia: INFRA-1903); correr_estado 3600 s.
 echo '{"repoUrl":"x","nodeSite":"sauvage"}' > "$T/state.json"
 waitlog() { : > "$FAKE_LOG"; ( export ORCA_PODS_ENV="${1:-$ORCA_PODS_ENV}"; . "$R/k8s-lib.sh"; sitio_resolver; wait_ready n1 ) 2>/dev/null; }
 waitlog
-check "C3 wait_ready local: PodScheduled 300s, Initialized 3600s y después Ready 300s" "$(grep -o -- '--for=condition=[A-Za-z]* pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | tr '\n' ' ' | sed 's/ $//')" "--for=condition=PodScheduled pod/n1 --timeout=300s --for=condition=Initialized pod/n1 --timeout=3600s --for=condition=Ready pod/n1 --timeout=300s"
+check "C3 wait_ready local: PodScheduled 300s, Initialized 3600s y después orca Ready 300s" "$(grep -oE -- '--for=(condition=[A-Za-z]*|jsonpath=.*orca.*ready\}=true) pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | sed 's/jsonpath=[^ ]*/orca/' | tr '\n' ' ' | sed 's/ $//')" "--for=condition=PodScheduled pod/n1 --timeout=300s --for=condition=Initialized pod/n1 --timeout=3600s --for=orca pod/n1 --timeout=300s"
 echo '{"repoUrl":"x","nodeSite":"atlantic"}' > "$T/state.json"
 waitlog "$ENV_PANEL"
 check "C3 wait_ready clúster: PodScheduled 300s y Ready 300s" "$(grep -o -- '--for=condition=[A-Za-z]* pod/n1 --timeout=[0-9]*s' "$FAKE_LOG" | tr '\n' ' ' | sed 's/ $//')" "--for=condition=PodScheduled pod/n1 --timeout=300s --for=condition=Ready pod/n1 --timeout=300s"
