@@ -11,7 +11,9 @@ name="$(printf '%s' "$payload" | jq -r '.recipeResult?.userData?.resourceId // e
 [ -n "$name" ] || name="$(instance_name)"
 # INFRA-1872: la espera de una PR abierta (esperar-puerta --demonio) no la ve Orca, y si el pod se va nadie despierta
 # al ticket. Sin poder comprobarlo tampoco se suspende; un pod que ya no existe no tiene nada que esperar.
-if [ -n "$(kubectl -n "$NS" get pod "$name" -o name --ignore-not-found)" ]; then
+pod="$(kubectl -n "$NS" get pod "$name" -o name --ignore-not-found)" \
+  || die "no se pudo comprobar si $name existe: no se suspende"
+if [ -n "$pod" ]; then
   espera="$(kubectl -n "$NS" exec "$name" -c orca -- sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\0" " " <"$f" 2>/dev/null; echo; done | grep -c "[e]sperar-puerta.*--demonio" || true')" \
     || die "no se pudo comprobar si $name espera una PR: no se suspende"
   [ "$espera" = 0 ] || die "$name tiene una espera de PR en marcha (esperar-puerta): no se suspende"

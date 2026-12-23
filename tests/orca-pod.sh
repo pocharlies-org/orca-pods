@@ -12,7 +12,7 @@ cat > "$T/bin/kubectl" <<'K'
 echo "kubectl $*" >> "$FAKE_LOG"
 case "$*" in
   *"get pvc"*metadata.name*) exit 0;;
-  *"-o name --ignore-not-found"*) echo "pod/x";;
+  *"-o name --ignore-not-found"*) [ -z "${FAKE_GET_FALLA:-}" ] || exit 1; echo "pod/x";;
   *"esperar-puerta"*) echo "${FAKE_ESPERA:-0}";;
   *"get pvc"*|*"get pod "*) exit 1;;
   *"apply -f -"*) cat >> "$FAKE_LOG";;
@@ -67,6 +67,8 @@ check "falta algo en el pod: la receta falla y lo dice" \
      ORCA_RECIPE_ID=k8s-pod ORCA_VM_INSTANCE_ID=SC-1-devops bash "$R/k8s-create.sh" 2>&1 >/dev/null | grep -o 'falta en el pod: gh')" "falta en el pod: gh"
 check "con una espera de PR no se suspende (INFRA-1872)" \
   "$(: > "$FAKE_LOG"; printf '{}' | FAKE_ESPERA=1 ORCA_RECIPE_ID=k8s-pod ORCA_VM_INSTANCE_ID=SC-1-devops bash "$R/k8s-suspend.sh" >/dev/null 2>&1 || echo "error $(grep -c 'delete pod' "$FAKE_LOG")")" "error 0"
+check "sin poder mirar el pod no se suspende (INFRA-1872)" \
+  "$(: > "$FAKE_LOG"; printf '{}' | FAKE_GET_FALLA=1 ORCA_RECIPE_ID=k8s-pod ORCA_VM_INSTANCE_ID=SC-1-devops bash "$R/k8s-suspend.sh" >/dev/null 2>&1 || echo "error $(grep -c 'delete pod' "$FAKE_LOG")")" "error 0"
 check "--env sin CLAVE=VALOR: falla" "$(abrir --env rol || echo error)" error
 
 check "nombre: el de abrir, sin tocar nada" "$(: > "$FAKE_LOG"; bash "$R/orca-pod.sh" nombre SC-1-devops) $(wc -l < "$FAKE_LOG")" "orca-k8s-pod-sc-1-devops 0"
