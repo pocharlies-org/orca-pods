@@ -213,6 +213,20 @@ print(" ".join(sorted({e["name"] for e in pasos[-1]["env"]})))
 print(sum("LITESTREAM_SECRET_ACCESS_KEY" in [e["name"] for e in p["env"]] for p in pasos))
 P
 check "respaldo: restaura en tres pasos, y el que comprueba sin la credencial del S3" "$(tr '\n' '|' < "$T/cron.out")" "ficheros bases comprobar|ESTADO_HOME MARCA|2|"
+check "respaldo: sin photo no hay foto" "$(n 'name: VIVA' "$T/rest.out")" 0
+r -f "$T/base.yaml" -f "$T/resp.yaml" --set "respaldo.photo.schedule=0 3 * * *" --set respaldo.photo.size=9Gi \
+  --set respaldo.photo.walMaxBytes=2000000000 -s templates/respaldo.yaml > "$T/foto.out"
+python3 - "$T/foto.out" > "$T/foto-cron.out" <<'P'
+import sys, yaml
+cron = next(d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d["kind"] == "CronJob")
+pod = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+pasos = pod["initContainers"] + pod["containers"]
+print(cron["spec"]["schedule"], " ".join(p["name"] for p in pasos))
+print(" ".join(sorted({e["name"] for e in pasos[-1]["env"]})))
+print(sum("LITESTREAM_SECRET_ACCESS_KEY" in [e["name"] for e in p["env"]] for p in pasos))
+P
+check "respaldo: la foto se sube, se baja y se comprueba sin la credencial" "$(tr '\n' '|' < "$T/foto-cron.out")" "0 3 * * * foto bajar comprobar|ESTADO_HOME VIVA|2|"
+check "respaldo: la foto, solo sale a DNS y al S3" "$(n 'values: \[respaldo, respaldo-restaurar, respaldo-foto\]' "$T/foto.out")" 1
 r -f "$T/base.yaml" -f "$T/resp.yaml" -s templates/daemon.yaml > "$T/con.out"
 check "respaldo: el daemon no lleva la lista cerrada" "$(n ESTADO_SOLO "$T/con.out")" 0
 

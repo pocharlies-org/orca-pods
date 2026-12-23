@@ -12,6 +12,57 @@
 - {name: ESTADO_HILOS, value: {{ .r.threads | quote }}}
 - {name: ESTADO_DELTAS_BYTES, value: {{ .r.deltasBytes | int64 | quote }}}
 {{- end }}
+{{- define "orca-pods.comprobarBases" -}}
+const fs = require("node:fs"), { DatabaseSync } = require("node:sqlite")
+const home = process.env.ESTADO_HOME, marca = process.env.MARCA
+let malas = 0
+// Con VIVA, fila a fila contra la base viva, hasta el último rowid de la copia: lo que Orca haya cambiado o borrado
+// después de la foto sale aquí y no la invalida.
+const viva = process.env.VIVA
+const comparar = (rel) => {
+  const db = new DatabaseSync(home + "/" + rel, { timeout: 10000 })
+  db.exec("ATTACH DATABASE '" + (viva + "/" + rel).replaceAll("'", "''") + "' AS v")
+  const uno = (sql) => db.prepare(sql).get().n
+  let filas = 0
+  const distintas = []
+  for (const { name, sql } of db.prepare("SELECT name, sql FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE '_litestream%' AND name NOT LIKE 'sqlite_%'").all()) {
+    if (/^CREATE VIRTUAL/i.test(sql || "") || /WITHOUT\s+ROWID/i.test(sql || "")) continue
+    const t = '"' + name.replaceAll('"', '""') + '"'
+    try {
+      const igual = db.prepare("SELECT name FROM pragma_table_info(?)").all(name)
+        .map((c) => '"' + c.name.replaceAll('"', '""') + '"').map((c) => "a." + c + " IS b." + c).join(" AND ")
+      filas += uno("SELECT count(*) AS n FROM main." + t)
+      const otras = uno("SELECT count(*) AS n FROM main." + t + " a LEFT JOIN v." + t + " b ON b.rowid = a.rowid WHERE b.rowid IS NULL OR NOT (" + igual + ")")
+      const faltan = uno("SELECT count(*) AS n FROM v." + t + " b WHERE b.rowid <= (SELECT max(rowid) FROM main." + t +
+        ") AND NOT EXISTS (SELECT 1 FROM main." + t + " a WHERE a.rowid = b.rowid)")
+      if (otras || faltan) distintas.push(name + ": " + otras + " distintas en la viva, " + faltan + " solo en la viva")
+    } catch (e) { distintas.push(name + ": no se compara (" + e.message + ")") }
+  }
+  db.close()
+  console.log(rel, "filas", filas, distintas.length ? distintas.join("; ") : "iguales a las de la viva")
+}
+const bases = fs.readFileSync(home + "/.orca-pods-estado/dbs.txt", "utf8").split("\n").filter(Boolean)
+if (!bases.length) { malas++; console.log("no hay ninguna base que comprobar") }
+for (const rel of bases) {
+  // Sin esto, abrir una que Litestream no restauró la crearía vacía y daría ok.
+  if (!fs.existsSync(home + "/" + rel)) { malas++; console.log(rel, "FALTA"); continue }
+  const db = new DatabaseSync(home + "/" + rel)
+  const dice = db.prepare("PRAGMA integrity_check").all().map((f) => f.integrity_check)
+  db.close()
+  if (dice.join() !== "ok") malas++
+  console.log(rel, fs.statSync(home + "/" + rel).size, dice.slice(0, 3).join("; "))
+  if (viva && dice.join() === "ok") comparar(rel)
+}
+if (marca) {
+  const db = new DatabaseSync(home + "/.config/orca/agent-session-domain.db")
+  const n = db.prepare("SELECT count(*) AS n FROM journal_items WHERE instr(CAST(payload_json AS TEXT), ?) > 0 " +
+    "OR instr(CAST(wire_json AS TEXT), ?) > 0").get(marca, marca).n
+  db.close()
+  if (!n) malas++
+  console.log("mensajes de chat con la marca", n)
+}
+process.exit(malas ? 1 : 0)
+{{- end }}
 {{- if .Values.respaldo.enabled }}
 {{- $r := .Values.respaldo }}
 {{- $home := .Values.daemon.homePath }}
@@ -140,7 +191,7 @@ spec:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name }}
     matchExpressions:
-      - {key: app.kubernetes.io/component, operator: In, values: [respaldo, respaldo-restaurar]}
+      - {key: app.kubernetes.io/component, operator: In, values: [respaldo, respaldo-restaurar, respaldo-foto]}
   policyTypes: [Ingress, Egress]
   egress:
     - to:
@@ -241,30 +292,7 @@ spec:
               image: {{ $.Values.image.daemon.repository | quote }}
               command: ["node", "-e"]
               args:
-                - |
-                  const fs = require("node:fs"), { DatabaseSync } = require("node:sqlite")
-                  const home = process.env.ESTADO_HOME, marca = process.env.MARCA
-                  let malas = 0
-                  const bases = fs.readFileSync(home + "/.orca-pods-estado/dbs.txt", "utf8").split("\n").filter(Boolean)
-                  if (!bases.length) { malas++; console.log("no hay ninguna base que comprobar") }
-                  for (const rel of bases) {
-                    // Sin esto, abrir una que Litestream no restauró la crearía vacía y daría ok.
-                    if (!fs.existsSync(home + "/" + rel)) { malas++; console.log(rel, "FALTA"); continue }
-                    const db = new DatabaseSync(home + "/" + rel)
-                    const dice = db.prepare("PRAGMA integrity_check").all().map((f) => f.integrity_check)
-                    db.close()
-                    if (dice.join() !== "ok") malas++
-                    console.log(rel, fs.statSync(home + "/" + rel).size, dice.slice(0, 3).join("; "))
-                  }
-                  if (marca) {
-                    const db = new DatabaseSync(home + "/.config/orca/agent-session-domain.db")
-                    const n = db.prepare("SELECT count(*) AS n FROM journal_items WHERE instr(CAST(payload_json AS TEXT), ?) > 0 " +
-                      "OR instr(CAST(wire_json AS TEXT), ?) > 0").get(marca, marca).n
-                    db.close()
-                    if (!n) malas++
-                    console.log("mensajes de chat con la marca", n)
-                  }
-                  process.exit(malas ? 1 : 0)
+                - {{ include "orca-pods.comprobarBases" $ | quote }}
               env:
                 - {name: ESTADO_HOME, value: {{ $home | quote }}}
                 - {name: MARCA, value: {{ .mark | default "" | quote }}}
@@ -283,6 +311,105 @@ spec:
               configMap: {name: {{ $nombre }}}
             - name: litestream-bin
               emptyDir: {}
+{{- end }}
+{{- with $r.photo }}
+---
+# Foto diaria de las bases con la API de copia de SQLite, mientras Litestream no esté comprobado: se sube, se baja de S3
+# y se comprueba (`integrity_check` y filas contra la viva). Una a mano: `kubectl create job --from=cronjob/<nombre>`.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $nombre }}-foto
+  namespace: {{ $ns }}
+  labels:
+    {{- include "orca-pods.labels" $ | nindent 4 }}
+spec:
+  schedule: {{ required "respaldo.photo.schedule es obligatorio" .schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 7200
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/instance: {{ $.Release.Name }}
+            app.kubernetes.io/component: respaldo-foto
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          {{- with $r.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          # Sin fsGroup, como el Deployment: es el home que está usando otro pod.
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile: {type: RuntimeDefault}
+          initContainers:
+            - name: foto
+              image: {{ $.Values.image.daemon.repository | quote }}
+              command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "foto"]
+              env:
+                {{- $entorno | nindent 16 }}
+                - {name: ESTADO_FOTO_WAL_MAX, value: {{ .walMaxBytes | int64 | quote }}}
+              resources: &recursos
+                requests: {cpu: 50m, memory: 512Mi}
+                limits: {memory: 4Gi}
+              securityContext: &seguro
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
+              volumeMounts:
+                - {name: home, mountPath: {{ $home | quote }}, readOnly: true}
+                {{- range $r.writable }}
+                - {name: home, mountPath: {{ printf "%s/%s" $home . | quote }}, subPath: {{ . | quote }}}
+                {{- end }}
+                - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
+                - {name: tmp, mountPath: /tmp}
+            - name: bajar
+              image: {{ $.Values.image.daemon.repository | quote }}
+              # `env`: la misma configuración, con la carpeta de la bajada como home.
+              command: ["env", "ESTADO_HOME=/copia", "python3", "-I", "/opt/orca-pods/estado/estado.py", "bajar-foto"]
+              env:
+                {{- $entorno | nindent 16 }}
+              resources: *recursos
+              securityContext: *seguro
+              volumeMounts:
+                - {name: copia, mountPath: /copia}
+                - {name: estado, mountPath: /opt/orca-pods/estado, readOnly: true}
+                - {name: tmp, mountPath: /tmp}
+          containers:
+            # Sin la credencial del S3.
+            - name: comprobar
+              image: {{ $.Values.image.daemon.repository | quote }}
+              command: ["node", "-e"]
+              args:
+                - {{ include "orca-pods.comprobarBases" $ | quote }}
+              env:
+                - {name: ESTADO_HOME, value: /copia}
+                - {name: VIVA, value: {{ $home | quote }}}
+              resources: *recursos
+              securityContext: *seguro
+              volumeMounts:
+                - {name: copia, mountPath: /copia}
+                - {name: home, mountPath: {{ $home | quote }}, readOnly: true}
+                {{- range $r.writable }}
+                - {name: home, mountPath: {{ printf "%s/%s" $home . | quote }}, subPath: {{ . | quote }}}
+                {{- end }}
+          volumes:
+            - name: home
+              persistentVolumeClaim:
+                claimName: {{ $r.claim }}
+            - name: copia
+              emptyDir: {sizeLimit: {{ required "respaldo.photo.size es obligatorio" .size | quote }}}
+            - name: estado
+              configMap: {name: {{ $nombre }}}
+            - name: tmp
+              emptyDir: {sizeLimit: {{ .size | quote }}}
 {{- end }}
 {{- with $r.alert }}
 ---
