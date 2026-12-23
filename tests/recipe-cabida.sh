@@ -151,6 +151,19 @@ check "C1 pod: reserva 250m/1Gi sin cambiar" \
   "$(pod | awk '/requests:/{r=1} r&&/cpu:/{c=$2} r&&/memory:/{m=$2; exit} END{print c, m}')" "250m 1Gi"
 check "C1 pod sin priorityClassName ni límite de CPU: no se ponen" \
   "$(pod "$ENV_SIN_PRIO" | awk '/priorityClassName/{p++} /limits:/{l=1} l&&/^          cpu:/{c++} END{print p+0, c+0}')" "0 0"
+# INFRA-1913: el manifiesto sale de un heredoc sin comillas: una comilla invertida o un $(...) en un comentario se
+# ejecuta. Con todo encendido (volumen local, S3, proxy, secretos, rol Jira, panel), generarlo no escribe en stderr.
+ENV_TODO="$(env_con todo 'ORCA_PODS_NODE_SELECTOR="kubernetes.io/hostname=sauvage"' 'ORCA_PODS_AGENTGATEWAY_ENABLED=true' \
+  'ORCA_PODS_AGENTGATEWAY_URL=u' 'ORCA_PODS_AGENTGATEWAY_TOKEN_URL=u' 'ORCA_PODS_AGENTGATEWAY_SECRET=ag' 'ORCA_PODS_AUTH_PROXY_CM=ap' \
+  'ORCA_PODS_GIT_SECRET=g' 'ORCA_PODS_GIT_WRITE_SECRET=gw' 'ORCA_PODS_GIT_WRITE_REPO=o/r' 'ORCA_PODS_LITELLM_URL=u' \
+  'ORCA_PODS_LITELLM_SECRET=ll' 'ORCA_PODS_TURNO_SECRET=tu' 'ORCA_PODS_FACHADA_URL=u' 'ORCA_PODS_ACTIVADOR_URL=u' \
+  'ORCA_PODS_HARNESS_SETUP_REPO=o/r' 'ORCA_PODS_HINDSIGHT_SECRET=hs' 'ORCA_PODS_HINDSIGHT_CA_CM=ca' 'ORCA_PODS_PANEL_URL=u' \
+  "ORCA_PODS_PANEL_TOKEN_FILE=$T/token" 'ORCA_PODS_JIRA_ROLE=devops' 'ORCA_PODS_JIRA_CUENTA=maker')"
+echo compartido > "$T/token"
+for e in "$ORCA_PODS_ENV" "$ENV_TODO"; do
+  check "pod_manifest no escribe en stderr (${e##*/})" \
+    "$( ( export ORCA_PODS_ENV="$e"; . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://github.com/o/r main 6767 ws://x ) 2>&1 >/dev/null )" ""
+done
 rechaza_pod() { ( export ORCA_PODS_ENV="$1"; . "$R/k8s-lib.sh"; pod_manifest n1 https://g/r main 6767 ws://x >/dev/null ) 2>/dev/null && echo acepta || echo rechaza; }
 check "C1 pod de workspace: initContainer restaurar con 1 proceso y 20 MB/s" \
   "$( ( export ORCA_PODS_ENV="$ENV_LOCAL_SEL"; . "$R/k8s-lib.sh"; exec 1>&3; pod_manifest n1 https://g/r main 6767 ws://x ) 2>/dev/null | awk '/name: restaurar/{r=1} r&&/name: ESTADO_HILOS/{h=$0} r&&/name: ESTADO_LIMITE/{l=$0} END{print r+0, (h ~ /"1"/), (l ~ /"20M"/)}')" "1 1 1"
