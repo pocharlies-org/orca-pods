@@ -1053,10 +1053,10 @@ def prueba_latido_respaldo():
     home = casa(m, "latido", "latido-respaldo")
     al_dia = os.path.join(home, m.AL_DIA)
     p = lanzar(m)
-    esperar(lambda: os.path.isfile(al_dia), "la primera copia")
+    esperar(lambda: os.path.isfile(al_dia) and time.time() < int(open(al_dia).read()) < time.time() + 10,
+            "la primera copia")
     primera = int(open(al_dia).read())
-    assert primera < time.time() + 10
-    esperar(lambda: int(open(al_dia).read()) > primera + 2, "el latido")
+    esperar(lambda: primera + 2 < int(open(al_dia).read()) < time.time() + 10, "el latido")
     parar(p)
 
 
