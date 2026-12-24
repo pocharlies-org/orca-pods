@@ -800,6 +800,9 @@ def leer_manifiesto():
     m = json.loads(cuerpo)
     if m["version"] != 1:
         sys.exit("estado: manifiesto de una versión que no conozco: {}".format(m["version"]))
+    if m.get("copias"):
+        # La carpeta acaba en rutas del disco y en un shell: solo las que este código estrena (dictamen de security).
+        m["copias"] = {d: c for d, c in m["copias"].items() if re.fullmatch("[A-Za-z0-9]+-copia-[0-9a-f]{8}", c)}
     return m, etag
 
 

@@ -1225,6 +1225,9 @@ def prueba_copia_intermedia():
         assert abs(ci.proximas["x.db"] - time.monotonic() - pausa) < 1, (duro, ci.proximas)
     m.guardar_lista(["grande.db", "otra.db"], {"grande.db": "db-copia-1a", "../fuera.db": "db-copia-1a", "otra.db": "../x/y"})
     assert open(os.path.join(os.path.dirname(m.LISTA_DB), "copias.txt")).read() == "db-copia-1a\tgrande.db\n"
+    malas = {"a.db": "../..", "b.db": "/tmp/x", "c.db": "..", "d.db": "db2-copia-0123abcd"}
+    objetos["/b/intermedia-respaldo/manifiesto.json"] = (json.dumps({"version": 1, "copias": malas}).encode(), '"z"')
+    assert m.leer_manifiesto()[0]["copias"] == {"d.db": "db2-copia-0123abcd"}
 
 
 def prueba_latido_respaldo():
