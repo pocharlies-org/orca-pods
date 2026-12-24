@@ -327,6 +327,9 @@ ORCA_PODS_RETOMA=1 FAKE_NO_ARRANCA=1 FAKE_SVC="$MARCADO" FAKE_CREANDO=true crea;
 check "retomar con el Service marcado: retira lo que creó el primer intento" "$([ $rc -ne 0 ] && echo falla) $(retirado)" "falla delete pod;delete service,pvc;"
 ORCA_PODS_RETOMA=1 FAKE_NO_ARRANCA=1 FAKE_SVC="$MARCADO" crea; rc=$?
 check "retomar sin marca: no destruye nada" "$([ $rc -ne 0 ] && echo falla) $(retirado)" "falla "
+FAKE_PVC_CLASS=local-path FAKE_PVC_NODE=sauvage ORCA_PODS_RETOMA=1 FAKE_NO_ARRANCA=1 FAKE_SVC="" crea; rc=$?
+check "retomar sobre un PVC que ya tenía datos: ni lo borra ni marca el Service" \
+  "$([ $rc -ne 0 ] && echo falla) $(retirado) $(grep -c 'orca-pods/creando: "true"' "$FAKE_LOG")" "falla  0"
 FAKE_NO_ARRANCA=1 FAKE_SVC="" crea; rc=$?
 check "un fallo sin retomar conserva lo creado para reintentar" "$([ $rc -ne 0 ] && echo falla) $(retirado)" "falla "
 

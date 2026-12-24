@@ -178,10 +178,19 @@ un pod por workspace»).
    120 s para acabar). `copiar` está Ready solo con la copia al día, así que el pod pierde el Ready cuando
    va atrasada o el sidecar falla. La sesión no lo nota: el Service sirve igual (`publishNotReadyAddresses`), `create`
    reutiliza el pod y `wait_ready` espera solo a los contenedores de la sesión.
-5. `suspend` borra el pod (el PVC es el estado; del de un nodo local se sube lo que falte, se comprueba la copia y se
-   borra); `resume` lo recrea (en otro nodo si lo hay; el de un nodo local, sobre un PVC nuevo restaurado de S3) y re-emite
-   el JSON; `destroy` borra pod, PVC, Service y la copia en S3. Un repo que ya está en el volumen sigue en su rama y con sus
-   cambios: al arrancar solo se hace `fetch`.
+5. `suspend` borra el pod y deja el Service. El PVC de clúster es el estado y se queda. El de un nodo local se sube a S3
+   (lo que falte) y se comprueba la copia: si Orca lo duerme por inactividad y el nodo no es un Mac, el PVC se queda,
+   marcado `orca-pods/copia-al-dia` en él, y despierta sin restaurar; si no, se borra. `resume` recrea el pod (un nodo
+   local sin PVC, sobre uno nuevo restaurado de S3), quita la marca y re-emite el JSON; `destroy` borra pod, PVC, Service
+   y la copia en S3. Un repo que ya está en el volumen sigue en su rama y con sus cambios: al arrancar solo se hace
+   `fetch`. Al restaurar, un enlace que apunta fuera del home (los de un venv lo son) se vuelve a crear en un workspace,
+   cuando ya no se escribe nada a través de él; en el daemon se ignora.
+   - Cuándo duerme: `workspace.sleepAfterSeconds` (0 = nunca), que el daemon lee en caliente de `env.sh`.
+   - Un `create` marca su Service `orca-pods/creando` hasta terminar; si el daemon retoma uno que cortó su reinicio y
+     vuelve a fallar, retira solo lo marcado como suyo. La marca `orca-pods/persona` del Service recuerda que el pod
+     nació del chat de una persona.
+   - Tamaño: `resources.requests` y `resources.limits` (`cpu`, `memory`) del `k8s-state.json` del proyecto, sobre los
+     de `workspace.resources`, con `workspace.maxResources` como máximo de la instalación.
 6. Si el nodo del volumen no está Ready, `resume` y `create` solo descartan ese volumen si consta que la copia está al día:
    el pod de la sesión sigue en la API, en ese nodo, con `copiar` Ready. Si iba atrasada, si ya no hay pod (un `suspend` que
    no acabó de copiar o que murió a medias) o si no se puede leer, fallan sin tocar el pod, el PVC ni la copia: hay que
