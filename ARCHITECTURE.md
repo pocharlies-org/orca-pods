@@ -40,7 +40,8 @@ un pod por workspace»).
   daemon vive en un `emptyDir` del nodo y se copia a S3, sin volumen atado a un nodo: el pod arranca en cualquiera.
   - **Quién copia qué.** Litestream (binario de la imagen oficial, por digest) replica las SQLite de
     `daemon.state.databases` en `<prefijo>/db/` (las que pasan de `daemon.state.intermediate.thresholdBytes`, si hay
-    `sqlite3_rsync`, desde una copia local y en `<prefijo>/db-copia/`); corre como hijo de `estado.py vigilar` (sidecar
+    `sqlite3_rsync`, desde una copia local y en `<prefijo>/db-copia-<aleatorio>/`, carpeta nueva cada vez que una
+    base entra en esa copia y apuntada en `copias` del manifiesto); corre como hijo de `estado.py vigilar` (sidecar
     nativo, imagen del daemon, stdlib + curl con SigV4 y, para esa copia, `sqlite3_rsync` y `node`), que le da la lista
     base a base y lo relanza cuando cambia. `estado.py` lleva el resto del home. Lo de `daemon.state.exclude` no va por
     ninguno de los dos.
