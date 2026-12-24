@@ -348,10 +348,12 @@ respaldo:
   # {size, storageClass, ttlSeconds, mark}: CronJob suspendido del ensayo de restauración; vacío = sin él. `mark` es un
   # texto que tiene que aparecer en algún mensaje de chat restaurado.
   restore: {}
-  # {schedule, size, walMaxBytes}: CronJob que sube una foto de cada base (API de copia de SQLite), la baja y la
+  # {schedule, size, walMaxBytes, keep}: CronJob que sube una foto de cada base (API de copia de SQLite), la baja y la
   # comprueba; vacío = sin él. `size` es lo que caben las bases sin comprimir; `walMaxBytes` corta la foto si el -wal de la
   # base que se lee pasa de ahí.
   photo: {}
+  # {size}: CronJob suspendido que restaura las bases desde la réplica y las compara con las vivas; vacío = sin él.
+  replicaCheck: {}
   resources:
     requests: {cpu: 50m, memory: 1Gi}
     limits: {cpu: "2", memory: 4Gi}
