@@ -328,6 +328,8 @@ externalSecrets: []
 # pinta nada; `only` se publica igual en el ConfigMap del estado para quien exporte ese home una vez.
 respaldo:
   enabled: false
+  # El Deployment no se reinicia con las fusiones: se suelta al desplegar la copia intermedia.
+  paused: true
   namespace: ""
   claim: ""
   nodeSelector: {}
