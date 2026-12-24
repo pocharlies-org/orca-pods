@@ -106,6 +106,10 @@ daemon:
     restoreResources:
       limits:
         memory: 512Mi
+    # Copia intermedia de las bases grandes (solo si la imagen trae sqlite3_rsync 3.53 o posterior): las que pasan de
+    # `thresholdBytes` no las abre nunca Litestream; se copian a disco con una pausa de `factor` veces la última pasada,
+    # entre `minSeconds` y `maxSeconds`, y Litestream replica la copia.
+    intermediate: {thresholdBytes: 50000000, factor: 7, minSeconds: 10, maxSeconds: 300}
     # PVC del modo pvc a usar como semilla la primera vez (S3 vacío); vacío = sin semilla.
     seedClaim: ""
     # Lo que no se copia a S3, además de sockets, temporales y los locks de Orca. Un patrón con `/` es una
@@ -352,8 +356,9 @@ respaldo:
   # comprueba; vacío = sin él. `size` es lo que caben las bases sin comprimir; `walMaxBytes` corta la foto si el -wal de la
   # base que se lee pasa de ahí.
   photo: {}
-  # {size, only, timestamp}: CronJob suspendido que restaura las bases desde la réplica y las compara con las vivas;
-  # vacío = sin él. `only` (lista de rutas) y `timestamp` (RFC 3339) acotan qué se restaura y a qué momento.
+  # {size, only, timestamp, memory}: CronJob suspendido que restaura las bases desde la réplica y las compara con las vivas;
+  # vacío = sin él. `only` (lista de rutas) y `timestamp` (RFC 3339) acotan qué se restaura y a qué momento; `memory`
+  # es el límite del contenedor que restaura.
   replicaCheck: {}
   # {size, db, image, tools: {url, sha3}, toolCidrs, intervals, seconds}: CronJob suspendido que mide la copia intermedia
   # (sqlite3_rsync + Litestream) sobre `db` restaurada aparte; vacío = sin él. `image` trae python3 y glibc 2.38.

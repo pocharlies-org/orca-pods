@@ -297,8 +297,13 @@ spec:
                     db="$ESTADO_HOME/$rel"
                     mkdir -p "$(dirname "$db")"
                     rm -f "$db.restaurada"
-                    litestream restore -if-replica-exists -o "$db.restaurada" \
-                      "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${ESTADO_REPLICAS}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"
+                    carpetas="$ESTADO_REPLICAS"
+                    if grep -qxF -- "$rel" "$ESTADO_HOME/.orca-pods-estado/copias.txt" 2>/dev/null; then carpetas="$ESTADO_REPLICAS-copia $ESTADO_REPLICAS"; fi
+                    for carpeta in $carpetas; do
+                      litestream restore -if-replica-exists -o "$db.restaurada" \
+                        "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${carpeta}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"
+                      [ -f "$db.restaurada" ] && break
+                    done
                     [ -f "$db.restaurada" ] || continue
                     rm -f "$db-wal" "$db-shm"
                     mv "$db.restaurada" "$db"
@@ -375,7 +380,7 @@ spec:
           initContainers:
             - name: lista
               image: {{ $.Values.image.daemon.repository | quote }}
-              command: ["env", "ESTADO_HOME=/copia", "python3", "-I", "-c", "import sys; sys.path.insert(0, '/opt/orca-pods/estado'); import estado as e; e.guardar_lista({{ if .only }}{{ .only | toJson | replace "\"" "'" }}{{ else }}e.leer_manifiesto()[0]['dbs']{{ end }})"]
+              command: ["env", "ESTADO_HOME=/copia", "python3", "-I", "-c", "import sys; sys.path.insert(0, '/opt/orca-pods/estado'); import estado as e; m = e.leer_manifiesto()[0]; e.guardar_lista({{ if .only }}{{ .only | toJson | replace "\"" "'" }}{{ else }}m['dbs']{{ end }}, m.get('copias', []))"]
               env: &entorno
                 {{- $entorno | nindent 16 }}
               resources: &recursos
@@ -400,9 +405,17 @@ spec:
                     [ -n "$rel" ] || continue
                     mkdir -p "$(dirname "/copia/$rel")"
                     antes=$(date +%s)
-                    if litestream restore {{ with .timestamp }}-timestamp {{ . | quote }} {{ end }}-o "/copia/$rel" \
-                      "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${ESTADO_REPLICAS}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"; then
-                      echo "base restaurada $rel en $(($(date +%s) - antes)) s"
+                    carpetas="$ESTADO_REPLICAS"
+                    if grep -qxF -- "$rel" /copia/.orca-pods-estado/copias.txt 2>/dev/null; then carpetas="$ESTADO_REPLICAS-copia $ESTADO_REPLICAS"; fi
+                    hecha=""
+                    for carpeta in $carpetas; do
+                      if litestream restore {{ with .timestamp }}-timestamp {{ . | quote }} {{ end }}-o "/copia/$rel" \
+                        "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${carpeta}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"; then
+                        hecha=$carpeta; break
+                      fi
+                    done
+                    if [ -n "$hecha" ]; then
+                      echo "base restaurada $rel de $hecha en $(($(date +%s) - antes)) s"
                     else
                       echo "NO restaura $rel"; mal=$((mal + 1))
                     fi
@@ -410,7 +423,7 @@ spec:
                   # La que no restaura sale como FALTA en el paso que comprueba, que es el que falla el Job.
                   echo "sin restaurar: $mal"
               env: *entorno
-              resources: *recursos
+              resources: {requests: {cpu: 50m, memory: 512Mi}, limits: {memory: {{ .memory | default "4Gi" }}}}
               securityContext: *seguro
               volumeMounts: *montajes
           containers:

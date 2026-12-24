@@ -107,6 +107,21 @@ RETENCION = os.environ.get("ESTADO_RETENCION") or "336h"  # historial de cada ba
 # Carpeta de las réplicas bajo el prefijo. Otra que `db` empieza una historia nueva (INFRA-1923): con ella, el estado
 # local de Litestream va aparte, para no continuar el de la anterior.
 REPLICAS = os.environ.get("ESTADO_REPLICAS") or "db"
+# INFRA-1923: al arrancar, Litestream copia la base entera con el candado de escritura tomado (23-12: un minuto de Orca
+# bloqueado con 5,9 GB). Con RSYNC (sqlite3_rsync 3.53 o posterior), las bases que pasan de UMBRAL_COPIA no se abren nunca
+# con él: cada una se copia a COPIAS en su propio ciclo y Litestream replica la copia, en otra carpeta. La pausa de cada
+# base es FACTOR_COPIA veces lo que tardó su última pasada, entre PAUSA_MIN y PAUSA_MAX: las de 100 MB van casi al día y la
+# de varios GB no está leyendo el disco sin parar.
+RSYNC = os.environ.get("ESTADO_RSYNC") or shutil.which("sqlite3_rsync") or ""
+UMBRAL_COPIA = int(os.environ.get("ESTADO_UMBRAL_COPIA") or 50 * 10 ** 6)
+FACTOR_COPIA = float(os.environ.get("ESTADO_FACTOR_COPIA") or 7)
+PAUSA_MIN = float(os.environ.get("ESTADO_PAUSA_MIN") or 10)
+PAUSA_MAX = float(os.environ.get("ESTADO_PAUSA_MAX") or 300)
+COPIAS = PROPIO + "/copias"
+REPLICAS_COPIA = REPLICAS + "-copia"
+# sqlite3_rsync deja la copia igual que la viva: si Litestream no ha abierto nunca la viva, sin sus tablas. Van en la copia.
+TABLAS_LITESTREAM = ("CREATE TABLE IF NOT EXISTS _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER)",
+                     "CREATE TABLE IF NOT EXISTS _litestream_lock (id INTEGER)")
 MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo de la copia; 0 = sin techo (solo tests)
 PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT; 0 = sin límite
 LEASE_TTL = 30  # segundos, el TTL por defecto del lease de Litestream
@@ -608,13 +623,23 @@ class Abridor:
             aviso("ERROR: {!r} restaurado con un trozo que no encaja: revisar ese fichero".format(rel))
 
 
-def bases_paradas(dbs):
-    """Las de `dbs` con escrituras más de BASE_PARADA segundos posteriores a su última subida a S3."""
+def grande(rel):
+    """Va por la copia intermedia: pasa del umbral."""
+    try:
+        return bool(RSYNC) and os.path.getsize(os.path.join(HOME, rel)) > UMBRAL_COPIA
+    except OSError:
+        return False
+
+
+def bases_paradas(dbs, copias=()):
+    """Las de `dbs` con escrituras más de BASE_PARADA segundos posteriores a su última subida a S3; a las de `copias` se
+    les suma la pausa más larga entre pasadas."""
     subidas = {}
-    for nombre, (_, fecha) in listar_objetos(REPLICAS + "/").items():
-        d = next((d for d in dbs if nombre.startswith(REPLICAS + "/" + d + "/")), None)
-        cuando = datetime.datetime.fromisoformat(fecha.replace("Z", "+00:00")).timestamp()
-        subidas[d] = max(subidas.get(d, 0), cuando)
+    for carpeta, suyas in ((REPLICAS, set(dbs) - set(copias)), (REPLICAS_COPIA, set(copias))):
+        for nombre, (_, fecha) in listar_objetos(carpeta + "/").items() if suyas else ():
+            d = next((d for d in suyas if nombre.startswith(carpeta + "/" + d + "/")), None)
+            cuando = datetime.datetime.fromisoformat(fecha.replace("Z", "+00:00")).timestamp()
+            subidas[d] = max(subidas.get(d, 0), cuando)
     paradas = []
     for d in dbs:
         # Solo el -wal: ahí van las escrituras. El fichero de la base cambia también con un checkpoint o al arrancar
@@ -623,18 +648,19 @@ def bases_paradas(dbs):
             cambio = os.stat(os.path.join(HOME, d + "-wal")).st_mtime
         except OSError:
             continue
-        if cambio - subidas.get(d, 0) > BASE_PARADA:
+        if cambio - subidas.get(d, 0) > BASE_PARADA + (PAUSA_MAX if d in copias else 0):
             paradas.append(d)
     return paradas
 
 
-def guardar_lista(dbs):
-    """dbs.txt para el initContainer de Litestream. La lista viene de S3: solo rutas relativas que queden dentro del
-    home (veredicto de security)."""
+def guardar_lista(dbs, copias=()):
+    """dbs.txt para el initContainer de Litestream, y copias.txt con las que se restauran de la carpeta de las copias. La
+    lista viene de S3: solo rutas relativas que queden dentro del home (veredicto de security)."""
     os.makedirs(os.path.dirname(LISTA_DB), exist_ok=True)
-    with open(LISTA_DB, "w") as f:
-        f.writelines(d + "\n" for d in dbs if d and not os.path.isabs(d) and "\n" not in d
-                     and admitida(d) and _dentro(os.path.join(HOME, d)))
+    for ruta, lista in ((LISTA_DB, dbs), (os.path.join(os.path.dirname(LISTA_DB), "copias.txt"), copias)):
+        with open(ruta, "w") as f:
+            f.writelines(d + "\n" for d in lista if d and not os.path.isabs(d) and "\n" not in d
+                         and admitida(d) and _dentro(os.path.join(HOME, d)))
 
 
 # --- S3 con curl ----------------------------------------------------------------------------------
@@ -984,7 +1010,7 @@ def restaurar():
     m = reclamar()
     if m:
         abrir_copia(m)
-        guardar_lista(m["dbs"])
+        guardar_lista(m["dbs"], m.get("copias", ()))
         # El índice, de lo que ha quedado en disco, que con una copia vacía no viene de ella. El dueño va el último: sin
         # él, la restauración se repite.
         indice = Indice(nuevo=True)
@@ -1033,7 +1059,7 @@ def extraer():
         sys.exit("estado: no hay copia en S3 ({})".format(os.environ["ESTADO_PREFIJO"]))
     guardar_lista([])
     abrir_copia(m)
-    guardar_lista(m["dbs"])
+    guardar_lista(m["dbs"], m.get("copias", ()))
     print("estado: copia extraída ({} partes, {} deltas, {} bytes)".format(
         len(m["base"]), len(m["deltas"]), ocupan(m["base"] + m["deltas"])), flush=True)
 
@@ -1403,16 +1429,25 @@ class Copia:
         if not RESPALDO or time.monotonic() - self.miradas < BASE_PARADA:
             return
         self.miradas = time.monotonic()
-        self.paradas = bases_paradas(self.m["dbs"])
+        self.paradas = bases_paradas(self.m["dbs"], self.m.get("copias", ()))
         if self.paradas:
             aviso("bases que Litestream no está subiendo: {}".format(", ".join(map(repr, self.paradas))))
         self.constar()
+
+    def copias(self):
+        """Las bases que van por la copia intermedia: las que ya iban y las que hoy pasan del umbral. No vuelven atrás, que
+        su réplica está en otra carpeta."""
+        if not RSYNC:
+            return []
+        antes = set((self.m or {}).get("copias", ()))
+        return sorted(d for d in self.cambios.dbs if d in antes or grande(d))
 
     def pendiente(self):
         """Hay algo que publicar. La primera copia espera a tener el home entero."""
         if not self.m and self.cambios.por_revisar:
             return False
-        return bool(self.cambios.rutas or self.base or not self.m or sorted(self.cambios.dbs) != self.m["dbs"])
+        return bool(self.cambios.rutas or self.base or not self.m or sorted(self.cambios.dbs) != self.m["dbs"]
+                    or self.copias() != self.m.get("copias", []))
 
     def planificar(self, rutas):
         """(registros que subir, rutas borradas, filas que sobran en el índice)."""
@@ -1463,7 +1498,8 @@ class Copia:
         dbs, nuevas, filas = sorted(self.cambios.dbs), [], []
         if not base:
             borrados = []  # la primera copia no tiene nada debajo
-        if registros or borrados or self.base or not self.m or dbs != m["dbs"]:
+        copias = self.copias()
+        if registros or borrados or self.base or not self.m or dbs != m["dbs"] or copias != m.get("copias", []):
             tomar_lease()
             with tempfile.TemporaryDirectory() as tmp:
                 tar = os.path.join(tmp, "p.tar.gz")
@@ -1478,7 +1514,7 @@ class Copia:
             mantener_lease()
             if WORKSPACE and not marcado():
                 sys.exit("estado: el volumen se está borrando (ya no tiene su marca): no lo publico")
-            self.escribir(dict(version=1, escritor=ESCRITOR, dbs=dbs, base=base or nuevas,
+            self.escribir(dict(version=1, escritor=ESCRITOR, dbs=dbs, copias=copias, base=base or nuevas,
                                deltas=deltas + nuevas if base else []))
             if self.base:
                 self.base = self.corte = None
@@ -1528,6 +1564,37 @@ class Copia:
             self.corte, self.sin_base_hasta = None, time.monotonic() + ESPERA_BASE
 
 
+def lanzar_litestream(nombre, carpeta, bases):
+    """Un `litestream replicate` de [(ruta en el disco, base, meta-path o None)] a `carpeta` del prefijo."""
+    comun = {"type": "s3", "bucket": os.environ["ESTADO_BUCKET"], "endpoint": os.environ["ESTADO_ENDPOINT"],
+             "region": os.environ["ESTADO_REGION"]}
+    # Retención explícita: por defecto Litestream 0.5 guarda 24 h de historial y aquí está la única copia.
+    config = {"snapshot": {"interval": "24h", "retention": RETENCION}, "dbs": []}
+    for ruta, rel, meta in bases:
+        base = {"path": ruta, "replica": dict(comun, path="{}/{}/{}".format(os.environ["ESTADO_PREFIJO"], carpeta, rel))}
+        if meta:
+            base["meta-path"] = meta
+        config["dbs"].append(base)
+    if RESPALDO:  # a nivel info escribe una línea por base y segundo
+        config["logging"] = {"level": "warn"}
+    fichero = os.path.join(HOME, PROPIO, nombre)
+    with open(fichero, "w") as f:
+        json.dump(config, f)  # JSON es YAML
+    proc = subprocess.Popen([LITESTREAM, "replicate", "-config", fichero, "-no-expand-env"])
+    return proc, os.pidfd_open(proc.pid)  # legible cuando el hijo muere: sin sondeo
+
+
+def acabar_litestream(proc, pidfd):
+    """Tras el SIGTERM Litestream sincroniza lo pendiente antes de salir."""
+    if proc:
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        os.close(pidfd)
+
+
 class Replica:
     """Litestream como hijo, con las bases una a una: su vigilancia de directorio (0.5.14) no da de alta bases nuevas
     dentro del pod (medido 15-12) y no sabe excluir rutas. Se relanza cuando cambia el conjunto."""
@@ -1535,57 +1602,183 @@ class Replica:
     def __init__(self):
         self.proc = self.pidfd = None
         self.dbs = []
+        self.intermedia = Intermedia()
 
-    def poner(self, dbs):
-        if LITESTREAM and dbs != self.dbs:
-            print("estado: Litestream con {} bases (antes {})".format(len(dbs), len(self.dbs)), flush=True)
-            self.parar()
-            self.dbs = dbs
+    def poner(self, dbs, copias=()):
+        vivas = [d for d in dbs if d not in copias]
+        if LITESTREAM and vivas != self.dbs:
+            print("estado: Litestream con {} bases (antes {})".format(len(vivas), len(self.dbs)), flush=True)
+            self.parar_vivas()
+            self.dbs = vivas
             self.arrancar()
+        if LITESTREAM:
+            self.intermedia.poner(list(copias))
 
     def arrancar(self):
-        if not self.dbs:
+        # Se vuelve a pesar aquí: ni al relanzarlo se abre una viva que haya pasado del umbral desde que se clasificó.
+        vivas = [d for d in self.dbs if not grande(d)]
+        if not vivas:
             return
-        comun = {"type": "s3", "bucket": os.environ["ESTADO_BUCKET"], "endpoint": os.environ["ESTADO_ENDPOINT"],
-                 "region": os.environ["ESTADO_REGION"]}
-        # Retención explícita: por defecto Litestream 0.5 guarda 24 h de historial y aquí está la única copia.
-        config = {"snapshot": {"interval": "24h", "retention": RETENCION},
-                  "dbs": [{"path": os.path.join(HOME, d),
-                           "replica": dict(comun, path="{}/{}/{}".format(os.environ["ESTADO_PREFIJO"], REPLICAS, d))}
-                          for d in self.dbs]}
-        if REPLICAS != "db":
-            for base in config["dbs"]:
-                rel = os.path.relpath(base["path"], HOME)
-                base["meta-path"] = os.path.join(HOME, PROPIO, REPLICAS, rel + "-litestream")
-        if RESPALDO:  # a nivel info escribe una línea por base y segundo
-            config["logging"] = {"level": "warn"}
-        ruta = os.path.join(HOME, PROPIO, "litestream.yml")
-        with open(ruta, "w") as f:
-            json.dump(config, f)  # JSON es YAML
-        self.proc = subprocess.Popen([LITESTREAM, "replicate", "-config", ruta, "-no-expand-env"])
-        self.pidfd = os.pidfd_open(self.proc.pid)  # legible cuando el hijo muere: sin sondeo
+        bases = [(os.path.join(HOME, d), d,
+                  os.path.join(HOME, PROPIO, REPLICAS, d + "-litestream") if REPLICAS != "db" else None) for d in vivas]
+        self.proc, self.pidfd = lanzar_litestream("litestream.yml", REPLICAS, bases)
+
+    def fds(self):
+        return ([self.pidfd] if self.proc else []) + self.intermedia.fds()
+
+    def atender(self, listo):
+        if self.proc and self.pidfd in listo:
+            self.revivir()
+        self.intermedia.atender(listo)
 
     def revivir(self):
         aviso("Litestream salió con código {}: lo relanzo".format(self.proc.wait()))
         time.sleep(1)  # que uno que muere al arrancar no gire en vacío
-        self.esperar()
+        self.esperar_vivas()
         self.arrancar()
 
-    def parar(self):
+    def parar_vivas(self):
         if self.proc:
             self.proc.terminate()
-        self.esperar()
+        self.esperar_vivas()
+
+    def esperar_vivas(self):
+        acabar_litestream(self.proc, self.pidfd)
+        self.proc = self.pidfd = None
+
+    def terminar(self):
+        """SIGTERM a los hijos, sin esperarlos: a la vez que el último delta."""
+        if self.proc:
+            self.proc.terminate()
+        self.intermedia.terminar()
 
     def esperar(self):
-        """Tras el SIGTERM Litestream sincroniza lo pendiente antes de salir."""
-        if self.proc:
+        self.esperar_vivas()
+        self.intermedia.esperar()
+
+
+class Intermedia:
+    """Las bases grandes: sqlite3_rsync de cada viva a su copia, cada una en su ciclo, y un Litestream aparte sobre las
+    copias. Va en el select() del vigilante, sin hilos (la base de ficheros hace fork)."""
+
+    def __init__(self):
+        self.proximas = {}  # base -> cuándo toca la pasada siguiente
+        self.pasadas = {}  # base -> (sqlite3_rsync en marcha, su pidfd, su salida, cuándo empezó)
+        self.hechas, self.replicadas = set(), []
+        self.proc = self.pidfd = None
+
+    def poner(self, dbs):
+        if sorted(dbs) == sorted(self.proximas):
+            return
+        print("estado: copia intermedia de {} bases".format(len(dbs)), flush=True)
+        for rel in set(self.pasadas) - set(dbs):
+            self.cortar(rel)
+        self.proximas = {d: self.proximas.get(d, 0.0) for d in dbs}
+        self.replicar()
+        self.avanzar()
+
+    def fds(self):
+        return [p[1] for p in self.pasadas.values()] + ([self.pidfd] if self.proc else [])
+
+    def espera(self):
+        """Segundos hasta la pasada siguiente; None si todas las bases están en marcha o no hay ninguna."""
+        quietas = [t for d, t in self.proximas.items() if d not in self.pasadas]
+        return max(0.0, min(quietas) - time.monotonic()) if quietas else None
+
+    def atender(self, listo):
+        if self.proc and self.pidfd in listo:
+            aviso("Litestream de las copias salió con código {}: lo relanzo".format(self.proc.wait()))
+            time.sleep(1)
+            self.parar_replica()
+            self.replicar()
+        for rel in [d for d, p in self.pasadas.items() if p[1] in listo]:
+            self.recoger(rel)
+        self.avanzar()
+
+    def avanzar(self):
+        ahora = time.monotonic()
+        for rel, cuando in self.proximas.items():
+            if rel in self.pasadas or ahora < cuando:
+                continue
+            destino = os.path.join(HOME, COPIAS, rel)
+            os.makedirs(os.path.dirname(destino), exist_ok=True)
+            salida = tempfile.TemporaryFile()
             try:
-                self.proc.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-            os.close(self.pidfd)
-            self.proc = self.pidfd = None
+                proc = subprocess.Popen([RSYNC, os.path.join(HOME, rel), destino], stdout=salida, stderr=salida)
+            except OSError as e:
+                aviso("no puedo lanzar {}: {}".format(RSYNC, e))
+                salida.close()
+                self.proximas[rel] = ahora + PAUSA_MAX
+                continue
+            self.pasadas[rel] = (proc, os.pidfd_open(proc.pid), salida, ahora)
+
+    def recoger(self, rel):
+        proc, pidfd, salida, empezo = self.pasadas.pop(rel)
+        codigo = proc.wait()
+        os.close(pidfd)
+        salida.seek(0)
+        texto = salida.read()[-300:].decode("utf-8", "replace").strip()
+        salida.close()
+        ahora = time.monotonic()
+        # La pausa cuenta desde que acaba la pasada.
+        self.proximas[rel] = ahora + min(PAUSA_MAX, max(PAUSA_MIN, FACTOR_COPIA * (ahora - empezo)))
+        if codigo == 0 and self.preparar(os.path.join(HOME, COPIAS, rel)):
+            self.hechas.add(rel)
+            self.replicar()
+        else:
+            aviso("la copia de {!r} ha fallado ({}): {}".format(rel, codigo, texto))
+
+    def cortar(self, rel):
+        """A medias no rompe la copia: sqlite3_rsync escribe en una transacción."""
+        proc, pidfd, salida, _ = self.pasadas.pop(rel)
+        proc.kill()
+        proc.wait()
+        os.close(pidfd)
+        salida.close()
+
+    def preparar(self, copia):
+        try:
+            con = sqlite3.connect(copia, timeout=30)
+            try:
+                for sentencia in TABLAS_LITESTREAM:
+                    con.execute(sentencia)
+                con.commit()
+            finally:
+                con.close()
+            return True
+        except sqlite3.Error:  # el SQLite del python de la imagen no abre los esquemas de Orca: con node
+            codigo = "const d=new (require('node:sqlite').DatabaseSync)(process.argv[1],{timeout:30000});" + \
+                "".join("d.exec('{}');".format(t) for t in TABLAS_LITESTREAM)
+            return subprocess.call(["node", "-e", codigo, copia]) == 0
+
+    def replicar(self):
+        """El Litestream de las copias, con las que ya tienen una pasada entera."""
+        listas = sorted(d for d in self.proximas if d in self.hechas)
+        if listas == self.replicadas and self.proc:
+            return
+        self.parar_replica()
+        self.replicadas = listas
+        if listas:
+            self.proc, self.pidfd = lanzar_litestream(
+                "litestream-copias.yml", REPLICAS_COPIA, [(os.path.join(HOME, COPIAS, d), d, None) for d in listas])
+
+    def parar_replica(self):
+        if self.proc:
+            self.proc.terminate()
+        acabar_litestream(self.proc, self.pidfd)
+        self.proc = self.pidfd = None
+        self.replicadas = []
+
+    def terminar(self):
+        for rel in list(self.pasadas):
+            self.cortar(rel)
+        self.proximas = {}
+        if self.proc:
+            self.proc.terminate()
+
+    def esperar(self):
+        acabar_litestream(self.proc, self.pidfd)
+        self.proc = self.pidfd = None
 
 
 def abrir_copia_propia(fin=None):
@@ -1626,10 +1819,9 @@ def vigilar():
     quitar(os.path.join(HOME, AL_DIA))  # la de antes de reiniciarse no vale
     copia, replica = abrir_copia_propia(fin), Replica()
     try:
-        replica.poner(sorted(copia.cambios.dbs))
+        replica.poner(sorted(copia.cambios.dbs), copia.copias())
         atender(fin, copia, replica)
-        if replica.proc:
-            replica.proc.terminate()  # a la vez que el último delta: el grace es uno para los dos
+        replica.terminar()  # a la vez que el último delta: el grace es uno para los dos
         despedir(copia)
         replica.esperar()
         try:
@@ -1651,12 +1843,14 @@ def atender(fin, copia, replica):
         if espera is None and RESPALDO:
             espera = RETRASO_MAXIMO / 4  # despierta para renovar AL_DIA
         hijo = copia.hijo.fds if copia.hijo else []
-        fds = [fin, cambios.fd] + hijo + ([replica.pidfd] if replica.proc else [])
+        pasada = replica.intermedia.espera()
+        if pasada is not None:
+            espera = pasada if espera is None else min(espera, pasada)
+        fds = [fin, cambios.fd] + hijo + replica.fds()
         listo, _, _ = select.select(fds, [], [], espera)
         if fin in listo:
             return
-        if replica.pidfd in listo:
-            replica.revivir()
+        replica.atender(listo)
         if set(hijo) & set(listo):
             copia.recoger()
         if cambios.fd in listo:
@@ -1673,7 +1867,7 @@ def atender(fin, copia, replica):
                 copia.publicado(inicio)
                 copia.renovar_base()
                 copia.mirar_bases()
-                replica.poner(copia.m["dbs"])
+                replica.poner(copia.m["dbs"], copia.m.get("copias", []))
                 if copia.pendiente():  # sus eventos ya se han leído: nada más va a despertar al select
                     pendiente = time.monotonic()
             except RuntimeError as e:  # S3 caído o lease ajeno: reintenta tras ESPERA_RAFAGA

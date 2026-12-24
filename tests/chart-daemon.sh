@@ -233,7 +233,7 @@ r -f "$T/base.yaml" -f "$T/resp.yaml" --set respaldo.replicas=db2 --set respaldo
   --set respaldo.restore.size=9Gi --set respaldo.restore.storageClass=local-path --set respaldo.restore.ttlSeconds=60 \
   -s templates/respaldo.yaml > "$T/db2.out"
 check "respaldo: imagen propia de Litestream en la copia y en la restauración" "$(n 'image: "otra:1"' "$T/db2.out")" 2
-check "respaldo: la restauración lee de la carpeta configurada" "$(n 'ESTADO_PREFIJO\}/\$\{ESTADO_REPLICAS\}/' "$T/db2.out")" 1
+check "respaldo: la restauración lee de la carpeta configurada" "$(n 'ESTADO_PREFIJO\}/\$\{carpeta\}/' "$T/db2.out")$(n 'carpetas="\$ESTADO_REPLICAS-copia \$ESTADO_REPLICAS"' "$T/db2.out")" 11
 r -f "$T/base.yaml" -f "$T/resp.yaml" --set "respaldo.photo.schedule=30 */6 * * *" --set respaldo.photo.size=9Gi \
   --set respaldo.photo.walMaxBytes=2000000000 --set respaldo.photo.keep=9 --set respaldo.replicaCheck.size=9Gi \
   -s templates/respaldo.yaml > "$T/rep.out"
