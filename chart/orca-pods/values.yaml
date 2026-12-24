@@ -352,8 +352,12 @@ respaldo:
   # comprueba; vacío = sin él. `size` es lo que caben las bases sin comprimir; `walMaxBytes` corta la foto si el -wal de la
   # base que se lee pasa de ahí.
   photo: {}
-  # {size}: CronJob suspendido que restaura las bases desde la réplica y las compara con las vivas; vacío = sin él.
+  # {size, only, timestamp}: CronJob suspendido que restaura las bases desde la réplica y las compara con las vivas;
+  # vacío = sin él. `only` (lista de rutas) y `timestamp` (RFC 3339) acotan qué se restaura y a qué momento.
   replicaCheck: {}
+  # {size, db, image, tools: {url, sha3}, toolCidrs, intervals, seconds}: CronJob suspendido que mide la copia intermedia
+  # (sqlite3_rsync + Litestream) sobre `db` restaurada aparte; vacío = sin él. `image` trae python3 y glibc 2.38.
+  intermediateTest: {}
   resources:
     requests: {cpu: 50m, memory: 1Gi}
     limits: {cpu: "2", memory: 4Gi}
