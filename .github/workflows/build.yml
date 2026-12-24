@@ -31,7 +31,7 @@ env:
   BUILDKIT_AMD64: tcp://buildkitd-amd64.buildkit.svc.cluster.local:1234
   BUILDKIT_ARM64: tcp://buildkitd-arm64.buildkit.svc.cluster.local:1234
   # Imagen del servidor Orca (la que construye k8s-orca-pocharlies). Mover el pin = cambiar aquí.
-  ORCA_BASE_IMAGE: harbor.lan.e-dani.com/homelab/orca@sha256:5467cc00b0931f82f81a52d6519af2e5159e870a667178b9656bf516aae5c3ce
+  ORCA_BASE_IMAGE: harbor.lan.e-dani.com/homelab/orca@sha256:2414350365af79e62b8b4c81367a28e7d0e56e37cc1a96caafbaf094a85c770c
   CLAUDE_CODE_VERSION: "2.1.346"
 
 jobs:
