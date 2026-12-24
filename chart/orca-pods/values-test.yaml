@@ -36,7 +36,7 @@ daemon:
   # INFRA-1884: aquí no se monta la credencial cto; el chat nuevo de la app entra como qa (su cuenta Jira se llama como el rol).
   extraEnv:
     - name: ORCA_POD_CHAT_ROLE
-      value: cto
+      value: qa
     # Aquí no hay activador: sin URL el ajuste del sueño cuenta como apagado. Los avisos fallan y se registran.
     - name: ORCA_ACTIVADOR_URL
       value: http://127.0.0.1:9
