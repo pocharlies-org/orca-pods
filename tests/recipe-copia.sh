@@ -217,6 +217,11 @@ nueva; FAKE_ESPERA=1 suspende; rc=$?
 check "suspender que no llega a borrar el pod: no lo da por ido" "$([ $rc -ne 0 ] && echo falla) $(pendiente) $(queda)" "falla 0 PersistentVolumeClaim Pod "
 FAKE_VIVO=1 reanuda; rc=$?
 check "reanudar un pod en marcha: lo reutiliza, sin borrarlo" "$rc $(hechos) $(queda)" "0  PersistentVolumeClaim Pod "
+reanuda; rc=$?
+check "reanudar un pod en Failed: lo rehace sobre su disco" "$rc $(nodo) $(hechos)" "0 uno aplica Service n1;delete pod n1;aplica Pod n1;"
+rm -f "$T/estado/Pod-$N"
+reanuda; rc=$?
+check "reanudar un pod que ya no existe: lo crea sobre su disco" "$rc $(nodo) $(hechos)" "0 uno aplica Service n1;delete pod n1;aplica Pod n1;"
 nueva
 check "copiador atrasado y nodo caído: no se descarta" "$(FAKE_COPIADO=false niega 'espera a que vuelva uno')" ""
 check "pod sin estado de copiar y nodo caído: no se descarta" "$(FAKE_COPIADO='' niega 'espera a que vuelva uno')" ""
