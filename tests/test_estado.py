@@ -416,6 +416,38 @@ def prueba_dos_escritores():
     assert open(os.path.join(m.HOME, "a1"), "rb").read() == b"mas nuevo"
 
 
+def prueba_disco_conservado():
+    """INFRA-1884: un disco conservado despierta sin restaurar y solo sube si la copia sigue siendo suya."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1")
+    prefijo = "pods/workspaces/conservado"
+    casa(m, "conservado-a", prefijo)
+    m.ESCRITOR = "pod-dormido"
+    m.restaurar()
+    escribir(m.HOME, "repo/a", b"x")
+    m.subir_una_vez()
+    # Despierta con el mismo disco: no restaura y sigue subiendo como el dueño que era.
+    m.ESCRITOR = "pod-despertado"
+    m.restaurar()
+    escribir(m.HOME, "repo/b", b"y")
+    m.subir_una_vez()
+    assert set(rutas(prefijo)) >= {"repo/a", "repo/b"}, rutas(prefijo)
+    # Otro disco restauró la copia y la firmó (el nodo de este no respondía): el conservado ya no publica.
+    casa(m, "conservado-b", prefijo)
+    m.ESCRITOR = "pod-nuevo"
+    m.restaurar()
+    firmada = leer(prefijo)
+    casa(m, "conservado-a", prefijo)
+    m.ESCRITOR = "pod-otra-vez"
+    m.restaurar()
+    escribir(m.HOME, "repo/c", b"tarde")
+    try:
+        m.subir_una_vez()
+        raise AssertionError("un disco conservado pisó la copia de otro escritor")
+    except SystemExit as e:
+        assert "es de otro escritor" in str(e), e
+    assert leer(prefijo) == firmada
+
+
 def prueba_lease_ajeno():
     """A6: no se pisa un lease vigente de otro, ni uno que aparece o cambia entre la lectura y la escritura."""
     m = cargar()
