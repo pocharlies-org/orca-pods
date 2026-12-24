@@ -839,6 +839,10 @@ pod_manifest() {
 "
   [ -z "$cpu_lim" ] || cpu_lim_yaml="
           cpu: ${cpu_lim}"
+  # El `gh` del pod de una persona fusiona con el token de escritura; el de un ticket, no.
+  [ -z "${ORCA_PODS_SESION_PERSONA:-}" ] || env_extra+="
+        - name: ORCA_PODS_SESION_PERSONA
+          value: \"1\""
 
   # Secrets de git, LiteLLM y /orca/turno: los del proyecto (state file) o los de la instancia (env.sh), para el
   # mínimo privilegio por proyecto. Los locales sombrean las de env.sh solo dentro de esta función.

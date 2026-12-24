@@ -118,7 +118,7 @@ la cuenta quedan fijados en las anotaciones del Service, del PVC y del pod al cr
 ninguno) falla diciendo cómo cerrarlo, y `resume` toma la pareja del Service sin mirar el env (que sobrevive al
 suspender en local-path; si falta o no lleva anotaciones, falla sin crear nada). `gh` dentro del pod es un envoltorio
 que lee el token de lectura o de escritura del proyecto en cada uso (`gh pr create --draft` y
-`gh pr ready` con el de escritura, igual que `gh api repos/<repo del pod>/statuses/<sha>`, la firma de
+`gh pr ready`, `pr edit`, `pr comment`, `workflow run` y `run rerun` con el de escritura (y `gh pr merge` solo en el pod del chat de una persona), igual que `gh api repos/<repo del pod>/statuses/<sha>`, la firma de
 `company-aprobar`, que necesita `statuses: write` en ese token; `gh pr checks` y `company-aprobar estado` con el de
 lectura).
 

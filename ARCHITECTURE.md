@@ -274,8 +274,9 @@ hay rol), del PVC y del pod fijan la pareja al crear: reutilizar un pod, PVC o S
 rol) falla; el Service es lo único que sobrevive al suspender un workspace local-path, así que
 `k8s-resume.sh` toma de él la pareja y falla si falta o no lleva las anotaciones, y `k8s-destroy.sh` borra el
 Service el último. `gh` es un envoltorio en la imagen (`image/gh-credencial.sh`, el real queda en `gh.real`): lee
-`GIT_TOKEN_FILE` o `GIT_WRITE_TOKEN_FILE` en cada uso y se lo pasa solo al proceso hijo (`pr create` y
-`pr ready` con el de escritura, y también `gh api repos/<git.write.repo>/statuses/<sha>`, con esa forma exacta:
+`GIT_TOKEN_FILE` o `GIT_WRITE_TOKEN_FILE` en cada uso y se lo pasa solo al proceso hijo (`pr create`,
+`pr ready`, `pr edit`, `pr comment`, `workflow run` y `run rerun` con el de escritura, `pr merge` solo en el pod
+del chat de una persona, y también `gh api repos/<git.write.repo>/statuses/<sha>`, con esa forma exacta:
 es la firma de security, que pide `statuses: write` en el token de escritura; la puerta y todo lo demás, con el de
 lectura).
 

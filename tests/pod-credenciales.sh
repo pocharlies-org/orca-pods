@@ -2,7 +2,7 @@
 # INFRA-1867: credencial Jira por rol en el pod (una sola cuenta, 0400, strict; sin rol ninguna; INFRA-1916: el de
 # cuenta maker monta además qa y architect),
 # rol/cuenta fijados al crear (no se reutilizan pod ni PVC de otro rol) y envoltorio de gh (token
-# de lectura para la puerta, de escritura solo para pr create/ready y la firma de un status del repo del pod).
+# de lectura para la puerta, de escritura solo para escribir en la PR, lanzar un workflow y la firma de un status del repo del pod).
 # Sin clúster: kubectl de mentira y renders de pod_manifest/pvc_manifest.
 set -uo pipefail
 # Dentro de un pod de sesión vienen puestas GIT_*, ORCA_PODS_*, REPO_* y JIRA_AGENT_IDENTITY, que cambian lo que hacen
@@ -275,6 +275,7 @@ cp "$T/svc.bak" "$T/state/svc-$NAME.yaml"
 printf '%s' "$payload" | estado env ORCA_PODS_JIRA_ROLE=qa ORCA_PODS_JIRA_CUENTA=qa bash "$R/k8s-resume.sh" >/dev/null 2>"$T/state.err"; rc=$?
 check "local-path resume: sale 0 y monta roles/maker y strict" \
   "$rc $(grep -c 'roles/maker' "$T/state/pod-$NAME.yaml") $(grep -c 'JIRA_AGENT_IDENTITY' "$T/state/pod-$NAME.yaml")" "0 1 1"
+check "pod de ticket: sin la marca de persona" "$(grep -c 'ORCA_PODS_SESION_PERSONA' "$T/state/pod-$NAME.yaml")" 0
 check "local-path resume: PVC anotado devops/maker" \
   "$(grep -c 'orca-pods/jira-role: "devops"' "$T/state/pvc-$NAME.yaml") $(grep -c 'orca-pods/jira-cuenta: "maker"' "$T/state/pvc-$NAME.yaml")" "1 1"
 : > "$FAKE_LOG"
@@ -287,10 +288,12 @@ AJUSTES="$T/repo/.claude/settings.local.json"
 rm -rf "$T/state" "$AJUSTES"; mkdir -p "$T/state"
 estado env ORCA_PODS_JIRA_ROLE=cto ORCA_PODS_JIRA_CUENTA=cto ORCA_PODS_SESION_PERSONA=1 bash "$R/k8s-create.sh" >/dev/null 2>"$T/state.err"; rc=$?
 check "pod de persona: se crea sin las variables del rol" "$rc $(cat "$AJUSTES" 2>/dev/null | grep -cE 'COMPANY_|JIRA_')" "0 0"
+check "pod de persona: el contenedor orca lleva la marca" "$(grep -c 'name: ORCA_PODS_SESION_PERSONA' "$T/state/pod-$NAME.yaml")" 1
 printf '%s' "$payload" | estado bash "$R/k8s-suspend.sh" >/dev/null 2>"$T/state.err"
 printf '%s' "$payload" | estado bash "$R/k8s-resume.sh" >/dev/null 2>"$T/state.err"; rc=$?
 check "pod de persona: al despertar sigue sin ellas" \
   "$rc $(cat "$AJUSTES" 2>/dev/null | grep -cE 'COMPANY_|JIRA_') $(grep -c 'orca-pods/persona: "true"' "$T/state/svc-$NAME.yaml")" "0 0 1"
+check "pod de persona: al despertar conserva la marca" "$(grep -c 'name: ORCA_PODS_SESION_PERSONA' "$T/state/pod-$NAME.yaml")" 1
 
 # Envoltorio de gh: copia en un dir con un gh.real de mentira que imprime el token recibido.
 mkdir -p "$T/gh"
@@ -307,6 +310,12 @@ check "gh pr checks: token de lectura" "$(ghw pr checks 7)" "pr checks lectura"
 check "gh pr create: token de escritura" "$(ghw pr create --draft --title x)" "pr create escritura"
 check "gh pr ready: token de escritura" "$(ghw pr ready 3)" "pr ready escritura"
 check "gh -R o/r pr create: token de escritura" "$(ghw -R o/r pr create --draft)" "-R o/r escritura"
+check "gh pr edit: token de escritura" "$(ghw pr edit 3 --title x)" "pr edit escritura"
+check "gh pr comment: token de escritura" "$(ghw pr comment 3 --body x)" "pr comment escritura"
+check "gh workflow run: token de escritura" "$(ghw workflow run build.yml)" "workflow run escritura"
+check "gh run rerun: token de escritura" "$(ghw run rerun 7)" "run rerun escritura"
+check "gh run view: token de lectura" "$(ghw run view 7)" "run view lectura"
+check "gh workflow view: token de lectura" "$(ghw workflow view build.yml)" "workflow view lectura"
 h=0123456789abcdef0123456789abcdef01234567
 ghf() { env -i PATH="$PATH" GIT_TOKEN_FILE="$T/read" GIT_WRITE_TOKEN_FILE="$T/write" GIT_WRITE_REPO=org/repo "$T/gh/gh" "$@" | awk '{print $NF}'; }
 check "gh api statuses del repo del pod: token de escritura" "$(ghf api "repos/org/repo/statuses/$h" --method POST -f state=success)" escritura
@@ -317,7 +326,9 @@ check "gh api statuses con cola tras el sha: lectura" "$(ghf api "repos/org/repo
 check "gh api con la ruta solo como valor de un campo: lectura" "$(ghf api repos/org/otro/issues -f "body=repos/org/repo/statuses/$h")" lectura
 check "gh api con la ruta que no es el primer argumento: lectura" "$(ghf api -X POST "repos/org/repo/statuses/$h")" lectura
 check "gh otro api: lectura" "$(ghf api "repos/org/repo/commits/$h/status")" lectura
-check "gh pr merge: lectura" "$(ghf pr merge 3)" lectura
+check "gh pr merge en un pod de ticket: lectura" "$(ghf pr merge 3)" lectura
+check "gh pr merge en el pod de una persona: escritura" \
+  "$(env -i PATH="$PATH" GIT_TOKEN_FILE="$T/read" GIT_WRITE_TOKEN_FILE="$T/write" ORCA_PODS_SESION_PERSONA=1 "$T/gh/gh" pr merge 3 | awk '{print $NF}')" escritura
 check "gh api statuses sin GIT_WRITE_REPO: lectura" "$(env -i PATH="$PATH" GIT_TOKEN_FILE="$T/read" GIT_WRITE_TOKEN_FILE="$T/write" "$T/gh/gh" api "repos//statuses/$h" | awk '{print $NF}')" lectura
 check "gh sin tokens: falla" "$(env -i PATH="$PATH" "$T/gh/gh" auth status >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
 check "gh sin lectura, pr checks cae al de escritura" "$(env -i PATH="$PATH" GIT_WRITE_TOKEN_FILE="$T/write" "$T/gh/gh" pr checks 7)" "pr checks escritura"
