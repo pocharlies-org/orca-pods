@@ -330,6 +330,8 @@ respaldo:
   enabled: false
   # El Deployment no se reinicia con las fusiones: se suelta al desplegar la copia intermedia.
   paused: true
+  # Imagen del proceso que copia, si no vale la del daemon (la copia intermedia necesita sqlite3_rsync).
+  image: ""
   namespace: ""
   claim: ""
   nodeSelector: {}

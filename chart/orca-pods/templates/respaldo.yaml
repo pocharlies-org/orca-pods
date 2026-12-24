@@ -164,7 +164,7 @@ spec:
             - {name: litestream-bin, mountPath: /opt/litestream}
       containers:
         - name: copia
-          image: {{ .Values.image.daemon.repository | quote }}
+          image: {{ $r.image | default .Values.image.daemon.repository | quote }}
           imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
           command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "vigilar"]
           env:
