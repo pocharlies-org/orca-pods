@@ -486,8 +486,9 @@ def _dentro(ruta):
 
 class Abridor:
     """Aplica partes sobre el home. Lo que baja de S3 no es de fiar: cada carpeta por la que se escribe es un directorio
-    de verdad (si hay otra cosa, se sustituye), así que nada sale del home a través de un enlace. Los enlaces que
-    apuntan fuera y lo excluido se ignoran."""
+    de verdad (si hay otra cosa, se sustituye), así que nada sale del home a través de un enlace. Lo excluido se ignora.
+    Un enlace que apunta fuera del home se ignora en el daemon; en un workspace (los de un venv lo son) se crea en
+    `terminar`, cuando ya no se escribe nada."""
 
     def __init__(self, aplazar_enlaces=False):
         # Las partes de una base se abren en paralelo: sus enlaces se crean al final, cuando ya no se escribe nada.
@@ -495,9 +496,11 @@ class Abridor:
         self.modos = {}  # permisos que no dejan escribir (directorios, ficheros en trozos): se ponen al final
         self.carpetas = {}  # ruta → se puede escribir dentro
         self.rotos = set()  # ficheros con un trozo que no encaja y sin una copia entera posterior
+        self.fuera = {}  # ruta → destino de los enlaces que salen del home, aún sin crear
 
     def carpeta(self, rel):
         if rel not in self.carpetas:
+            self.fuera.pop(rel, None)  # ahora es una carpeta
             self.carpetas[rel] = rel == "" or (self.admite(rel) and self.crear_carpeta(os.path.join(HOME, rel)))
         return self.carpetas[rel]
 
@@ -514,6 +517,7 @@ class Abridor:
             return  # ya no está, o se llegaría a través de un enlace
         quitar(os.path.join(carpeta, os.path.basename(rel)))
         self.olvidar(rel)
+        self.soltar(rel)
 
     def crear_carpeta(self, ruta):
         try:
@@ -531,6 +535,11 @@ class Abridor:
         """`rel` deja de ser (o puede dejar de ser) una carpeta ya comprobada."""
         if self.carpetas.pop(rel, False):
             self.carpetas.clear()
+
+    def soltar(self, rel):
+        """`rel` se borra o deja de ser carpeta: su enlace pendiente y los que colgaban de él ya no valen."""
+        for pendiente in [p for p in self.fuera if p == rel or p.startswith(rel + "/")]:
+            del self.fuera[pendiente]
 
     def modo(self, rel, modo, minimo):
         self.modos.pop(rel, None)
@@ -563,6 +572,7 @@ class Abridor:
         ruta, trozo = os.path.join(HOME, m.name), m.pax_headers
         desde, total = int(trozo.get("ORCA.desde", 0)), int(trozo.get("ORCA.total", m.size))
         en_trozos = "ORCA.total" in trozo
+        self.soltar(m.name)
         previo = os.lstat(ruta).st_mode if os.path.lexists(ruta) else None
         if en_trozos and previo is not None and stat.S_ISREG(previo):
             os.chmod(ruta, previo | 0o600)
@@ -588,21 +598,41 @@ class Abridor:
 
     def enlace(self, rel, destino):
         ruta = os.path.join(HOME, rel)
-        if not _dentro(os.path.join(os.path.dirname(ruta), destino)):
+        dentro = _dentro(os.path.join(os.path.dirname(ruta), destino))
+        if not dentro and not WORKSPACE:
             return aviso("entrada ignorada (enlace que sale del home): {!r} -> {!r}".format(rel, destino))
+        self.soltar(rel)
         quitar(ruta)
         self.olvidar(rel)
-        os.symlink(destino, ruta)
+        if dentro:
+            os.symlink(destino, ruta)
+        else:
+            self.fuera[rel] = destino
 
     def poner_enlaces(self, enlaces):
         for rel, destino in enlaces:
-            if self.admite(rel):
-                self.enlace(rel, destino)
+            if not self.admite(rel):
+                continue
+            ruta = os.path.join(HOME, rel)
+            # Las partes de la base ya están escritas: un enlace que sale no pisa lo que se haya escrito debajo de él.
+            if (os.path.isdir(ruta) and not os.path.islink(ruta) and os.listdir(ruta)
+                    and not _dentro(os.path.join(os.path.dirname(ruta), destino))):
+                aviso("entrada ignorada (enlace que sale del home sobre una carpeta con contenido): " + repr(rel))
+                continue
+            self.enlace(rel, destino)
 
     def terminar(self):
+        base = os.path.realpath(HOME)
+        # Antes que los permisos: una carpeta sin escritura no dejaría crearlos.
+        for rel, destino in self.fuera.items():
+            carpeta = os.path.join(base, os.path.dirname(rel)).rstrip("/")
+            ruta = os.path.join(carpeta, os.path.basename(rel))
+            # Ni a través de otro enlace ni encima de lo que haya.
+            if os.path.realpath(carpeta) == carpeta and os.path.isdir(carpeta) and not os.path.lexists(ruta):
+                os.symlink(destino, ruta)
         for rel, modo in self.modos.items():
-            ruta = os.path.join(HOME, rel)
-            if os.path.lexists(ruta) and not os.path.islink(ruta):
+            ruta = os.path.join(base, rel)
+            if os.path.lexists(ruta) and os.path.realpath(ruta) == ruta:  # chmod sigue enlaces
                 os.chmod(ruta, modo)
         for rel in sorted(self.rotos):
             aviso("ERROR: {!r} restaurado con un trozo que no encaja: revisar ese fichero".format(rel))

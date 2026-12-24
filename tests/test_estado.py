@@ -614,7 +614,7 @@ def prueba_copia_hostil():
         m.restaurar()
         tiene = arbol(m.HOME)
         # `salida` y `dir` eran enlaces: escribir bajo ellos los convierte en carpetas de verdad.
-        assert set(tiene) == {"bien", "carpeta", "dir", "dir/f", "salida"}, sorted(tiene)
+        assert set(tiene) == {"bien", "carpeta", "dir", "dir/f", "salida"} | ({"arriba"} if m.WORKSPACE else set()), sorted(tiene)
         assert open(m.LISTA_DB).read() == "bien.db\n", open(m.LISTA_DB).read()
         assert open(os.path.join(ajeno, "f"), "rb").read() == b"intacto"
         assert open(os.path.join(TMP, "vecino.txt"), "rb").read() == b"intacto"
@@ -1174,6 +1174,67 @@ def prueba_enlace_hostil():
     os.mkfifo(os.path.join(home, "tuberia"))
     m.empaquetar(tar, [(rel, "1:10:1:1", 0, 10, 10, None) for rel in ("a/environ", "tuberia")])
     assert not tarfile.open(tar).getnames()
+
+
+def prueba_enlaces_fuera():
+    """INFRA-1884: en un workspace, los enlaces que salen del home vuelven (un venv los lleva) y nada se escribe,
+    borra ni cambia de permisos a través de ellos; en un daemon se siguen ignorando."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1")
+    fuera = os.path.join(TMP, "ajeno-enlaces")
+    escribir(fuera, "f", b"intacto")
+    os.chmod(fuera, 0o755)
+    casa(m, "enlaces", "enlaces")
+
+    def parte(*entradas):
+        b = io.BytesIO()
+        with tarfile.open(fileobj=b, mode="w:gz") as t:
+            for nombre, tipo, dato, modo in entradas:
+                info = tarfile.TarInfo(nombre)
+                info.type, info.mode = tipo, modo
+                if tipo == tarfile.REGTYPE:
+                    info.size = len(dato)
+                    t.addfile(info, io.BytesIO(dato))
+                else:
+                    info.linkname = dato
+                    t.addfile(info)
+        return b.getvalue()
+
+    F, D, S = tarfile.REGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE
+    base = parte(
+        ("x", S, fuera, 0o777), ("x/fichero", F, b"a traves", 0o600),
+        ("venv", D, "", 0o500), ("venv/python3", S, sys.executable, 0o777),
+        ("venv/python", S, "python3", 0o777), ("solo", S, fuera, 0o777),
+        ("modo", D, "", 0o500), ("borrado", S, fuera, 0o777),
+    )
+    delta = parte(
+        (".orca-pods-estado/borrados.json", F, json.dumps(["borrado", "solo/f"]).encode(), 0o600),
+        ("modo", S, fuera, 0o777), ("solo/otro", S, "/etc", 0o777),
+    )
+    for n, datos in (("b", base), ("d", delta)):
+        objetos["/b/enlaces/objetos/g/" + n] = (datos, '"x"')
+    objetos["/b/enlaces/manifiesto.json"] = (json.dumps({
+        "version": 1, "escritor": "otro", "base": [["objetos/g/b", 1]], "deltas": [["objetos/g/d", 1]],
+        "dbs": []}).encode(), '"y"')
+    m.restaurar()
+
+    home = m.HOME
+    assert os.listdir(fuera) == ["f"] and open(os.path.join(fuera, "f"), "rb").read() == b"intacto"
+    assert stat.S_IMODE(os.stat(fuera).st_mode) == 0o755
+    assert open(os.path.join(home, "x/fichero"), "rb").read() == b"a traves" and not os.path.islink(home + "/x")
+    assert not os.path.lexists(os.path.join(home, "borrado"))
+    assert os.readlink(os.path.join(home, "modo")) == fuera
+    # `solo` pasó a ser carpeta en el delta: su enlace pendiente no la pisa.
+    assert not os.path.islink(home + "/solo") and os.readlink(home + "/solo/otro") == "/etc"
+    assert subprocess.check_output([os.path.join(home, "venv/python"), "-c", "print(1)"]).strip() == b"1"
+    os.chmod(os.path.join(home, "venv"), 0o700)
+    shutil.rmtree(home)
+
+    daemon = cargar()
+    casa(daemon, "enlaces", "enlaces")
+    daemon.restaurar()
+    assert not os.path.lexists(os.path.join(daemon.HOME, "venv/python3"))
+    os.chmod(os.path.join(daemon.HOME, "venv"), 0o700)
+    shutil.rmtree(daemon.HOME)
 
 
 def prueba_fotos():
