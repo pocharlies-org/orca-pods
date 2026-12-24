@@ -357,8 +357,8 @@ respaldo:
   # base que se lee pasa de ahí.
   photo: {}
   # {size, only, timestamp, memory}: CronJob suspendido que restaura las bases desde la réplica y las compara con las vivas;
-  # vacío = sin él. `only` (lista de rutas) y `timestamp` (RFC 3339) acotan qué se restaura y a qué momento; `memory`
-  # es el límite del contenedor que restaura.
+  # vacío = sin él. `only` (lista de rutas) y `timestamp` (RFC 3339) acotan qué se restaura y a qué momento. `memory` es
+  # el límite del contenedor que restaura.
   replicaCheck: {}
   # {size, db, image, tools: {url, sha3}, toolCidrs, intervals, seconds}: CronJob suspendido que mide la copia intermedia
   # (sqlite3_rsync + Litestream) sobre `db` restaurada aparte; vacío = sin él. `image` trae python3 y glibc 2.38.
