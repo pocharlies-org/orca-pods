@@ -191,10 +191,10 @@ arranca con su disco sin restaurar. Cada arranque lee el manifiesto: con S3 caí
 
 - **Entrar en la reserva** (lo decide una persona): `homeClaim: ""` y la afinidad del nodo de reserva; restaura
   de S3 como sin disco fijo. Solo si el nodo del disco no contesta, además `delete pod --force --grace-period=0`.
-- **Volver**: otro nombre en `homeClaim` (volumen vacío, restaura de S3). Con el volumen anterior el init sale
+- **Volver**: siempre un nombre nuevo en `homeClaim` (volumen vacío, restaura de S3). Con el volumen anterior el init sale
   con error «disco viejo»; ese volumen se queda hasta que alguien lo borre.
-- Un `estado.py restaurar` contra el prefijo del daemon firma el manifiesto: el siguiente arranque ve el disco
-  como viejo.
+- `estado.py restaurar`, `subir` y `reclamar` contra el prefijo del daemon, desde otro sitio, firman el
+  manifiesto: el siguiente arranque ve el disco como viejo.
 
 ### Llevar un home existente a S3
 

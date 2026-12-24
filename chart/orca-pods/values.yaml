@@ -95,7 +95,7 @@ daemon:
   # Dónde guarda el daemon su estado (~/.config/orca y homes de los bots).
   state:
     # pvc: PVC replicado (storage.className, homeSize). s3: disco local del nodo y copia continua a
-    # S3 (Litestream para las SQLite, estado.py para el resto); el pod arranca en cualquier nodo
+    # S3 (Litestream para las SQLite, estado.py para el resto); sin homeClaim el pod arranca en cualquier nodo
     # restaurando desde S3. Pasar de pvc a s3 cambia volumeClaimTemplates, que un StatefulSet no
     # deja editar: ver README («Del modo pvc al modo s3»).
     mode: pvc

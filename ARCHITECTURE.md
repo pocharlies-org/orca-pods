@@ -196,7 +196,9 @@ un pod por workspace»).
 
 - **Hacia fuera**: una imagen del servidor Orca (en esta casa, la de `k8s-orca-pocharlies`, por
   digest en values); un registro de imágenes (Harbor, la CI); una StorageClass de volúmenes
-  REPLICADOS (nunca local: ataría los pods al nodo y rompería la reanudación en otro nodo), con una
+  REPLICADOS (nunca local: ataría los pods al nodo y rompería la reanudación en otro nodo), salvo el disco
+  fijo opcional del daemon (`daemon.state.homeClaim`, clase local que retenga, y la PriorityClass de
+  `daemon.priorityClassName`, que ya tiene que existir) y una
   excepción declarada: los nodos locales que no son Mac (`workspace.localNodes`, INFRA-1871: p. ej.
   un nodo con disco local, con o sin taint; `taint` es opcional y sin él no se tolera nada) y los MacBook
   (`nodeSite` de INFRA-1794, nodos k3s con taint `dedicated=mac`). Un proyecto elige el nodo con `nodeSite` en su state file o con

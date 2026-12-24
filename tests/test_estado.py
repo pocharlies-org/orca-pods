@@ -442,8 +442,8 @@ CON_Y_SIN_COPIAS = (("", None), ("-copias", {"x.db": "db-copia-0123abcd"}))
 def prueba_disco_nuevo():
     """Fila 1: sin `escritor` en el índice, restaura y firma."""
     for sufijo, copias in CON_Y_SIN_COPIAS:
-        m, home = disco_fijo("nuevo" + sufijo, copias)
-        assert leer("nuevo" + sufijo)["escritor"] == m.Indice().meta("escritor") == m.ESCRITOR
+        m, home = disco_fijo("disco-nuevo" + sufijo, copias)
+        assert leer("disco-nuevo" + sufijo)["escritor"] == m.Indice().meta("escritor") == m.ESCRITOR
         tirar(home)
         m.restaurar()  # ya sin casa(): mismo prefijo, disco vacío
         assert open(os.path.join(home, "f"), "rb").read() == b"de S3"
@@ -452,18 +452,18 @@ def prueba_disco_nuevo():
 def prueba_disco_mismo_escritor():
     """Fila 2: el manifiesto es de este disco: no restaura."""
     for sufijo, copias in CON_Y_SIN_COPIAS:
-        m, home = disco_fijo("mismo" + sufijo, copias)
-        firmado = leer("mismo" + sufijo)
+        m, home = disco_fijo("disco-mismo" + sufijo, copias)
+        firmado = leer("disco-mismo" + sufijo)
         m.ESCRITOR = "pod-reiniciado"
         m.restaurar()
         assert open(os.path.join(home, "f"), "rb").read() == b"del disco"
-        assert leer("mismo" + sufijo) == firmado
+        assert leer("disco-mismo" + sufijo) == firmado
 
 
 def prueba_disco_viejo():
     """Fila 3: el manifiesto es de otro escritor: error sin tocar ni S3 ni el disco."""
     for sufijo, copias in CON_Y_SIN_COPIAS:
-        prefijo = "viejo" + sufijo
+        prefijo = "disco-viejo" + sufijo
         m, home = disco_fijo(prefijo, copias)
         ruta = "/b/{}/manifiesto.json".format(prefijo)
         objetos[ruta] = (json.dumps(dict(leer(prefijo), escritor="pod-de-la-reserva")).encode(), '"reserva"')
@@ -479,15 +479,15 @@ def prueba_disco_viejo():
 
 def prueba_disco_sin_manifiesto():
     """Fila 4: no hay manifiesto: el disco es la única copia."""
-    m, home = disco_fijo("unico")
-    del objetos["/b/unico/manifiesto.json"]
+    m, home = disco_fijo("disco-unico")
+    del objetos["/b/disco-unico/manifiesto.json"]
     m.restaurar()
-    assert open(os.path.join(home, "f"), "rb").read() == b"del disco" and leer("unico") is None
+    assert open(os.path.join(home, "f"), "rb").read() == b"del disco" and leer("disco-unico") is None
 
 
 def prueba_disco_s3_caido():
     """Fila 5: S3 no contesta: error, para que el kubelet reintente."""
-    m, home = disco_fijo("caido")
+    m, home = disco_fijo("disco-caido")
     disco = foto_disco(home)
     endpoint(MAL)
     try:
