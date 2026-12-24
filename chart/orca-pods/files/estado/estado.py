@@ -16,7 +16,8 @@ cuenta. Cuando los deltas pesan demasiado, un proceso aparte hace otra base sin 
              `.orca-pods-estado/restaurado` dentro del volumen y, si ya está, no restaura: así una restauración
              cortada se repite entera y un home ya bueno no se pisa con una copia vieja de S3. `vigilar` y `subir`
              en modo workspace sin la marca salen con error y no tocan S3. La marca no va en la copia (PROPIO se
-             excluye).
+             excluye). En el daemon, un disco cuyo índice ya tiene escritor no se restaura si el manifiesto es suyo (o no
+             hay manifiesto); si es de otro, o S3 no contesta, sale con error (INFRA-1915: disco fijo que se quedó atrás).
   vigilar    sidecar: sube un delta con lo que inotify ve cambiar (sin reloj: espera eventos) y al recibir SIGTERM;
              una subida fallida se reintenta. Lanza Litestream y lo relanza cuando cambian las bases.
   subir      copia de un home parado (un workspace que se suspende, INFRA-1794; el traslado de un home): una base
@@ -1013,8 +1014,15 @@ def marcar_restaurado():
 def restaurar():
     if WORKSPACE and marcado():
         return print("estado: el home ya tiene su marca de restaurado: no restauro", flush=True)
-    if not WORKSPACE and Indice().meta("escritor"):
-        return print("estado: este pod ya tiene su home (más nuevo que S3): no restauro", flush=True)
+    dueno = None if WORKSPACE else Indice().meta("escritor")
+    if dueno:
+        # INFRA-1915: con disco fijo, el disco puede haberse quedado atrás (se volvió de la reserva). Manda el escritor
+        # del manifiesto; sin manifiesto es la única copia, y sin respuesta de S3 no se sabe: falla y se reintenta.
+        m = leer_manifiesto()[0]
+        if m and m["escritor"] != dueno:
+            sys.exit("estado: disco viejo: la copia de S3 es de otro escritor ({}) y no del de este disco ({}): "
+                     "arranca con un volumen nuevo".format(m["escritor"], dueno))
+        return print("estado: este disco ya tiene su home (más nuevo que S3): no restauro", flush=True)
     guardar_lista([])
     m = reclamar()
     if m:

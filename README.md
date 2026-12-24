@@ -172,10 +172,29 @@ lectura).
   versionado activado y una regla de ciclo de vida que conserve unos días las versiones no corrientes de
   `<prefijo>/`. Es lo único que recupera una copia anterior (la versión vieja de `manifiesto.json` y las
   partes que nombra) tras una mala; las bases ya guardan 14 días por Litestream.
-- **Mover el daemon de nodo**: el camino soportado es el desalojo normal (SIGTERM → última subida →
+- **Mover el daemon de nodo** (sin `homeClaim`; con él, ver «Disco fijo»): el camino soportado es el desalojo normal (SIGTERM → última subida →
   pod nuevo). Un `delete pod --force` con el nodo vivo deja dos vigilantes: el pod nuevo firma la copia al
   restaurar, el viejo sale con error en su siguiente subida y el nuevo sube cuando caduca su lease (30 s).
 - **Volver a una versión del chart con el tar único** (`ficheros.tar.gz`): no lee el formato de ahora.
+
+### Disco fijo (`daemon.state.homeClaim`)
+
+| Value | Qué es |
+|---|---|
+| `daemon.state.homeClaim` | Nombre del PVC del home. Vacío (por defecto) = `emptyDir`. |
+| `daemon.state.homeStorageClass` | Su StorageClass, obligatoria con `homeClaim`: una local que retenga. |
+| `daemon.priorityClassName` | PriorityClass del pod del daemon; vacío = ninguna. |
+
+El chart crea el PVC (RWO, pide `localSize`) y ni Helm ni ArgoCD lo borran. El pod queda atado al nodo del
+volumen: fíjalo con `daemon.affinity` obligatoria, para que el primer arranque no lo cree en otro. Un reinicio
+arranca con su disco sin restaurar. Cada arranque lee el manifiesto: con S3 caído no arranca.
+
+- **Entrar en la reserva** (lo decide una persona): `homeClaim: ""` y la afinidad del nodo de reserva; restaura
+  de S3 como sin disco fijo. Solo si el nodo del disco no contesta, además `delete pod --force --grace-period=0`.
+- **Volver**: siempre un nombre nuevo en `homeClaim` (volumen vacío, restaura de S3). Con el volumen anterior el init sale
+  con error «disco viejo»; ese volumen se queda hasta que alguien lo borre.
+- `estado.py restaurar`, `subir` y `reclamar` contra el prefijo del daemon, desde otro sitio, firman el
+  manifiesto: el siguiente arranque ve el disco como viejo.
 
 ### Llevar un home existente a S3
 

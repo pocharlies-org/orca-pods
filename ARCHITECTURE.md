@@ -37,7 +37,12 @@ un pod por workspace»).
   (patrón de la casa: cada consumidor guarda la suya; origen
   `k8s-agentgateway-pocharlies@20734a4647052ed5413be2a7d88286ae39d30270, clients/agentgateway-auth-proxy.js`).
 - `chart/orca-pods/files/estado/estado.py` — modo `daemon.state.mode=s3` (INFRA-1774, INFRA-1776): el home del
-  daemon vive en un `emptyDir` del nodo y se copia a S3, sin volumen atado a un nodo: el pod arranca en cualquiera.
+  daemon vive en un `emptyDir` del nodo y se copia a S3, sin volumen atado a un nodo: sin `daemon.state.homeClaim` el
+  pod arranca en cualquiera.
+  - **Disco fijo opcional** (`daemon.state.homeClaim`, INFRA-1915): el home vive en un PVC local retenido y el pod queda
+    atado a su nodo (segunda excepción a «nunca clase local»). `restaurar` confía en el disco si el escritor de su índice
+    es el del manifiesto (o no hay manifiesto) y falla si es otro, o si S3 no contesta. S3 sigue siendo la reserva: se
+    entra quitando `homeClaim` y cambiando la afinidad.
   - **Quién copia qué.** Litestream (binario de la imagen oficial, por digest) replica las SQLite de
     `daemon.state.databases` en `<prefijo>/db/` (las que pasan de `daemon.state.intermediate.thresholdBytes`, si es mayor que 0 y con
     `sqlite3_rsync`, desde una copia local y en `<prefijo>/db-copia-<aleatorio>/`, carpeta nueva cada vez que una
@@ -191,7 +196,9 @@ un pod por workspace»).
 
 - **Hacia fuera**: una imagen del servidor Orca (en esta casa, la de `k8s-orca-pocharlies`, por
   digest en values); un registro de imágenes (Harbor, la CI); una StorageClass de volúmenes
-  REPLICADOS (nunca local: ataría los pods al nodo y rompería la reanudación en otro nodo), con una
+  REPLICADOS (nunca local: ataría los pods al nodo y rompería la reanudación en otro nodo), salvo el disco
+  fijo opcional del daemon (`daemon.state.homeClaim`, clase local que retenga, y la PriorityClass de
+  `daemon.priorityClassName`, que ya tiene que existir) y una
   excepción declarada: los nodos locales que no son Mac (`workspace.localNodes`, INFRA-1871: p. ej.
   un nodo con disco local, con o sin taint; `taint` es opcional y sin él no se tolera nada) y los MacBook
   (`nodeSite` de INFRA-1794, nodos k3s con taint `dedicated=mac`). Un proyecto elige el nodo con `nodeSite` en su state file o con
