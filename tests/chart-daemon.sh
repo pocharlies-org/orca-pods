@@ -274,5 +274,26 @@ check "respaldo: la copia intermedia no monta el home, solo la restauración lle
 r -f "$T/base.yaml" -f "$T/resp.yaml" -s templates/daemon.yaml > "$T/con.out"
 check "respaldo: el daemon no lleva la lista cerrada" "$(n ESTADO_SOLO "$T/con.out")" 0
 
+# INFRA-1915: disco fijo y prioridad del daemon.
+check "por defecto: home en emptyDir, sin PVC ni prioridad" \
+  "$(grep -A1 '^        - name: home$' "$T/def.out" | grep -c 'emptyDir:') $(n '^kind: PersistentVolumeClaim$|priorityClassName' "$T/def.out")" "1 0"
+r -f "$T/base.yaml" --set daemon.state.homeClaim=disco-x --set daemon.state.homeStorageClass=local-path-retain \
+  --set daemon.priorityClassName=company-runtime -s templates/daemon.yaml > "$T/disco.out"
+cat > "$T/disco.py" <<'P'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+pvc = [d for d in docs if d["kind"] == "PersistentVolumeClaim"]
+sts = next(d for d in docs if d["kind"] == "StatefulSet")["spec"]
+pod = sts["template"]["spec"]
+m, a, s = pvc[0]["metadata"], pvc[0]["metadata"]["annotations"], pvc[0]["spec"]
+print(len(pvc), m["name"], s["accessModes"], s["storageClassName"], s["resources"]["requests"]["storage"])
+print(a["helm.sh/resource-policy"], a["argocd.argoproj.io/sync-options"])
+print(next(v for v in pod["volumes"] if v["name"] == "home"), "volumeClaimTemplates" in sts, pod["priorityClassName"])
+P
+check "homeClaim: un PVC retenido, montado como home, y la prioridad" "$(python3 "$T/disco.py" "$T/disco.out" | tr '\n' '|')" \
+  "1 disco-x ['ReadWriteOnce'] local-path-retain 20Gi|keep Prune=false,Delete=false|{'name': 'home', 'persistentVolumeClaim': {'claimName': 'disco-x'}} False company-runtime|"
+helm template t "$CHART" -f "$T/base.yaml" --set daemon.state.homeClaim=disco-x -s templates/daemon.yaml >/dev/null 2>&1
+check "homeClaim sin clase: rechazado" "$?" 1
+
 echo "failures: $bad"
 exit $((bad > 0))

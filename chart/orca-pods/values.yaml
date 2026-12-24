@@ -57,6 +57,8 @@ daemon:
   nodeSelector: {}
   affinity: {}
   tolerations: []
+  # PriorityClass (ya existente) del pod del daemon; vacío = ninguna.
+  priorityClassName: ""
   resources:
     requests:
       cpu: 500m
@@ -93,12 +95,17 @@ daemon:
   # Dónde guarda el daemon su estado (~/.config/orca y homes de los bots).
   state:
     # pvc: PVC replicado (storage.className, homeSize). s3: disco local del nodo y copia continua a
-    # S3 (Litestream para las SQLite, estado.py para el resto); el pod arranca en cualquier nodo
+    # S3 (Litestream para las SQLite, estado.py para el resto); sin homeClaim el pod arranca en cualquier nodo
     # restaurando desde S3. Pasar de pvc a s3 cambia volumeClaimTemplates, que un StatefulSet no
     # deja editar: ver README («Del modo pvc al modo s3»).
     mode: pvc
-    # Tamaño máximo del disco local (emptyDir) en modo s3.
+    # Tamaño máximo del disco local (emptyDir) en modo s3; con homeClaim, lo que pide su PVC.
     localSize: 20Gi
+    # INFRA-1915, disco fijo (modo s3): con un nombre, el home es ese PVC RWO, que el chart crea y nadie borra, en
+    # vez de un emptyDir; el pod queda atado al nodo del volumen y un reinicio arranca con su disco, sin restaurar.
+    # homeStorageClass es obligatorio con él (una clase local que retenga). Vacío = emptyDir.
+    homeClaim: ""
+    homeStorageClass: ""
     # INFRA-1899: paralelismo y memoria de los init que restauran desde S3. La restauración va aparte de la
     # subida: con 1 proceso (e hilos) y el límite de memoria no llena de páginas sucias el disco del nodo.
     # El límite de 512Mi es el punto de partida, ajustable tras medir.
