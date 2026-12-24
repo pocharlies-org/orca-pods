@@ -31,13 +31,29 @@ const comparar = (rel) => {
     if (/^CREATE VIRTUAL/i.test(sql || "") || /WITHOUT\s+ROWID/i.test(sql || "")) continue
     const t = '"' + name.replaceAll('"', '""') + '"'
     try {
-      const igual = db.prepare("SELECT name FROM pragma_table_info(?)").all(name)
-        .map((c) => '"' + c.name.replaceAll('"', '""') + '"').map((c) => "a." + c + " IS b." + c).join(" AND ")
-      filas += uno("SELECT count(*) AS n FROM main." + t)
-      const otras = uno("SELECT count(*) AS n FROM main." + t + " a LEFT JOIN v." + t + " b ON b.rowid = a.rowid WHERE b.rowid IS NULL OR NOT (" + igual + ")")
-      const faltan = uno("SELECT count(*) AS n FROM v." + t + " b WHERE b.rowid <= (SELECT max(rowid) FROM main." + t +
-        ") AND NOT EXISTS (SELECT 1 FROM main." + t + " a WHERE a.rowid = b.rowid)")
-      if (otras || faltan) distintas.push(name + ": " + otras + " distintas en la viva, " + faltan + " solo en la viva")
+      const q = (c) => '"' + c.replaceAll('"', '""') + '"'
+      const columnas = db.prepare("SELECT name, pk FROM pragma_table_info(?)").all(name)
+      const clave = columnas.filter((c) => c.pk).sort((a, b) => a.pk - b.pk).map((c) => c.name)
+      const igual = columnas.map((c) => "a." + q(c.name) + " IS b." + q(c.name)).join(" AND ")
+      const mias = uno("SELECT count(*) AS n FROM main." + t)
+      filas += mias
+      // Las pequeñas, por clave primaria (el rowid no es estable en una tabla que se vacía y se vuelve a llenar); las
+      // grandes, por rowid.
+      const porClave = clave.length > 0 && mias <= 10000 && uno("SELECT count(*) AS n FROM v." + t) <= 10000
+      const junta = porClave ? clave.map((c) => "a." + q(c) + " IS b." + q(c)).join(" AND ") : "a.rowid = b.rowid"
+      const otras = uno("SELECT count(*) AS n FROM main." + t + " a LEFT JOIN v." + t + " b ON " + junta + " WHERE b.rowid IS NULL OR NOT (" + igual + ")")
+      const soloViva = " FROM v." + t + " b WHERE " +
+        (porClave ? "" : "b.rowid <= (SELECT max(rowid) FROM main." + t + ") AND ") +
+        "NOT EXISTS (SELECT 1 FROM main." + t + " a WHERE " + junta + ")"
+      const faltan = uno("SELECT count(*) AS n" + soloViva)
+      let cuales = ""
+      if (porClave && faltan) {
+        // Solo la clave y las columnas de fecha, para saber si son posteriores al punto restaurado.
+        const ver = [...new Set([...clave, ...columnas.map((c) => c.name).filter((c) => /_at$/.test(c))])]
+        cuales = " " + JSON.stringify(db.prepare("SELECT " + ver.map((c) => "b." + q(c)).join(", ") + soloViva + " LIMIT 5").all()
+          .map((f) => Object.fromEntries(Object.entries(f).map(([k, x]) => [k, String(x).slice(0, 60)]))))
+      }
+      if (otras || faltan) distintas.push(name + ": " + otras + " distintas en la viva, " + faltan + " solo en la viva" + (porClave ? " (por clave)" : "") + cuales)
     } catch (e) { distintas.push(name + ": no se compara (" + e.message + ")") }
   }
   db.close()
@@ -358,7 +374,7 @@ spec:
           initContainers:
             - name: lista
               image: {{ $.Values.image.daemon.repository | quote }}
-              command: ["env", "ESTADO_HOME=/copia", "python3", "-I", "-c", "import sys; sys.path.insert(0, '/opt/orca-pods/estado'); import estado as e; e.guardar_lista(e.leer_manifiesto()[0]['dbs'])"]
+              command: ["env", "ESTADO_HOME=/copia", "python3", "-I", "-c", "import sys; sys.path.insert(0, '/opt/orca-pods/estado'); import estado as e; e.guardar_lista({{ if .only }}{{ .only | toJson | replace "\"" "'" }}{{ else }}e.leer_manifiesto()[0]['dbs']{{ end }})"]
               env: &entorno
                 {{- $entorno | nindent 16 }}
               resources: &recursos
@@ -383,7 +399,7 @@ spec:
                     [ -n "$rel" ] || continue
                     mkdir -p "$(dirname "/copia/$rel")"
                     antes=$(date +%s)
-                    if litestream restore -o "/copia/$rel" \
+                    if litestream restore {{ with .timestamp }}-timestamp {{ . | quote }} {{ end }}-o "/copia/$rel" \
                       "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${ESTADO_REPLICAS}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"; then
                       echo "base restaurada $rel en $(($(date +%s) - antes)) s"
                     else
@@ -424,6 +440,143 @@ spec:
               configMap: {name: {{ $nombre }}}
             - name: tmp
               emptyDir: {sizeLimit: 8Gi}
+{{- end }}
+{{- with $r.intermediateTest }}
+---
+# INFRA-1923: mide la copia intermedia (sqlite3_rsync a una copia local y Litestream sobre ella) sobre una base
+# restaurada en un volumen aparte: no monta el home. Suspendido: `kubectl create job --from=cronjob/<nombre> <job>`.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $nombre }}-intermedia
+  namespace: {{ $ns }}
+  labels:
+    {{- include "orca-pods.labels" $ | nindent 4 }}
+data:
+  intermedia.py: |
+{{ $.Files.Get "files/estado/intermedia.py" | indent 4 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $nombre }}-intermedia
+  namespace: {{ $ns }}
+  labels:
+    {{- include "orca-pods.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: respaldo-intermedia
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        {{- range concat $r.s3Cidrs .toolCidrs }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: 443}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $nombre }}-intermedia
+  namespace: {{ $ns }}
+  labels:
+    {{- include "orca-pods.labels" $ | nindent 4 }}
+spec:
+  suspend: true
+  schedule: "0 0 1 1 *"
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 14400
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/instance: {{ $.Release.Name }}
+            app.kubernetes.io/component: respaldo-intermedia
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          {{- with $r.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile: {type: RuntimeDefault}
+          initContainers:
+            - name: base
+              image: {{ $litestream | quote }}
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  umask 077
+                  mkdir -p /copia/bin
+                  cp /usr/local/bin/litestream /copia/bin/litestream
+                  litestream restore -o /copia/base.db \
+                    "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${ESTADO_REPLICAS}/{{ .db }}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"
+              env:
+                {{- $entorno | nindent 16 }}
+              resources: &recursos
+                requests: {cpu: 500m, memory: 1Gi}
+                limits: {cpu: "4", memory: 4Gi}
+              securityContext: &seguro
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
+              volumeMounts: &montajes
+                - {name: copia, mountPath: /copia}
+            # Binario oficial de sqlite.org, comprobado por su SHA3-256. Sin la credencial del S3.
+            - name: herramientas
+              image: {{ .image | quote }}
+              command: ["python3", "-I", "-c"]
+              args:
+                - |
+                  import hashlib, io, os, urllib.request, zipfile
+                  z = urllib.request.urlopen("{{ .tools.url }}", timeout=60).read()
+                  assert hashlib.sha3_256(z).hexdigest() == "{{ .tools.sha3 }}", "el zip no es el esperado"
+                  open("/copia/bin/sqlite3_rsync", "wb").write(zipfile.ZipFile(io.BytesIO(z)).read("sqlite3_rsync"))
+                  os.chmod("/copia/bin/sqlite3_rsync", 0o755)
+              resources: *recursos
+              securityContext: *seguro
+              volumeMounts: *montajes
+          containers:
+            - name: medir
+              image: {{ .image | quote }}
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  umask 077
+                  medir() { echo "== $1 cada $2 s"; python3 -I /opt/intermedia/intermedia.py "$1" /copia/trabajo /copia/bin/sqlite3_rsync /copia/bin/litestream "$2" "$3"; }
+                  {{- range .intervals }}
+                  medir /copia/base.db {{ . }} {{ $r.intermediateTest.seconds }}
+                  {{- end }}
+                  # Una base nueva en el conjunto, sin tablas _litestream_*.
+                  medir /copia/nueva.db 10 120
+              resources: *recursos
+              securityContext: *seguro
+              volumeMounts:
+                - {name: copia, mountPath: /copia}
+                - {name: arnes, mountPath: /opt/intermedia, readOnly: true}
+          volumes:
+            - name: copia
+              emptyDir: {sizeLimit: {{ .size | quote }}}
+            - name: arnes
+              configMap: {name: {{ $nombre }}-intermedia}
 {{- end }}
 {{- with $r.photo }}
 ---
