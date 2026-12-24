@@ -410,7 +410,7 @@ externalSecrets:
 # INFRA-1884: ensayo de dos pods (templates/ensayo-servidor.yaml).
 ensayo:
   enabled: true
-  replicas: 1
+  replicas: 0
   claudeVersion: "2.1.346"
   podAnnotations:
     orca-pods/ensayo-arranque: "4"
