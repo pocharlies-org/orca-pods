@@ -1152,13 +1152,15 @@ def prueba_copia_intermedia():
         return [(d["path"], d["replica"]["path"]) for l in open(fichero).read().splitlines() if l for d in json.loads(l)["dbs"]]
 
     vivas = lambda: {os.path.relpath(p, home) for p, _ in abiertas(registro)}
-    copias = lambda: {r for _, r in abiertas(registro + ".copias")}
+    copias = lambda: {re.sub(r"-copia-[0-9a-f]{8}/", "-copia/", r) for _, r in abiertas(registro + ".copias")}
+    en_manifiesto = lambda: sorted(leer("intermedia-respaldo").get("copias") or {})
     grande, chica = base("grande.db", 500), base("chica.db", 1)
     p = lanzar(m)
     esperar(lambda: "intermedia-respaldo/db-copia/grande.db" in copias(), "la copia de la grande, replicada")
     assert vivas() == {"chica.db"}, vivas()
-    esperar(lambda: leer("intermedia-respaldo").get("copias") == ["grande.db"], "la copia en el manifiesto")
-    copia = os.path.join(home, m.COPIAS, "grande.db")
+    esperar(lambda: en_manifiesto() == ["grande.db"], "la copia en el manifiesto")
+    carpeta = leer("intermedia-respaldo")["copias"]["grande.db"]
+    copia = os.path.join(home, m.COPIAS, carpeta, "grande.db")
     con = sqlite3.connect(copia)
     assert con.execute("SELECT count(*) FROM t").fetchone() == (500,)
     assert con.execute("SELECT count(*) FROM sqlite_master WHERE name LIKE '_litestream%'").fetchone() == (2,)
@@ -1177,7 +1179,7 @@ def prueba_copia_intermedia():
     chica.commit()
     chica.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     esperar(lambda: "intermedia-respaldo/db-copia/chica.db" in copias(), "la que ha crecido, por la copia")
-    esperar(lambda: leer("intermedia-respaldo")["copias"] == ["chica.db", "grande.db"], "en el manifiesto")
+    esperar(lambda: en_manifiesto() == ["chica.db", "grande.db"], "en el manifiesto")
     antes = len(abiertas(registro))
     base("tercera.db", 1)
     esperar(lambda: "tercera.db" in vivas(), "otra base nueva")
@@ -1193,6 +1195,23 @@ def prueba_copia_intermedia():
     esperar(lambda: abiertas(registro), "Litestream tras rearrancar")
     time.sleep(1)
     assert not {"grande.db", "chica.db"} & vivas(), vivas()
+    assert leer("intermedia-respaldo")["copias"]["grande.db"] == carpeta, "cambia de carpeta al rearrancar"
+    parar(p)
+    # Vuelta atrás (sin el binario) y otra vez adelante: carpeta nueva, la copia vieja no se restaura.
+    sin = cargar(ESTADO_BASES="*.db", ESTADO_RESPALDO="1", ESTADO_LITESTREAM=os.path.join(TMP, "litestream-int"),
+                 ESTADO_UMBRAL_COPIA="100000")
+    casa(sin, "intermedia", "intermedia-respaldo")
+    p = lanzar(sin)
+    esperar(lambda: not en_manifiesto(), "sin binario, todas en directo")
+    parar(p)
+    m = cargar(ESTADO_BASES="*.db", ESTADO_RESPALDO="1", ESTADO_LITESTREAM=os.path.join(TMP, "litestream-int"),
+               ESTADO_RSYNC=os.path.join(TMP, "rsync-int"), ESTADO_UMBRAL_COPIA="100000", ESTADO_PAUSA_MIN="1",
+               ESTADO_PAUSA_MAX="2")
+    casa(m, "intermedia", "intermedia-respaldo")
+    p = lanzar(m)
+    esperar(lambda: en_manifiesto() == ["grande.db"], "otra vez por la copia")
+    assert leer("intermedia-respaldo")["copias"]["grande.db"] != carpeta, "reutiliza la carpeta vieja"
+    esperar(lambda: not os.path.exists(os.path.join(home, m.COPIAS, carpeta)), "la copia local vieja, borrada")
     parar(p)
     # La pausa de cada base sale de lo que tardó su pasada, entre el mínimo y el máximo.
     m.PAUSA_MIN, m.PAUSA_MAX, m.FACTOR_COPIA = 10, 300, 7
@@ -1200,11 +1219,12 @@ def prueba_copia_intermedia():
         ci = m.Intermedia()
         ci.preparar = ci.replicar = lambda *_: False
         proc = subprocess.Popen(["true"])
+        ci.carpetas["x.db"] = "db-copia-1a"
         ci.pasadas["x.db"] = (proc, os.pidfd_open(proc.pid), tempfile.TemporaryFile(), time.monotonic() - duro)
         ci.recoger("x.db")
         assert abs(ci.proximas["x.db"] - time.monotonic() - pausa) < 1, (duro, ci.proximas)
-    m.guardar_lista(["grande.db", "otra.db"], ["grande.db", "../fuera.db"])
-    assert open(os.path.join(os.path.dirname(m.LISTA_DB), "copias.txt")).read().split() == ["grande.db"]
+    m.guardar_lista(["grande.db", "otra.db"], {"grande.db": "db-copia-1a", "../fuera.db": "db-copia-1a", "otra.db": "../x/y"})
+    assert open(os.path.join(os.path.dirname(m.LISTA_DB), "copias.txt")).read() == "db-copia-1a\tgrande.db\n"
 
 
 def prueba_latido_respaldo():

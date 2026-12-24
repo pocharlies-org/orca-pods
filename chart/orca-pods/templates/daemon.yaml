@@ -104,9 +104,13 @@ spec:
                 db="{{ $home }}/$rel"
                 mkdir -p "$(dirname "$db")"
                 rm -f "$db.restaurada"
-                # Las de copias.txt van por la copia intermedia; si aún no ha subido ninguna, la réplica de antes.
+                # Las de copias.txt van por la copia intermedia, en su carpeta; si aún no ha subido nada, la réplica de antes.
                 carpetas=db
-                if grep -qxF -- "$rel" {{ $home }}/.orca-pods-estado/copias.txt 2>/dev/null; then carpetas="db-copia db"; fi
+                if [ -f {{ $home }}/.orca-pods-estado/copias.txt ]; then
+                  while IFS="$(printf '\t')" read -r c r; do
+                    if [ "$r" = "$rel" ]; then carpetas="$c $carpetas"; fi
+                  done < {{ $home }}/.orca-pods-estado/copias.txt
+                fi
                 for carpeta in $carpetas; do
                   litestream restore -if-replica-exists -o "$db.restaurada" \
                     "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${carpeta}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"

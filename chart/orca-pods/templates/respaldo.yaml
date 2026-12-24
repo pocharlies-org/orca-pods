@@ -298,7 +298,11 @@ spec:
                     mkdir -p "$(dirname "$db")"
                     rm -f "$db.restaurada"
                     carpetas="$ESTADO_REPLICAS"
-                    if grep -qxF -- "$rel" "$ESTADO_HOME/.orca-pods-estado/copias.txt" 2>/dev/null; then carpetas="$ESTADO_REPLICAS-copia $ESTADO_REPLICAS"; fi
+                    if [ -f "$ESTADO_HOME/.orca-pods-estado/copias.txt" ]; then
+                      while IFS="$(printf '\t')" read -r c r; do
+                        if [ "$r" = "$rel" ]; then carpetas="$c $carpetas"; fi
+                      done < "$ESTADO_HOME/.orca-pods-estado/copias.txt"
+                    fi
                     for carpeta in $carpetas; do
                       litestream restore -if-replica-exists -o "$db.restaurada" \
                         "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${carpeta}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"
@@ -380,7 +384,7 @@ spec:
           initContainers:
             - name: lista
               image: {{ $.Values.image.daemon.repository | quote }}
-              command: ["env", "ESTADO_HOME=/copia", "python3", "-I", "-c", "import sys; sys.path.insert(0, '/opt/orca-pods/estado'); import estado as e; m = e.leer_manifiesto()[0]; e.guardar_lista({{ if .only }}{{ .only | toJson | replace "\"" "'" }}{{ else }}m['dbs']{{ end }}, m.get('copias', []))"]
+              command: ["env", "ESTADO_HOME=/copia", "python3", "-I", "-c", "import sys; sys.path.insert(0, '/opt/orca-pods/estado'); import estado as e; m = e.leer_manifiesto()[0]; e.guardar_lista({{ if .only }}{{ .only | toJson | replace "\"" "'" }}{{ else }}m['dbs']{{ end }}, m.get('copias'))"]
               env: &entorno
                 {{- $entorno | nindent 16 }}
               resources: &recursos
@@ -406,7 +410,11 @@ spec:
                     mkdir -p "$(dirname "/copia/$rel")"
                     antes=$(date +%s)
                     carpetas="$ESTADO_REPLICAS"
-                    if grep -qxF -- "$rel" /copia/.orca-pods-estado/copias.txt 2>/dev/null; then carpetas="$ESTADO_REPLICAS-copia $ESTADO_REPLICAS"; fi
+                    if [ -f /copia/.orca-pods-estado/copias.txt ]; then
+                      while IFS="$(printf '\t')" read -r c r; do
+                        if [ "$r" = "$rel" ]; then carpetas="$c $carpetas"; fi
+                      done < /copia/.orca-pods-estado/copias.txt
+                    fi
                     hecha=""
                     for carpeta in $carpetas; do
                       if litestream restore {{ with .timestamp }}-timestamp {{ . | quote }} {{ end }}-o "/copia/$rel" \
