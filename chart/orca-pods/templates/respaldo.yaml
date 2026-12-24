@@ -47,7 +47,8 @@ const comparar = (rel) => {
         "NOT EXISTS (SELECT 1 FROM main." + t + " a WHERE " + junta + ")"
       const faltan = uno("SELECT count(*) AS n" + soloViva)
       let cuales = ""
-      if (porClave && faltan) {
+      // El registro va a Loki y una clave puede ser un correo o un teléfono: solo la base que diga DETALLE.
+      if (porClave && faltan && rel === process.env.DETALLE) {
         // Solo la clave y las columnas de fecha, para saber si son posteriores al punto restaurado.
         const ver = [...new Set([...clave, ...columnas.map((c) => c.name).filter((c) => /_at$/.test(c))])]
         cuales = " " + JSON.stringify(db.prepare("SELECT " + ver.map((c) => "b." + q(c)).join(", ") + soloViva + " LIMIT 5").all()
@@ -422,6 +423,7 @@ spec:
               env:
                 - {name: ESTADO_HOME, value: /copia}
                 - {name: VIVA, value: {{ $home | quote }}}
+                - {name: DETALLE, value: .config/orca/agent-session-domain.db}
               resources: *recursos
               securityContext: *seguro
               volumeMounts:

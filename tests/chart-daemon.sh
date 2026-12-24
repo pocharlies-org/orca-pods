@@ -265,12 +265,12 @@ pod = {d["metadata"]["name"].rsplit("-", 1)[1]: d["spec"]["jobTemplate"]["spec"]
 i = pod["intermedia"]
 pasos = i["initContainers"] + i["containers"]
 con_clave = [p["name"] for p in pasos if "LITESTREAM_SECRET_ACCESS_KEY" in [e["name"] for e in p.get("env", [])]]
-print(dep(sin) == dep(con))
+print(dep(sin) == dep(con), [n for n, p in pod.items() if any(e["name"] == "DETALLE" for c in p["containers"] for e in c.get("env", []))])
 print(" ".join(p["name"] for p in pasos), con_clave, any("persistentVolumeClaim" in v for v in i["volumes"]))
 print("'a/b.db'" in pod["replica"]["initContainers"][0]["command"][-1], "-timestamp \"2026-01-01T00:00:00Z\"" in pod["replica"]["initContainers"][1]["args"][0])
 P
 check "respaldo: la copia intermedia no monta el home, solo la restauración lleva la credencial y el Deployment no cambia" \
-  "$(python3 "$T/int.py" "$T/resp.out" "$T/int.out" | tr '\n' '|')" "True|base herramientas medir ['base'] False|True True|"
+  "$(python3 "$T/int.py" "$T/resp.out" "$T/int.out" | tr '\n' '|')" "True ['replica']|base herramientas medir ['base'] False|True True|"
 r -f "$T/base.yaml" -f "$T/resp.yaml" -s templates/daemon.yaml > "$T/con.out"
 check "respaldo: el daemon no lleva la lista cerrada" "$(n ESTADO_SOLO "$T/con.out")" 0
 
