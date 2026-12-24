@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Receta de entorno de Orca (suspend): borra el pod y deja el PVC y el Service (el estado es el PVC; el
-# de un Mac se copia a S3 y se borra).
+# Receta de entorno de Orca (suspend): borra el pod y deja el Service. El PVC de clúster se queda; el local se
+# copia a S3 y se borra, salvo que Orca lo duerma por inactividad (`idle`) en un nodo que no es un Mac.
 # Lee el payload de ciclo de vida de Orca por stdin.
 set -euo pipefail
 # shellcheck source=k8s-lib.sh
@@ -9,6 +9,7 @@ set -euo pipefail
 payload="$(cat)"
 name="$(printf '%s' "$payload" | jq -r '.recipeResult?.userData?.resourceId // empty' 2>/dev/null || true)"
 [ -n "$name" ] || name="$(instance_name)"
+dormido="$(printf '%s' "$payload" | jq -r '.idle // false' 2>/dev/null || echo false)"
 # INFRA-1872: la espera de una PR abierta (esperar-puerta --demonio) no la ve Orca, y si el pod se va nadie despierta
 # al ticket. Sin poder comprobarlo tampoco se suspende; un pod que ya no existe no tiene nada que esperar.
 pod="$(kubectl -n "$NS" get pod "$name" -o name --ignore-not-found)" \
@@ -23,4 +24,4 @@ echo "suspend: pod $name en $NS" >&2
 kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
 # INFRA-1794, INFRA-1903: el de un nodo local ya está en S3 salvo lo último, si el sidecar no llegó a subirlo: se sube
 # esa diferencia, se comprueba la copia y se libera el disco.
-copiar_y_liberar "$name"
+copiar_y_liberar "$name" "$dormido"

@@ -451,9 +451,19 @@ EOF
 # el disco del nodo), y al reanudarlo se restaura en el nodo donde caiga. Su anotación selected-node dice
 # en qué nodo quedó; un volumen de clúster no se lleva a un nodo local.
 
+# copia_confirmada <nombre>: 0 si su PVC quedó al dormir con la copia subida a S3 y ningún pod lo ha usado desde
+# entonces (pvc_preparar quita la marca antes de crear uno).
+copia_confirmada() {
+  local marca
+  marca="$(kubectl -n "$NS" get pvc "$1" -o jsonpath='{.metadata.annotations.orca-pods/copia-al-dia}' 2>&1)" \
+    || die "no se pudo leer el PVC $1: $marca"
+  [ -n "$marca" ]
+}
+
 # pvc_preparar <nombre>: crea el PVC si no existe; si ya existe, para si el destino no puede usarlo (un
-# volumen local solo sirve en su nodo) o si es de otro rol. Si restaurar toca lo decide la marca dentro del
-# volumen (estado.py restaurar), no la existencia del PVC.
+# volumen local solo sirve en su nodo) o si es de otro rol. Un volumen en otro nodo con la copia confirmada se
+# descarta y se crea otro, que restaura de S3. Si restaurar toca lo decide la marca dentro del volumen
+# (estado.py restaurar), no la existencia del PVC.
 pvc_preparar() {
   local name="$1" tipo nodo_obj nodo rol_pvc="" cuenta_pvc="" clase existe
   jira_exigir
@@ -473,8 +483,15 @@ pvc_preparar() {
       if ! nodo="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.volume\.kubernetes\.io/selected-node}' 2>&1)"; then
         die "no se pudo leer el PVC $name: $nodo"
       fi
-      [ -z "$nodo" ] || [ "$nodo" = "$nodo_obj" ] \
-        || die "el volumen de $name sigue en $nodo (su copia a S3 no salió al suspender): reanúdalo en $nodo"
+      if [ -n "$nodo" ] && [ "$nodo" != "$nodo_obj" ]; then
+        copia_confirmada "$name" \
+          || die "el volumen de $name sigue en $nodo (su copia a S3 no salió al suspender): reanúdalo en $nodo"
+        exigir_copia "$name"
+        echo "el volumen de $name está en $nodo y la sesión va a $nodo_obj: se abre desde su copia en S3" >&2
+        kubectl -n "$NS" delete pvc "$name" --wait=true --timeout=120s >&2 || die "el PVC $name no se borró: reintenta"
+        pvc_manifest "$name" | kubectl -n "$NS" apply -f - >&2
+        return 0
+      fi
     elif [ "$tipo" = "mac" ] || [ "$tipo" = "local" ]; then
       die "el volumen de $name está en el clúster: llevar a $nodo_obj un workspace del clúster no está soportado"
     fi
@@ -487,6 +504,8 @@ pvc_preparar() {
     if [ "$rol_pvc" != "${ORCA_PODS_JIRA_ROLE:-}" ] || [ "$cuenta_pvc" != "${J_CUENTA:-}" ]; then
       die "el PVC $name es del rol ${rol_pvc:-ninguno} (cuenta ${cuenta_pvc:-ninguna}), no de ${ORCA_PODS_JIRA_ROLE:-ninguno} (cuenta ${J_CUENTA:-ninguna}): ciérralo antes de abrirlo con otro rol"
     fi
+    # Un pod va a escribir en él: la copia de S3 deja de constar como al día.
+    kubectl -n "$NS" annotate pvc "$name" orca-pods/copia-al-dia- >&2
   else
     pvc_manifest "$name" | kubectl -n "$NS" apply -f - >&2
   fi
@@ -606,11 +625,12 @@ correr_estado() {
   printf '%s' "$fase"
 }
 
-# copiar_y_liberar <nombre>: con el pod parado, si su volumen es local (Mac o nodo local como sauvage) lo
-# sube a S3 y, solo si la subida sale, borra el PVC. Si falla, no lo borra: con local-path (reclaim Delete)
-# borrarlo destruiría los datos; el volumen se queda en el nodo y el workspace se reanuda allí.
+# copiar_y_liberar <nombre> [conservar]: con el pod parado, si su volumen es local (Mac o nodo local como sauvage)
+# lo sube a S3 y, solo si la subida sale, borra el PVC. Si falla, no lo borra: con local-path (reclaim Delete)
+# borrarlo destruiría los datos; el volumen se queda en el nodo y el workspace se reanuda allí. Con conservar=true
+# (dormido por inactividad) en un nodo que no es un Mac, se sube y el PVC se queda, marcado.
 copiar_y_liberar() {
-  local name="$1" fase clase nodo=""
+  local name="$1" conservar="${2:-false}" fase clase nodo=""
   clase="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>/dev/null || true)"
   es_clase_local "$clase" || return 0
   [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] || die "el volumen de $name es local (${clase:-sin clase}) y esta instalación no copia a S3: se queda en el nodo"
@@ -618,6 +638,11 @@ copiar_y_liberar() {
   [ -n "$nodo" ] || nodo="$(objetivo_nodo)"
   fase="$(correr_estado "$name" subir "$nodo")"
   [ "$fase" = "Succeeded" ] || die "la copia de $name a S3 no salió (${fase:-sin fase}): su volumen se queda en el nodo${nodo:+ $nodo} y se reanuda allí"
+  if [ "$conservar" = true ] && local_node_entry "$nodo" >/dev/null; then
+    kubectl -n "$NS" annotate pvc "$name" "orca-pods/copia-al-dia=$(date +%s)" --overwrite >&2
+    echo "suspend: $name copiado a S3; su volumen se queda en $nodo para despertar sin restaurar" >&2
+    return 0
+  fi
   kubectl -n "$NS" delete pvc "$name" --wait=false
   echo "suspend: $name copiado a S3 y su volumen${nodo:+ de $nodo} liberado" >&2
 }
@@ -648,7 +673,7 @@ exigir_al_dia() {
 descartar_volumen_caido() {
   local name="$1"
   [ -n "$VOLUMEN_CAIDO" ] || return 0
-  [ -n "$VOLUMEN_BORRANDOSE" ] || exigir_al_dia "$name"
+  [ -n "$VOLUMEN_BORRANDOSE" ] || copia_confirmada "$name" || exigir_al_dia "$name"
   exigir_copia "$name"
   echo "el nodo $VOLUMEN_CAIDO no responde: se descarta el volumen de $name y se abre desde su copia en S3" >&2
   kubectl -n "$NS" delete pvc "$name" --ignore-not-found --wait=false

@@ -38,6 +38,7 @@ case "$1 $2" in
     case "$* " in
       *"-o json "*) printf '{"metadata":{"annotations":{"volume.kubernetes.io/selected-node":"%s"}%s},"spec":{"storageClassName":"local-path"}}' "$nodo" "${FAKE_BORRANDOSE:+,\"deletionTimestamp\":\"x\"}";;
       *selected-node*) printf '%s' "$nodo";;
+      *copia-al-dia*) cat "$E/marca-$3" 2>/dev/null;;
       *storageClassName*) printf local-path;;
       *jira-role*) awk -F'"' '/jira-role:/{print $2}' "$f";;
       *jira-cuenta*) awk -F'"' '/jira-cuenta:/{print $2}' "$f";;
@@ -46,6 +47,8 @@ case "$1 $2" in
   "get pod")
     case "$*" in
       *status.phase*) printf '%s' "$FAKE_COPIA";;
+      # Con --ignore-not-found un pod que no está no es un error.
+      *"-o name --ignore-not-found"*) ;;
       *"-o json")
         [ "${FAKE_POD_ERR:-}" = 1 ] && { echo "Unable to connect: fake" >&2; exit 1; }
         [ -f "$E/Pod-$3" ] || exit 0
@@ -57,8 +60,10 @@ case "$1 $2" in
       *jira-cuenta*) awk -F'"' '/jira-cuenta:/{print $2}' "$E/Pod-$3";;
       *) [ -f "$E/Pod-$3" ];;
     esac; exit;;
+  "annotate pvc")
+    case "$4" in *-) rm -f "$E/marca-$3";; *) echo marcado > "$E/marca-$3";; esac;;
   "delete pod"|"delete pvc")
-    [ "$2" = pvc ] && rm -f "$E/PersistentVolumeClaim-$3" "$E/nodo-$3" || rm -f "$E/Pod-$3"
+    [ "$2" = pvc ] && rm -f "$E/PersistentVolumeClaim-$3" "$E/nodo-$3" "$E/marca-$3" || rm -f "$E/Pod-$3"
     [ -z "${FAKE_MUERE:-}" ] || kill -9 "$FAKE_PID";;
   exec*) case "$*" in *recipe.json*) printf '{"pairingCode":"orca://pair?code=x","projectRoot":"/home/orca/repo"}\n';; esac;;
 esac
@@ -207,6 +212,22 @@ check "la misma sesión con la copia al día: se descarta y abre en el otro" "$r
 nueva; rm "$T/estado/Pod-$N"
 FAKE_BORRANDOSE=1 FAKE_CAIDOS=uno reanuda; rc=$?
 check "descarte cortado a medias (PVC ya marcado, sin pod): el reintento acaba" "$rc $(nodo)" "0 dos"
+
+# --- INFRA-1884: dormido por inactividad, el disco se queda ---
+duerme() { : > "$FAKE_LOG"; printf '{"idle":true,"recipeResult":{"userData":{"resourceId":"%s"}}}' "$N" | ( cd "$T/proyecto"; bash "$R/k8s-suspend.sh" ) >/dev/null 2>"$T/err"; }
+marca() { [ -f "$T/estado/marca-$N" ] && echo si || echo no; }
+nueva; duerme; rc=$?
+check "dormir por inactividad: sube, se queda el PVC y lo marca" "$rc $(queda)$(marca) $(grep -c 'aplica Pod orca-k8s-n1-subir' "$FAKE_LOG")" "0 PersistentVolumeClaim si 1"
+reanuda; rc=$?
+check "despertar en su disco: ni reclamar ni restaurar aparte, y la marca se quita" "$rc $(hechos) $(marca)" "0 aplica Service n1;delete pod n1;aplica Pod n1; no"
+nueva; duerme; suspende; rc=$?
+check "cerrar un pod ya dormido: su disco se libera" "$rc $(queda)$(marca)" "0 no"
+nueva; duerme; FAKE_CAIDOS=uno reanuda; rc=$?
+check "dormido y su nodo caído: descarta el disco y abre en otro desde la copia" "$rc $(nodo) $(grep -c "delete pvc $N" "$FAKE_LOG" | grep -c '^[1-9]')" "0 dos 1"
+nueva; duerme; echo tres > "$T/estado/nodo-$N"; reanuda; rc=$?
+check "dormido y la sesión va a otro nodo: descarta el disco y crea otro" "$rc $(grep -c "aplica Pod $N-reclamar" "$FAKE_LOG") $(grep -c "aplica PersistentVolumeClaim $N" "$FAKE_LOG")" "0 1 1"
+nueva; echo tres > "$T/estado/nodo-$N"; reanuda; rc=$?
+check "disco en otro nodo sin copia confirmada: no se toca" "$([ $rc -ne 0 ] && echo falla) $(queda)$(grep -c 'su copia a S3 no salió al suspender' "$T/err")" "falla PersistentVolumeClaim Pod 1"
 
 # --- el pod sin Ready por ir atrasada su copia: la sesión sigue ---
 nueva; : > "$FAKE_LOG"; FAKE_COPIADO=false abre; rc=$?
