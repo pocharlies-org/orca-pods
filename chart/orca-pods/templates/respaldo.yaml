@@ -116,9 +116,9 @@ metadata:
     app.kubernetes.io/component: respaldo
 spec:
   replicas: 1
-  # INFRA-1923: congelado. El arranque de Litestream 0.5.21 puede bloquear las bases vivas de Orca, así que ninguna
-  # fusión reinicia la copia. Un desalojo o una caída del nodo sí lo hacen. Se quita al pasar a la copia intermedia.
-  paused: true
+  # INFRA-1923: congelado salvo que el valor diga otra cosa. El arranque de Litestream 0.5.21 puede bloquear las bases
+  # vivas de Orca, así que ninguna fusión reinicia la copia. Un desalojo o una caída del nodo sí lo hacen.
+  paused: {{ $r.paused }}
   strategy: {type: Recreate}  # un solo escritor
   selector:
     matchLabels:
@@ -164,7 +164,7 @@ spec:
             - {name: litestream-bin, mountPath: /opt/litestream}
       containers:
         - name: copia
-          image: {{ .Values.image.daemon.repository | quote }}
+          image: {{ $r.image | default .Values.image.daemon.repository | quote }}
           imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
           command: ["python3", "-I", "/opt/orca-pods/estado/estado.py", "vigilar"]
           env:
@@ -297,8 +297,17 @@ spec:
                     db="$ESTADO_HOME/$rel"
                     mkdir -p "$(dirname "$db")"
                     rm -f "$db.restaurada"
-                    litestream restore -if-replica-exists -o "$db.restaurada" \
-                      "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${ESTADO_REPLICAS}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"
+                    carpetas="$ESTADO_REPLICAS"
+                    if [ -f "$ESTADO_HOME/.orca-pods-estado/copias.txt" ]; then
+                      while IFS="$(printf '\t')" read -r c r; do
+                        if [ "$r" = "$rel" ]; then carpetas="$c $carpetas"; fi
+                      done < "$ESTADO_HOME/.orca-pods-estado/copias.txt"
+                    fi
+                    for carpeta in $carpetas; do
+                      litestream restore -if-replica-exists -o "$db.restaurada" \
+                        "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${carpeta}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"
+                      [ -f "$db.restaurada" ] && break
+                    done
                     [ -f "$db.restaurada" ] || continue
                     rm -f "$db-wal" "$db-shm"
                     mv "$db.restaurada" "$db"
@@ -375,7 +384,7 @@ spec:
           initContainers:
             - name: lista
               image: {{ $.Values.image.daemon.repository | quote }}
-              command: ["env", "ESTADO_HOME=/copia", "python3", "-I", "-c", "import sys; sys.path.insert(0, '/opt/orca-pods/estado'); import estado as e; e.guardar_lista({{ if .only }}{{ .only | toJson | replace "\"" "'" }}{{ else }}e.leer_manifiesto()[0]['dbs']{{ end }})"]
+              command: ["env", "ESTADO_HOME=/copia", "python3", "-I", "-c", "import sys; sys.path.insert(0, '/opt/orca-pods/estado'); import estado as e; m = e.leer_manifiesto()[0]; e.guardar_lista({{ if .only }}{{ .only | toJson | replace "\"" "'" }}{{ else }}m['dbs']{{ end }}, m.get('copias'))"]
               env: &entorno
                 {{- $entorno | nindent 16 }}
               resources: &recursos
@@ -400,9 +409,21 @@ spec:
                     [ -n "$rel" ] || continue
                     mkdir -p "$(dirname "/copia/$rel")"
                     antes=$(date +%s)
-                    if litestream restore {{ with .timestamp }}-timestamp {{ . | quote }} {{ end }}-o "/copia/$rel" \
-                      "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${ESTADO_REPLICAS}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"; then
-                      echo "base restaurada $rel en $(($(date +%s) - antes)) s"
+                    carpetas="$ESTADO_REPLICAS"
+                    if [ -f /copia/.orca-pods-estado/copias.txt ]; then
+                      while IFS="$(printf '\t')" read -r c r; do
+                        if [ "$r" = "$rel" ]; then carpetas="$c $carpetas"; fi
+                      done < /copia/.orca-pods-estado/copias.txt
+                    fi
+                    hecha=""
+                    for carpeta in $carpetas; do
+                      if litestream restore {{ with .timestamp }}-timestamp {{ . | quote }} {{ end }}-o "/copia/$rel" \
+                        "s3://${ESTADO_BUCKET}/${ESTADO_PREFIJO}/${carpeta}/${rel}?endpoint=${ESTADO_ENDPOINT}&region=${ESTADO_REGION}"; then
+                        hecha=$carpeta; break
+                      fi
+                    done
+                    if [ -n "$hecha" ]; then
+                      echo "base restaurada $rel de $hecha en $(($(date +%s) - antes)) s"
                     else
                       echo "NO restaura $rel"; mal=$((mal + 1))
                     fi
