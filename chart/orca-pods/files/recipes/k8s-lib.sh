@@ -53,9 +53,23 @@ proyecto() {
 # talla <requests|limits> <cpu|memory> <VAR>: lo que pide el proyecto en `resources` de su state file; si no, lo de la
 # instancia (env.sh).
 talla() {
-  local v=""
+  local v="" max="${3/_WS_/_WS_MAX_}"
   [ -f "$STATE_FILE" ] && v="$(jq -r --arg g "$1" --arg k "$2" '.resources[$g][$k] // empty' "$STATE_FILE" 2>/dev/null || true)"
-  [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!3:-}"
+  [ -n "$v" ] || { printf '%s' "${!3:-}"; return; }
+  max="${!max:-}"
+  [ -z "$max" ] || jq -en --arg v "$v" --arg m "$max" '
+    def q: [capture("^(?<n>[0-9]+(\\.[0-9]+)?)(?<u>m|Mi|Gi)?$") | (.n | tonumber) * ({"m":0.001,"Mi":1048576,"Gi":1073741824}[.u // ""] // 1)];
+    ($v | q) as $a | ($a | length) == 1 and $a[0] <= ($m | q)[0]' >/dev/null 2>&1 \
+    || die "k8s-state.json pide resources.$1.$2=$v: el máximo de esta instalación es $max"
+  printf '%s' "$v"
+}
+
+# exigir_tallas: antes de crear o recrear nada, lo que pide el proyecto no pasa del máximo.
+exigir_tallas() {
+  talla requests cpu ORCA_PODS_WS_CPU >/dev/null
+  talla requests memory ORCA_PODS_WS_MEMORY >/dev/null
+  talla limits cpu ORCA_PODS_WS_CPU_LIMIT >/dev/null
+  talla limits memory ORCA_PODS_WS_MEMORY_LIMIT >/dev/null
 }
 
 # INFRA-1867: credencial Jira del rol (una sola cuenta por pod, salvo las extra de abajo). El lanzador (abrir-sesion de
@@ -487,6 +501,15 @@ pvc_preparar() {
     if ! clase="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>&1)"; then
       die "no se pudo leer el PVC $name: $clase"
     fi
+    if ! rol_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-role}' 2>&1)"; then
+      die "no se pudo leer el PVC $name: $rol_pvc"
+    fi
+    if ! cuenta_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-cuenta}' 2>&1)"; then
+      die "no se pudo leer el PVC $name: $cuenta_pvc"
+    fi
+    if [ "$rol_pvc" != "${ORCA_PODS_JIRA_ROLE:-}" ] || [ "$cuenta_pvc" != "${J_CUENTA:-}" ]; then
+      die "el PVC $name es del rol ${rol_pvc:-ninguno} (cuenta ${cuenta_pvc:-ninguna}), no de ${ORCA_PODS_JIRA_ROLE:-ninguno} (cuenta ${J_CUENTA:-ninguna}): ciérralo antes de abrirlo con otro rol"
+    fi
     if es_clase_local "$clase"; then
       if ! nodo="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.volume\.kubernetes\.io/selected-node}' 2>&1)"; then
         die "no se pudo leer el PVC $name: $nodo"
@@ -502,15 +525,6 @@ pvc_preparar() {
       fi
     elif [ "$tipo" = "mac" ] || [ "$tipo" = "local" ]; then
       die "el volumen de $name está en el clúster: llevar a $nodo_obj un workspace del clúster no está soportado"
-    fi
-    if ! rol_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-role}' 2>&1)"; then
-      die "no se pudo leer el PVC $name: $rol_pvc"
-    fi
-    if ! cuenta_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-cuenta}' 2>&1)"; then
-      die "no se pudo leer el PVC $name: $cuenta_pvc"
-    fi
-    if [ "$rol_pvc" != "${ORCA_PODS_JIRA_ROLE:-}" ] || [ "$cuenta_pvc" != "${J_CUENTA:-}" ]; then
-      die "el PVC $name es del rol ${rol_pvc:-ninguno} (cuenta ${cuenta_pvc:-ninguna}), no de ${ORCA_PODS_JIRA_ROLE:-ninguno} (cuenta ${J_CUENTA:-ninguna}): ciérralo antes de abrirlo con otro rol"
     fi
     # Un pod va a escribir en él: la copia de S3 deja de constar como al día.
     kubectl -n "$NS" annotate pvc "$name" orca-pods/copia-al-dia- >&2
@@ -731,20 +745,25 @@ PY
 }
 
 # preparar_rol_pod <pod> <projectRoot> (INFRA-1884): con rol, el pod queda listo antes de que nadie abra un chat en
-# él: las cuatro variables, la credencial Jira de su cuenta, gh y git. Si falta algo, la receta falla y dice qué.
+# él: la credencial Jira de su cuenta, gh y git y, en un pod de ticket, las cuatro variables del rol. El pod que nace
+# del chat de una persona (ORCA_PODS_SESION_PERSONA) no las lleva: ese chat es una sesión en vivo, como en el daemon.
+# Si falta algo, la receta falla y dice qué.
 preparar_rol_pod() {
-  local pod="$1" root="$2" env_json falta
+  local pod="$1" root="$2" env_json falta variables=""
   [ -n "${ORCA_PODS_JIRA_ROLE:-}" ] || return 0
-  env_json="$(jq -cn --arg rol "$ORCA_PODS_JIRA_ROLE" --arg cuenta "$J_CUENTA" \
-    '{JIRA_ROL: $rol, JIRA_CUENTA: $cuenta, COMPANY_AGENT: ("company-" + $rol), COMPANY_SESION: "1"}')"
-  escribir_env_pod "$pod" "$root" "$env_json" || die "falta en el pod: las variables del rol (no se pudo escribir $root/.claude/settings.local.json)"
+  if [ -z "${ORCA_PODS_SESION_PERSONA:-}" ]; then
+    variables="JIRA_ROL JIRA_CUENTA COMPANY_AGENT COMPANY_SESION"
+    env_json="$(jq -cn --arg rol "$ORCA_PODS_JIRA_ROLE" --arg cuenta "$J_CUENTA" \
+      '{JIRA_ROL: $rol, JIRA_CUENTA: $cuenta, COMPANY_AGENT: ("company-" + $rol), COMPANY_SESION: "1"}')"
+    escribir_env_pod "$pod" "$root" "$env_json" || die "falta en el pod: las variables del rol (no se pudo escribir $root/.claude/settings.local.json)"
+  fi
   falta="$(kubectl -n "$NS" exec "$pod" -c orca -- sh -c '
     for programa in gh git; do command -v "$programa" >/dev/null 2>&1 || printf "%s " "$programa"; done
-    for variable in JIRA_ROL JIRA_CUENTA COMPANY_AGENT COMPANY_SESION; do
+    for variable in $3; do
       jq -e --arg v "$variable" ".env[\$v] // empty" "$1/.claude/settings.local.json" >/dev/null 2>&1 || printf "%s " "$variable"
     done
     test -s "$HOME/.company/jira/roles/$2/api.token" || printf "Secret-de-Jira-de-la-cuenta-%s " "$2"
-  ' sh "$root" "$J_CUENTA")" || die "falta en el pod: no se pudo comprobar su preparación"
+  ' sh "$root" "$J_CUENTA" "$variables")" || die "falta en el pod: no se pudo comprobar su preparación"
   [ -z "$falta" ] || die "falta en el pod: ${falta% }"
 }
 
@@ -760,6 +779,7 @@ svc_jira_anotaciones() {
   jq -e '(.metadata.annotations // {}) | (has("orca-pods/jira-role") and has("orca-pods/jira-cuenta"))' >/dev/null <<<"$json" || return 2
   SVC_JIRA_ROL="$(jq -r '.metadata.annotations["orca-pods/jira-role"]' <<<"$json")"
   SVC_JIRA_CUENTA="$(jq -r '.metadata.annotations["orca-pods/jira-cuenta"]' <<<"$json")"
+  SVC_PERSONA="$(jq -r '.metadata.annotations["orca-pods/persona"] // empty' <<<"$json")"
   return 0
 }
 
@@ -771,6 +791,8 @@ svc_manifest() {
     orca-pods/jira-cuenta: \"${J_CUENTA:-}\"
 "
   [ -z "$creando" ] || jira_ann+="    orca-pods/creando: \"true\"
+"
+  [ -z "${ORCA_PODS_SESION_PERSONA:-}" ] || jira_ann+="    orca-pods/persona: \"true\"
 "
   cat <<EOF
 apiVersion: v1
@@ -801,7 +823,8 @@ pod_manifest() {
   local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol="" init_mount="" plazo=30 jira_ann=""
   local prio="${ORCA_PODS_PRIORITY_CLASS:-}" cpu_lim cpu mem mem_lim prio_yaml="" cpu_lim_yaml="" t
   cpu_lim="$(talla limits cpu ORCA_PODS_WS_CPU_LIMIT)"
-  cpu="$(talla requests cpu ORCA_PODS_WS_CPU)" mem="$(talla requests memory ORCA_PODS_WS_MEMORY)"
+  cpu="$(talla requests cpu ORCA_PODS_WS_CPU)"
+  mem="$(talla requests memory ORCA_PODS_WS_MEMORY)"
   mem_lim="$(talla limits memory ORCA_PODS_WS_MEMORY_LIMIT)"
   cpu="${cpu:-250m}" mem="${mem:-1Gi}" mem_lim="${mem_lim:-4Gi}"
   jira_exigir

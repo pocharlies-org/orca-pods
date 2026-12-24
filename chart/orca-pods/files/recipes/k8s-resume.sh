@@ -38,6 +38,7 @@ case "$svc_jira_estado" in
     ORCA_PODS_JIRA_ROLE="$SVC_JIRA_ROL"
     ORCA_PODS_JIRA_CUENTA="$SVC_JIRA_CUENTA"
     export ORCA_PODS_JIRA_ROLE ORCA_PODS_JIRA_CUENTA
+    ORCA_PODS_SESION_PERSONA="$SVC_PERSONA"
     ;;
   1)
     die "resume: no existe el Service $name con las anotaciones del rol Jira: no se puede recuperar la pareja"
@@ -47,6 +48,7 @@ case "$svc_jira_estado" in
     ;;
 esac
 jira_exigir
+exigir_tallas
 # INFRA-1871: tope de pods de workspace por nodo antes de recrear nada.
 tope_nodo "$NODO_OBJETIVO" "$name"
 

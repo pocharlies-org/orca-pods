@@ -26,6 +26,7 @@ case "$SITIO_TIPO" in
 esac
 # INFRA-1867: valida rol y cuenta Jira antes de crear nada (falla cerrado si faltan o no están en jira.accounts).
 jira_exigir
+exigir_tallas
 # INFRA-1867: el Service guarda la pareja rol/cuenta (sobrevive al suspender en local-path); si ya
 # existe, se compara antes de crear PVC o pod.
 set +e
@@ -37,6 +38,8 @@ case "$svc_jira_estado" in
     if [ "$SVC_JIRA_ROL" != "${ORCA_PODS_JIRA_ROLE:-}" ] || [ "$SVC_JIRA_CUENTA" != "${J_CUENTA:-}" ]; then
       die "el Service $name es del rol ${SVC_JIRA_ROL:-ninguno} (cuenta ${SVC_JIRA_CUENTA:-ninguna}), no de ${ORCA_PODS_JIRA_ROLE:-ninguno} (cuenta ${J_CUENTA:-ninguna}): ciérralo antes de abrirlo con otro rol"
     fi
+    # Cómo nació el pod no cambia al volver a abrirlo.
+    ORCA_PODS_SESION_PERSONA="$SVC_PERSONA"
     ;;
   2)
     die "el Service $name no lleva las anotaciones orca-pods/jira-role y orca-pods/jira-cuenta: ciérralo antes de abrirlo con orca-pod.sh cerrar"

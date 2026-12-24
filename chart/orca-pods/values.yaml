@@ -172,6 +172,11 @@ workspace:
     limits:
       memory: 4Gi
       cpu: ""
+  # INFRA-1884: lo más que un proyecto puede pedir en `resources` de su k8s-state.json. En la receta y no en un
+  # LimitRange: en el mismo namespace vive el daemon, que pide mucho más.
+  maxResources:
+    requests: {cpu: "1", memory: 4Gi}
+    limits: {cpu: "4", memory: 16Gi}
   # INFRA-1871: nodos locales que no son Mac (p. ej. sauvage) donde el pod de workspace vive en un volumen
   # de la clase local de ese nodo (local-path, reclaim Delete) y se copia a S3 al suspender y se restaura
   # al reanudar (exige daemon.state.mode=s3). Se elige con `nodeSite: <nodo>` en el state file del

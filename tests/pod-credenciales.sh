@@ -131,6 +131,17 @@ check "pod Ready del mismo rol: se reutiliza" "$(reuse devops maker devops maker
 check "pod Ready de otro rol: falla con qué hacer" "$(reuse qa qa devops maker | grep -c 'el pod n1 es del rol devops (cuenta maker), no de qa (cuenta qa): ciérralo con orca-pod.sh cerrar')" 1
 check "pod Ready de rol y petición sin rol: falla" "$(reuse '' '' devops maker | grep -c 'del rol devops')" 1
 
+# B1: el volumen en otro nodo no salta la comprobación del rol.
+otro_nodo() { ( export ORCA_PODS_JIRA_ROLE=qa ORCA_PODS_JIRA_CUENTA=qa FAKE_PVC_EXISTE=1 FAKE_PVC_CLASS=local-path FAKE_PVC_ROL=devops FAKE_PVC_CUENTA=maker; . "$R/k8s-lib.sh"; es_clase_local() { return 0; }; pvc_preparar n1 ) 2>&1; }
+check "PVC local en otro nodo y de otro rol: falla antes de tocarlo" \
+  "$(otro_nodo | grep -c 'el PVC n1 es del rol devops') $(grep -c 'delete pvc n1' "$FAKE_LOG")" "1 0"
+
+# B3: lo que pide el proyecto tiene máximo.
+talla_de() { ( printf '{"resources":{"limits":{"memory":"%s"}}}' "$1" > "$T/talla.json"; . "$R/k8s-lib.sh"; STATE_FILE="$T/talla.json" ORCA_PODS_WS_MAX_MEMORY_LIMIT=16Gi; exec 1>&3; talla limits memory ORCA_PODS_WS_MEMORY_LIMIT ) 2>&1; }
+check "talla dentro del máximo" "$(talla_de 16Gi)" 16Gi
+check "talla por encima del máximo: se rechaza diciendo cuál es" \
+  "$(talla_de 17000Mi | grep -c 'resources.limits.memory=17000Mi: el máximo de esta instalación es 16Gi')" 1
+
 # Resume: la pareja rol/cuenta sale solo del Service (sobrevive al suspender en local-path).
 resume() { : > "$FAKE_LOG"; ( cd "$T/proyecto"; export FAKE_SVC_EXISTE="$1" FAKE_SVC_SIN_ANOT="${2:-0}" FAKE_SVC_ROL="${3:-}" FAKE_SVC_CUENTA="${4:-}" FAKE_PVC_EXISTE="${5:-0}" FAKE_PVC_CLASS="${6:-replicada}" FAKE_PVC_ROL="${7:-}" FAKE_PVC_CUENTA="${8:-}" FAKE_POD_EXISTE=0; printf '{"recipeResult":{"userData":{"resourceId":"n1"}}}' | bash "$R/k8s-resume.sh" ) 2>"$T/resume.err"; }
 echo '{"repoUrl":"https://g/r.git"}' > "$T/proyecto/scripts/orca-vm/k8s-state.json"
@@ -188,7 +199,8 @@ case "$cmd" in
           if grep -q 'orca-pods/jira-role:' "$f" && grep -q 'orca-pods/jira-cuenta:' "$f"; then
             rol="$(awk -F'"' '/orca-pods\/jira-role:/{print $2; exit}' "$f")"
             cnt="$(awk -F'"' '/orca-pods\/jira-cuenta:/{print $2; exit}' "$f")"
-            printf '{"metadata":{"annotations":{"orca-pods/jira-role":"%s","orca-pods/jira-cuenta":"%s"}}}\n' "$rol" "$cnt"
+            per="$(awk -F'"' '/orca-pods\/persona:/{print $2; exit}' "$f")"
+            printf '{"metadata":{"annotations":{"orca-pods/jira-role":"%s","orca-pods/jira-cuenta":"%s","orca-pods/persona":"%s"}}}\n' "$rol" "$cnt" "$per"
           else
             printf '{"metadata":{"annotations":{}}}\n'
           fi
@@ -269,6 +281,16 @@ check "local-path resume: PVC anotado devops/maker" \
 printf '{"recipeResult":{"userData":{"resourceId":"n1"}}}' | ( cd "$T/proyecto"; export FAKE_SVC_EXISTE=1; bash "$R/k8s-destroy.sh" ) >/dev/null 2>&1
 check "destroy: el Service se borra al final" \
   "$(grep -oE 'delete (pod|pvc|svc) n1' "$FAKE_LOG" | tr '\n' ' ')" "delete pod n1 delete pvc n1 delete svc n1 "
+
+# El pod nacido del chat de una persona no lleva las variables del rol, y el Service lo recuerda.
+AJUSTES="$T/repo/.claude/settings.local.json"
+rm -rf "$T/state" "$AJUSTES"; mkdir -p "$T/state"
+estado env ORCA_PODS_JIRA_ROLE=cto ORCA_PODS_JIRA_CUENTA=cto ORCA_PODS_SESION_PERSONA=1 bash "$R/k8s-create.sh" >/dev/null 2>"$T/state.err"; rc=$?
+check "pod de persona: se crea sin las variables del rol" "$rc $(cat "$AJUSTES" 2>/dev/null | grep -cE 'COMPANY_|JIRA_')" "0 0"
+printf '%s' "$payload" | estado bash "$R/k8s-suspend.sh" >/dev/null 2>"$T/state.err"
+printf '%s' "$payload" | estado bash "$R/k8s-resume.sh" >/dev/null 2>"$T/state.err"; rc=$?
+check "pod de persona: al despertar sigue sin ellas" \
+  "$rc $(cat "$AJUSTES" 2>/dev/null | grep -cE 'COMPANY_|JIRA_') $(grep -c 'orca-pods/persona: "true"' "$T/state/svc-$NAME.yaml")" "0 0 1"
 
 # Envoltorio de gh: copia en un dir con un gh.real de mentira que imprime el token recibido.
 mkdir -p "$T/gh"
