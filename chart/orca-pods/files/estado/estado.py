@@ -39,7 +39,8 @@ Un solo escritor: se publica con el lease `<prefijo>/ficheros.lock` (If-None-Mat
 Una copia mayor que ESTADO_MAX_BYTES no se publica y el vigilante sale con error.
 Con ESTADO_SOLO (INFRA-1923) la copia es una lista cerrada de rutas del home.
 
-Solo biblioteca estándar y curl (firma SigV4 de curl; la credencial va por stdin, nunca en argv).
+Biblioteca estándar, curl (firma SigV4 de curl; la credencial va por stdin, nunca en argv) y, para la copia intermedia,
+sqlite3_rsync y node.
 """
 
 import concurrent.futures

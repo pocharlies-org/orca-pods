@@ -8,7 +8,7 @@ import zipfile
 
 FUENTES = {
     "https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip":
-        ("d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214", ("sqlite3.c", "sqlite3.h", "sqlite3ext.h")),
+        ("d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214", ("sqlite3.c", "sqlite3.h")),
     "https://www.sqlite.org/2026/sqlite-src-3550000.zip":
         ("1f452f4ec87773effe57e6cb21a437383b90837d4ad68873de3cecca3c193f0f", ("tool/sqlite3_rsync.c",)),
 }

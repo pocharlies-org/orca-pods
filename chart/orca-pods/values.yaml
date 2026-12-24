@@ -121,7 +121,7 @@ daemon:
     # debe repetirlos.
     exclude: [/logs, /.config/orca/logs, /k8s, /src, /proyectos, /orca/workspaces, /.cache, .ssh]
     # Bases SQLite que se escriben con el daemon en marcha, con la misma sintaxis: las replica Litestream, que
-    # abre cada una y le añade sus tablas. Las que no estén aquí se copian como cualquier otro fichero, lo que
+    # abre cada una (o su copia intermedia) y le añade sus tablas. Las que no estén aquí se copian como cualquier otro fichero, lo que
     # solo vale si nadie las está escribiendo (estado-vigilar avisa si ve una en uso).
     databases: ["*.db"]
     s3:
