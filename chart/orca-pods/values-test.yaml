@@ -65,6 +65,8 @@ litellm:
   secretName: orca-pods-test-litellm
 
 workspace:
+  # INFRA-1884, prueba del sueño: plazo corto. Se cambia en caliente; 0 lo apaga.
+  sleepAfterSeconds: 240
   # local-path no impone el tamaño.
   pvcSize: 10Gi
   # INFRA-1871: atlantic como nodo por defecto (mismo camino que producción, #271): por nodeSelector a un
