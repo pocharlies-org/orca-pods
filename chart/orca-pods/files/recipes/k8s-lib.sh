@@ -764,11 +764,13 @@ svc_jira_anotaciones() {
 }
 
 svc_manifest() {
-  local name="$1" port="$2" jira_ann
+  local name="$1" port="$2" creando="${3:-}" jira_ann
   jira_exigir
   jira_ann="  annotations:
     orca-pods/jira-role: \"${ORCA_PODS_JIRA_ROLE:-}\"
     orca-pods/jira-cuenta: \"${J_CUENTA:-}\"
+"
+  [ -z "$creando" ] || jira_ann+="    orca-pods/creando: \"true\"
 "
   cat <<EOF
 apiVersion: v1
@@ -1227,6 +1229,13 @@ reuse_or_recreate() {
     kubectl -n "$NS" delete pod "$name" --wait=true
   fi
   return 1
+}
+
+# Pod, Service y PVC de un create que no terminó. La copia en S3 no se toca.
+retirar_a_medias() {
+  echo "create: se retira lo que quedó a medias de $1" >&2
+  kubectl -n "$NS" delete pod "$1" --ignore-not-found --wait=true >&2
+  kubectl -n "$NS" delete service,pvc "$1" --ignore-not-found --wait=false >&2
 }
 
 # Lo que el contenedor de la sesión dejó dicho al morir (in-pod-setup.sh), para el error de la receta.

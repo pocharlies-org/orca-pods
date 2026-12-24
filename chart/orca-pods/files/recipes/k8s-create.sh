@@ -51,16 +51,26 @@ nuevo=""
 if [ "$svc_jira_estado" = 1 ]; then
   pvc_previo="$(kubectl -n "$NS" get pvc "$name" --ignore-not-found -o jsonpath='{.metadata.name}' 2>&1)" || die "no se pudo leer el PVC $name: $pvc_previo"
   [ -n "$pvc_previo" ] || nuevo=1
+elif [ "$(kubectl -n "$NS" get svc "$name" -o jsonpath='{.metadata.annotations.orca-pods/creando}')" = true ]; then
+  # La marca la puso un create que no llegó a terminar: lo que hay de ese nombre lo creó él.
+  nuevo=1
+fi
+# El daemon retoma un create que cortó su reinicio: si vuelve a fallar, no deja restos (solo lo marcado).
+if [ -n "$nuevo" ] && [ -n "${ORCA_PODS_RETOMA:-}" ]; then
+  trap 'trap - EXIT; exit 143' INT TERM
+  trap '[ $? = 0 ] || retirar_a_medias "$name"' EXIT
 fi
 
 echo "create: pod $name en $NS" >&2
 descartar_volumen_caido "$name"
+# El Service va antes que el PVC: es quien lleva la marca de lo que aún no ha terminado de crearse.
+svc_manifest "$name" "$port" "$nuevo" | kubectl -n "$NS" apply -f -
 pvc_preparar "$name"
-svc_manifest "$name" "$port" | kubectl -n "$NS" apply -f -
 if ! reuse_or_recreate "$name"; then
   pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" | kubectl -n "$NS" apply -f -
   wait_ready "$name" "$nuevo"
 fi
 receta="$(wait_recipe "$name")"
 preparar_rol_pod "$name" "$(printf '%s' "$receta" | jq -er .projectRoot)"
+[ -z "$nuevo" ] || kubectl -n "$NS" annotate service "$name" orca-pods/creando- >&2
 emit_result "$receta" "$name"
