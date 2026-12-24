@@ -182,7 +182,8 @@ un pod por workspace»).
    (lo que falte) y se comprueba la copia: si Orca lo duerme por inactividad y el nodo no es un Mac, el PVC se queda,
    marcado `orca-pods/copia-al-dia` en él, y despierta sin restaurar; si no, se borra. `resume` recrea el pod (un nodo
    local sin PVC, sobre uno nuevo restaurado de S3), quita la marca y re-emite el JSON; `destroy` borra pod, PVC, Service
-   y la copia en S3. Un repo que ya está en el volumen sigue en su rama y con sus cambios: al arrancar solo se hace
+   y la copia en S3. Un pod que sigue en marcha (un `suspend` que falló antes de borrarlo) se reutiliza, nunca se
+   recrea; uno que falló después de borrarlo lo dice por stderr y Orca lo da por dormido. Un repo que ya está en el volumen sigue en su rama y con sus cambios: al arrancar solo se hace
    `fetch`. Al restaurar, un enlace que apunta fuera del home (los de un venv lo son) se vuelve a crear en un workspace,
    cuando ya no se escribe nada a través de él; en el daemon se ignora.
    - Cuándo duerme: `workspace.sleepAfterSeconds` (0 = nunca), que el daemon lee en caliente de `env.sh`.

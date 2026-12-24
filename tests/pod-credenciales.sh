@@ -27,6 +27,7 @@ case "$*" in
   *"get pod"*Ready*) if [ "${FAKE_POD_EXISTE:-}" = 1 ]; then printf '%s' "${FAKE_POD_READY:-True}"; else exit 1; fi;;
   *"get pod"*jira-role*) printf '%s' "${FAKE_POD_ROL:-}";;
   *"get pod"*jira-cuenta*) printf '%s' "${FAKE_POD_CUENTA:-}";;
+  *"get pod "*--ignore-not-found*) ;;
   *"get pod "*) [ "${FAKE_POD_EXISTE:-}" = 1 ] || exit 1;;
   *"get svc "*)
     if [ "${FAKE_SVC_API_ERR:-}" = 1 ]; then printf 'Unable to connect to the server: fake\n' >&2; exit 1; fi
@@ -214,7 +215,8 @@ case "$cmd" in
           *jira-cuenta*) awk -F'"' '/orca-pods\/jira-cuenta:/{print $2; exit}' "$f";;
         esac;;
       pod)
-        f="$FAKE_STATE/pod-$name.yaml"; [ -f "$f" ] || exit 1
+        f="$FAKE_STATE/pod-$name.yaml"
+        if [ ! -f "$f" ]; then [[ "$*" == *--ignore-not-found* ]] && exit 0; exit 1; fi
         case "$*" in
           *status.phase*) case "$name" in *-subir|*-reclamar|*-borrar) printf 'Succeeded';; *) printf 'Running';; esac;;
         esac;;

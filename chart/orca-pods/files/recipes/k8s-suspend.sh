@@ -20,6 +20,9 @@ if [ -n "$pod" ]; then
   [ "$espera" = 0 ] || die "$name tiene una espera de PR en marcha (esperar-puerta): no se suspende"
 fi
 
+# INFRA-1884: si falla con el pod ya borrado, Orca tiene que saberlo para darlo por dormido (lo reconoce por el texto).
+trap '[ $? = 0 ] || { p="$(kubectl -n "$NS" get pod "$name" -o name --ignore-not-found)" && [ -z "$p" ] && echo "suspend: el pod $name ya no está y su copia quedó pendiente" >&2; }' EXIT
+
 echo "suspend: pod $name en $NS" >&2
 kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
 # INFRA-1794, INFRA-1903: el de un nodo local ya está en S3 salvo lo último, si el sidecar no llegó a subirlo: se sube

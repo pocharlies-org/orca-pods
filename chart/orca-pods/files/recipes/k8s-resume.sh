@@ -52,20 +52,31 @@ exigir_tallas
 # INFRA-1871: tope de pods de workspace por nodo antes de recrear nada.
 tope_nodo "$NODO_OBJETIVO" "$name"
 
-echo "resume: pod $name en $NS" >&2
-# INFRA-1794: si se suspendió en un nodo local, su volumen se borró tras copiarlo a S3: se crea donde caiga
-# ahora y estado.py restaurar deja el home si el volumen no tiene la marca de restaurado. INFRA-1903: también si el
-# volumen se perdió o su nodo está caído. Sin una copia entera, reanudar sería empezar de cero: falla.
-if [ -n "$VOLUMEN_CAIDO" ]; then
-  descartar_volumen_caido "$name"
-elif volumen_local; then
-  pvc="$(kubectl -n "$NS" get pvc "$name" --ignore-not-found -o name 2>&1)" || die "no se pudo leer el PVC $name: $pvc"
-  [ -n "$pvc" ] || exigir_copia "$name"
+# INFRA-1884: un pod que ya corre se reutiliza (un suspend fallido no lo apaga): recrearlo cortaría su trabajo.
+vivo=""
+if [ -z "$VOLUMEN_CAIDO" ]; then
+  pod="$(kubectl -n "$NS" get pod "$name" --ignore-not-found -o json 2>&1)" || die "no se pudo leer el pod $name: $pod"
+  vivo="$(jq -r 'select(.metadata.deletionTimestamp == null) | .status.containerStatuses[]? | select(.name == "orca" and .state.running != null) | "si"' <<<"$pod")"
 fi
-pvc_preparar "$name"
-# El de una sesión anterior a INFRA-1903 deja de servir si el pod no está Ready.
-svc_manifest "$name" "$port" | kubectl -n "$NS" apply -f -
-kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
-pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" | kubectl -n "$NS" apply -f -
+
+if [ -n "$vivo" ]; then
+  echo "resume: el pod $name ya está en marcha: se reutiliza" >&2
+else
+  echo "resume: pod $name en $NS" >&2
+  # INFRA-1794: si se suspendió en un nodo local, su volumen se borró tras copiarlo a S3: se crea donde caiga
+  # ahora y estado.py restaurar deja el home si el volumen no tiene la marca de restaurado. INFRA-1903: también si el
+  # volumen se perdió o su nodo está caído. Sin una copia entera, reanudar sería empezar de cero: falla.
+  if [ -n "$VOLUMEN_CAIDO" ]; then
+    descartar_volumen_caido "$name"
+  elif volumen_local; then
+    pvc="$(kubectl -n "$NS" get pvc "$name" --ignore-not-found -o name 2>&1)" || die "no se pudo leer el PVC $name: $pvc"
+    [ -n "$pvc" ] || exigir_copia "$name"
+  fi
+  pvc_preparar "$name"
+  # El de una sesión anterior a INFRA-1903 deja de servir si el pod no está Ready.
+  svc_manifest "$name" "$port" | kubectl -n "$NS" apply -f -
+  kubectl -n "$NS" delete pod "$name" --ignore-not-found --wait=true
+  pod_manifest "$name" "$repo_url" "$repo_ref" "$port" "$pairing" | kubectl -n "$NS" apply -f -
+fi
 wait_ready "$name"
 emit_result "$(wait_recipe "$name")" "$name"
