@@ -1123,6 +1123,120 @@ def prueba_replicas_nuevas():
     parar(p)
 
 
+def prueba_copia_intermedia():
+    """INFRA-1923: una base que pasa del umbral nunca la abre Litestream sobre la viva, ni al arrancar ni al crecer ni al
+    cambiar el conjunto; va por sqlite3_rsync a una copia que se replica en otra carpeta."""
+    escribir(TMP, "litestream-int", b"#!/bin/sh\ncase \"$3\" in *copias*) f=$REGISTRO.copias;; *) f=$REGISTRO;; esac\n"
+             b"cat \"$3\" >> \"$f\"; echo >> \"$f\"\nwhile test -d /proc/$PPID; do sleep 0.1; done\n")
+    escribir(TMP, "rsync-int", b"#!/usr/bin/env python3\nimport sqlite3, sys\n"
+             b"a, b = sqlite3.connect(sys.argv[1]), sqlite3.connect(sys.argv[2])\na.backup(b)\n")
+    for n in ("litestream-int", "rsync-int"):
+        os.chmod(os.path.join(TMP, n), 0o755)
+    registro = os.environ["REGISTRO"] = os.path.join(TMP, "int.json")
+    m = cargar(ESTADO_BASES="*.db", ESTADO_RESPALDO="1", ESTADO_LITESTREAM=os.path.join(TMP, "litestream-int"),
+               ESTADO_RSYNC=os.path.join(TMP, "rsync-int"), ESTADO_UMBRAL_COPIA="100000", ESTADO_PAUSA_MIN="1", ESTADO_PAUSA_MAX="2")
+    home = casa(m, "intermedia", "intermedia-respaldo")
+
+    def base(rel, filas):
+        con = sqlite3.connect(os.path.join(home, rel))
+        con.executescript("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS t (x)")
+        con.executemany("INSERT INTO t VALUES (?)", [(os.urandom(1000),) for _ in range(filas)])
+        con.commit()
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return con
+
+    def abiertas(fichero):
+        """Todas las rutas que ha recibido ese Litestream, en cualquiera de sus arranques."""
+        if not os.path.exists(fichero):
+            return []
+        return [(d["path"], d["replica"]["path"]) for l in open(fichero).read().splitlines() if l for d in json.loads(l)["dbs"]]
+
+    vivas = lambda: {os.path.relpath(p, home) for p, _ in abiertas(registro)}
+    copias = lambda: {re.sub(r"-copia-[0-9a-f]{8}/", "-copia/", r) for _, r in abiertas(registro + ".copias")}
+    en_manifiesto = lambda: sorted((leer("intermedia-respaldo") or {}).get("copias") or {})
+    grande, chica = base("grande.db", 500), base("chica.db", 1)
+    p = lanzar(m)
+    esperar(lambda: "intermedia-respaldo/db-copia/grande.db" in copias(), "la copia de la grande, replicada")
+    assert vivas() == {"chica.db"}, vivas()
+    esperar(lambda: en_manifiesto() == ["grande.db"], "la copia en el manifiesto")
+    carpeta = leer("intermedia-respaldo")["copias"]["grande.db"]
+    copia = os.path.join(home, m.COPIAS, carpeta, "grande.db")
+    con = sqlite3.connect(copia)
+    assert con.execute("SELECT count(*) FROM t").fetchone() == (500,)
+    assert con.execute("SELECT count(*) FROM sqlite_master WHERE name LIKE '_litestream%'").fetchone() == (2,)
+    con.close()
+    assert not sqlite3.connect(os.path.join(home, "grande.db")).execute(
+        "SELECT count(*) FROM sqlite_master WHERE name LIKE '_litestream%'").fetchone()[0], "tablas en la viva"
+    grande.execute("INSERT INTO t VALUES (1)")
+    grande.commit()
+    esperar(lambda: sqlite3.connect(copia).execute("SELECT count(*) FROM t").fetchone() == (501,), "la pasada siguiente")
+    # Cambia el conjunto: la nueva chica se abre en directo y la grande sigue sin abrirse.
+    base("otra.db", 1)
+    esperar(lambda: "otra.db" in vivas(), "la base nueva")
+    assert "grande.db" not in vivas()
+    # La chica crece y pasa a la copia; aunque encoja después, no vuelve.
+    chica.executemany("INSERT INTO t VALUES (?)", [(os.urandom(1000),) for _ in range(500)])
+    chica.commit()
+    chica.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    esperar(lambda: "intermedia-respaldo/db-copia/chica.db" in copias(), "la que ha crecido, por la copia")
+    esperar(lambda: en_manifiesto() == ["chica.db", "grande.db"], "en el manifiesto")
+    antes = len(abiertas(registro))
+    base("tercera.db", 1)
+    esperar(lambda: "tercera.db" in vivas(), "otra base nueva")
+    assert "chica.db" not in {os.path.relpath(p, home) for p, _ in abiertas(registro)[antes:]}
+    parar(p)
+    # Al rearrancar, desde el primer lanzamiento sin las grandes.
+    os.unlink(registro)
+    chica.execute("DELETE FROM t")
+    chica.commit()
+    chica.execute("VACUUM")
+    chica.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    p = lanzar(m)
+    esperar(lambda: abiertas(registro), "Litestream tras rearrancar")
+    time.sleep(1)
+    assert not {"grande.db", "chica.db"} & vivas(), vivas()
+    assert leer("intermedia-respaldo")["copias"]["grande.db"] == carpeta, "cambia de carpeta al rearrancar"
+    parar(p)
+    # Con copias en el manifiesto no arranca ni sin el binario ni con el umbral a 0: nada las abre en directo.
+    comun = dict(ESTADO_BASES="*.db", ESTADO_RESPALDO="1", ESTADO_LITESTREAM=os.path.join(TMP, "litestream-int"))
+    lanzados = len(abiertas(registro))
+    for falta in ({"ESTADO_UMBRAL_COPIA": "100000"}, {"ESTADO_RSYNC": os.path.join(TMP, "rsync-int")}):
+        sin = cargar(**comun, **falta)
+        casa(sin, "intermedia", "intermedia-respaldo")
+        p = lanzar(sin)
+        p.join(60)
+        assert p.exitcode == 1, (falta, p.exitcode)
+        assert len(abiertas(registro)) == lanzados and en_manifiesto() == ["chica.db", "grande.db"], falta
+    # Si el manifiesto pierde `copias` (lo escribió un estado.py anterior), carpeta nueva: la vieja no se restaura.
+    with cerrojo:
+        cuerpo, etag = objetos["/b/intermedia-respaldo/manifiesto.json"]
+        objetos["/b/intermedia-respaldo/manifiesto.json"] = (
+            json.dumps({k: v for k, v in json.loads(cuerpo).items() if k != "copias"}).encode(), etag)
+    m = cargar(**comun, ESTADO_RSYNC=os.path.join(TMP, "rsync-int"), ESTADO_UMBRAL_COPIA="100000", ESTADO_PAUSA_MIN="1",
+               ESTADO_PAUSA_MAX="2")
+    casa(m, "intermedia", "intermedia-respaldo")
+    p = lanzar(m)
+    esperar(lambda: en_manifiesto() == ["grande.db"], "otra vez por la copia")
+    assert leer("intermedia-respaldo")["copias"]["grande.db"] != carpeta, "reutiliza la carpeta vieja"
+    esperar(lambda: not os.path.exists(os.path.join(home, m.COPIAS, carpeta)), "la copia local vieja, borrada")
+    parar(p)
+    # La pausa de cada base sale de lo que tardó su pasada, entre el mínimo y el máximo.
+    m.PAUSA_MIN, m.PAUSA_MAX, m.FACTOR_COPIA = 10, 300, 7
+    for duro, pausa in ((1, 10), (20, 140), (45, 300)):
+        ci = m.Intermedia()
+        ci.preparar = ci.replicar = lambda *_: False
+        proc = subprocess.Popen(["true"])
+        ci.carpetas["x.db"] = "db-copia-1a"
+        ci.pasadas["x.db"] = (proc, os.pidfd_open(proc.pid), tempfile.TemporaryFile(), time.monotonic() - duro)
+        ci.recoger("x.db")
+        assert abs(ci.proximas["x.db"] - time.monotonic() - pausa) < 1, (duro, ci.proximas)
+    m.guardar_lista(["grande.db", "otra.db"], {"grande.db": "db-copia-1a", "../fuera.db": "db-copia-1a", "otra.db": "../x/y"})
+    assert open(os.path.join(os.path.dirname(m.LISTA_DB), "copias.txt")).read() == "db-copia-1a\tgrande.db\n"
+    malas = {"a.db": "../..", "b.db": "/tmp/x", "c.db": "..", "d.db": "db2-copia-0123abcd"}
+    objetos["/b/intermedia-respaldo/manifiesto.json"] = (json.dumps({"version": 1, "copias": malas}).encode(), '"z"')
+    assert m.leer_manifiesto()[0]["copias"] == {"d.db": "db2-copia-0123abcd"}
+
+
 def prueba_latido_respaldo():
     """INFRA-1923: la fecha de «al día» del respaldo caduca aunque no haya nada pendiente y el proceso la renueva."""
     m = cargar(ESTADO_RESPALDO="1")

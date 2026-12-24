@@ -66,6 +66,12 @@ def vigilar_wal():
         time.sleep(0.2)
 
 
+def publicada():
+    """Hora del último fichero de la réplica."""
+    horas = [os.path.getmtime(os.path.join(d, f)) for d, _, fs in os.walk(replica) for f in fs]
+    return max(horas, default=0)
+
+
 def pasada(cortar_tras=None):
     t, antes = time.monotonic(), len(escritor["latencias"])
     p = subprocess.Popen([rsync, base, copia], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -98,7 +104,7 @@ def nueva():
     c.execute("PRAGMA auto_vacuum=2")
     c.execute("PRAGMA journal_mode=WAL")
     c.execute("CREATE TABLE t (x BLOB)")
-    c.executemany("INSERT INTO t VALUES (?)", [(os.urandom(4096),) for _ in range(20000)])
+    c.executemany("INSERT INTO t VALUES (?)", [(os.urandom(4096),) for _ in range(35000)])
     c.commit()
     c.close()
 
@@ -140,13 +146,22 @@ try:
         f.write(f"dbs:\n  - path: {copia}\n    replica:\n      type: file\n      path: {replica}\n")
     salida_ls = open(registro, "a")
     ls = subprocess.Popen([litestream, "replicate", "-config", config], stdout=salida_ls, stderr=salida_ls)
-    pasadas = []
+    pasadas, retrasos, empezo_antes = [], [], None
     limite = time.monotonic() + duracion
     while time.monotonic() < limite:
         time.sleep(intervalo)
+        empezo, previa = time.time(), publicada()
         p = pasada()
         pasadas.append(p)
         informe("pasada", p)
+        # Lo escrito justo después de empezar la pasada anterior llega con lo que publica esta.
+        tope = time.monotonic() + 30
+        while publicada() <= previa and time.monotonic() < tope:
+            time.sleep(0.1)
+        if empezo_antes and publicada() > previa:
+            retrasos.append(publicada() - empezo_antes)
+        empezo_antes = empezo
+    informe("retraso escritura-replica s", {"peor": round(max(retrasos, default=-1), 1), "medidas": len(retrasos)})
     # Reinicio a mitad de pasada: se corta rsync y Litestream, y se vuelve a arrancar los dos.
     time.sleep(intervalo)
     informe("pasada cortada", pasada(cortar_tras=max(0.05, pasadas[-1]["s"] / 2)))

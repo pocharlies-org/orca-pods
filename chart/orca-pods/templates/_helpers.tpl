@@ -45,6 +45,16 @@ app.kubernetes.io/part-of: orca-pods
   value: {{ required "daemon.state.s3.region es obligatorio con mode=s3" .Values.daemon.state.s3.region | quote }}
 - name: ESTADO_PREFIJO
   value: {{ .Values.daemon.state.s3.prefix | default .Release.Name | quote }}
+{{- with .Values.daemon.state.intermediate }}
+- name: ESTADO_UMBRAL_COPIA
+  value: {{ .thresholdBytes | int64 | quote }}
+- name: ESTADO_FACTOR_COPIA
+  value: {{ .factor | quote }}
+- name: ESTADO_PAUSA_MIN
+  value: {{ .minSeconds | quote }}
+- name: ESTADO_PAUSA_MAX
+  value: {{ .maxSeconds | quote }}
+{{- end }}
 - name: ESTADO_MAX_BYTES
   value: {{ required "daemon.state.s3.maxBytes es obligatorio con mode=s3" .Values.daemon.state.s3.maxBytes | int64 | quote }}
 - name: ESTADO_PUT_TIMEOUT
