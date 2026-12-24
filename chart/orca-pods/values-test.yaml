@@ -30,6 +30,9 @@ storage:
 
 daemon:
   homeSize: 40Gi
+  # INFRA-1884: cambiarlo reinicia el daemon de prueba (prueba de reinicio a medio crear).
+  podAnnotations:
+    orca-pods/reinicio-prueba: "1"
   # INFRA-1884: aquí no se monta la credencial cto; el chat nuevo de la app entra como qa (su cuenta Jira se llama como el rol).
   extraEnv:
     - name: ORCA_POD_CHAT_ROLE
