@@ -50,6 +50,14 @@ proyecto() {
   [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!2:-}"
 }
 
+# talla <requests|limits> <cpu|memory> <VAR>: lo que pide el proyecto en `resources` de su state file; si no, lo de la
+# instancia (env.sh).
+talla() {
+  local v=""
+  [ -f "$STATE_FILE" ] && v="$(jq -r --arg g "$1" --arg k "$2" '.resources[$g][$k] // empty' "$STATE_FILE" 2>/dev/null || true)"
+  [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!3:-}"
+}
+
 # INFRA-1867: credencial Jira del rol (una sola cuenta por pod, salvo las extra de abajo). El lanzador (abrir-sesion de
 # charlies-harness) resuelve rol -> cuenta con registro_roles.cuentas() y pasa JIRA_CUENTA; la receta
 # no duplica la tabla. ORCA_PODS_JIRA_ACCOUNTS es "cuenta:secret:0|1" (1 = el Secret trae jira_url).
@@ -789,11 +797,19 @@ EOF
 pod_manifest() {
   local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5"
   local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol="" init_mount="" plazo=30 jira_ann=""
-  local prio="${ORCA_PODS_PRIORITY_CLASS:-}" cpu_lim="${ORCA_PODS_WS_CPU_LIMIT:-}" prio_yaml="" cpu_lim_yaml=""
+  local prio="${ORCA_PODS_PRIORITY_CLASS:-}" cpu_lim cpu mem mem_lim prio_yaml="" cpu_lim_yaml="" t
+  cpu_lim="$(talla limits cpu ORCA_PODS_WS_CPU_LIMIT)"
+  cpu="$(talla requests cpu ORCA_PODS_WS_CPU)" mem="$(talla requests memory ORCA_PODS_WS_MEMORY)"
+  mem_lim="$(talla limits memory ORCA_PODS_WS_MEMORY_LIMIT)"
+  cpu="${cpu:-250m}" mem="${mem:-1Gi}" mem_lim="${mem_lim:-4Gi}"
   jira_exigir
   # INFRA-1871: prioridad y techo de CPU salen de los values (vacío = no se pone).
   [ -z "$prio" ] || [[ "$prio" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || die "priorityClassName no válido: $prio"
   [ -z "$cpu_lim" ] || [[ "$cpu_lim" =~ ^[0-9]+(\.[0-9]+)?m?$ ]] || die "límite de CPU no válido: $cpu_lim"
+  [[ "$cpu" =~ ^[0-9]+(\.[0-9]+)?m?$ ]] || die "CPU no válida: $cpu"
+  for t in "$mem" "$mem_lim"; do
+    [[ "$t" =~ ^[0-9]+(Mi|Gi)$ ]] || die "memoria no válida: $t"
+  done
   [ -z "$prio" ] || prio_yaml="  priorityClassName: ${prio}
 "
   [ -z "$cpu_lim" ] || cpu_lim_yaml="
@@ -1145,10 +1161,10 @@ ${prio_yaml}${sc_yaml}
         failureThreshold: 6
       resources:
         requests:
-          cpu: ${ORCA_PODS_WS_CPU:-250m}
-          memory: ${ORCA_PODS_WS_MEMORY:-1Gi}
+          cpu: ${cpu}
+          memory: ${mem}
         limits:
-          memory: ${ORCA_PODS_WS_MEMORY_LIMIT:-4Gi}${cpu_lim_yaml}
+          memory: ${mem_lim}${cpu_lim_yaml}
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:

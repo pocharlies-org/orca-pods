@@ -138,6 +138,14 @@ ORCA_PODS_ENV="$T/env-replicada.sh" pod > "$T/pod.yaml"
 check "volumen replicado: ni sidecar ni carpeta tapada, y el plazo de siempre" \
   "$(grep -cE 'name: (copiar|restaurar)|mountPath: /home/orca/.orca-pods-estado' "$T/pod.yaml") $(grep -c 'terminationGracePeriodSeconds: 30$' "$T/pod.yaml")" "0 1"
 
+# --- INFRA-1884: el tamaño que pide el proyecto ---
+echo '{"repoUrl":"https://g/r","resources":{"requests":{"cpu":"3"},"limits":{"memory":"16Gi","cpu":"6"}}}' > "$T/proyecto/scripts/orca-vm/k8s-state.json"
+pod > "$T/pod.yaml"
+check "tamaño: el del proyecto, y lo que no dice, el de la instancia"   "$(contenedor orca | grep -cE '^          (cpu: 3|memory: 1Gi|memory: 16Gi|cpu: 6)$')" 4
+echo '{"repoUrl":"https://g/r","resources":{"limits":{"memory":"16Gi\n    x: y"}}}' > "$T/proyecto/scripts/orca-vm/k8s-state.json"
+check "tamaño que no es una cantidad: no se crea el pod" "$(pod | grep -c .)" 0
+echo '{"repoUrl":"https://g/r"}' > "$T/proyecto/scripts/orca-vm/k8s-state.json"
+
 # --- reanudar ---
 abre() { ( cd "$T/proyecto"; ORCA_PODS_JIRA_ROLE=devops ORCA_PODS_JIRA_CUENTA=maker bash "$R/k8s-create.sh" ) >/dev/null 2>"$T/err"; }
 reanuda() { : > "$FAKE_LOG"; ( cd "$T/proyecto"; printf '{"recipeResult":{"userData":{"resourceId":"%s"}}}' "$N" | bash "$R/k8s-resume.sh" ) >/dev/null 2>"$T/err"; }
