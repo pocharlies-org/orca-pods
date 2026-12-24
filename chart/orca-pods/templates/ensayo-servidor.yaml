@@ -13,6 +13,10 @@ data:
     #!/usr/bin/env bash
     set -euo pipefail
     export GIT_TERMINAL_PROMPT=0
+    # ruta-claude: the login shell of a terminal worker rebuilds PATH from these.
+    for f in "$HOME/.profile" "$HOME/.bashrc"; do
+      grep -qs npm-global "$f" || echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >>"$f"
+    done
     [ -x "$HOME/.npm-global/bin/claude" ] || npm install -g --prefix "$HOME/.npm-global" \
       --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code@{{ .Values.ensayo.claudeVersion }}
     mkdir -p "$HOME/proyectos" "$HOME/.orca" "$HOME/.claude"
