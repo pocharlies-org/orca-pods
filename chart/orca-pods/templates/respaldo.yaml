@@ -410,7 +410,7 @@ spec:
                   # La que no restaura sale como FALTA en el paso que comprueba, que es el que falla el Job.
                   echo "sin restaurar: $mal"
               env: *entorno
-              resources: *recursos
+              resources: {requests: {cpu: 50m, memory: 512Mi}, limits: {memory: {{ .memory | default "4Gi" }}}}
               securityContext: *seguro
               volumeMounts: *montajes
           containers:
