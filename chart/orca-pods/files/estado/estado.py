@@ -127,6 +127,8 @@ MAX_BYTES = int(os.environ.get("ESTADO_MAX_BYTES") or 0)  # techo de la copia; 0
 PUT_TIMEOUT = int(os.environ.get("ESTADO_PUT_TIMEOUT") or 0)  # segundos de un PUT; 0 = sin límite
 LEASE_TTL = 30  # segundos, el TTL por defecto del lease de Litestream
 LEASE_PETICION = 5  # segundos como mucho por petición al lease: una renovación (2) cabe en TTL/3
+LEASE_INTENTOS = 1  # el vigilante reintenta en su bucle; `subir` de una vez no tiene bucle y lo sube
+LEASE_ESPERA = 2  # segundos antes del segundo intento; el doble antes del tercero
 ESCRITOR = "{}-{}".format(socket.gethostname(), os.urandom(4).hex())  # dueño del lease y del manifiesto
 
 
@@ -739,13 +741,17 @@ def _curl(args, renovar=None):
         raise
 
 
+class SinRespuesta(RuntimeError):
+    """S3 no contestó o dio 5xx: no se sabe si la petición llegó."""
+
+
 def _pedir(url, args=()):
     """(código HTTP, ETag, cuerpo) de una petición corta."""
     # Sin `-H "Expect:"`: el curl 7.88 de la imagen firma esa cabecera vacía y OVH responde 403
     # SignatureDoesNotMatch (medido 15-12, INFRA-1794): el lease nunca se tomaba y la copia no subía.
     r = _curl(["-i", "--retry", "0"] + list(args) + [url])
     if r.returncode != 0:
-        raise RuntimeError("S3: " + r.stderr.decode(errors="replace").strip())
+        raise SinRespuesta("S3: " + r.stderr.decode(errors="replace").strip())
     codigo, resto = 100, r.stdout
     while codigo < 200:  # un «100 Continue» va delante de la respuesta
         cabeceras, _, resto = resto.partition(b"\r\n\r\n")
@@ -763,6 +769,18 @@ _renovado = float("-inf")  # instante de la última renovación del lease
 
 
 def tomar_lease(ttl=None):
+    """_tomar_lease con sus intentos. Cada uno relee antes de escribir: si la escritura llegó y se perdió la
+    respuesta, se reconoce el lease como propio; si es de otro, falla sin reintentar."""
+    for intento in range(1, LEASE_INTENTOS + 1):
+        try:
+            return _tomar_lease(ttl)
+        except SinRespuesta:
+            if intento == LEASE_INTENTOS:
+                raise
+            time.sleep(LEASE_ESPERA * intento)
+
+
+def _tomar_lease(ttl):
     """Toma o renueva el lease de la copia para `ttl` segundos (LEASE_TTL; 0 lo suelta). RuntimeError si
     otro escritor lo tiene vigente o lo cambia entre la lectura y la escritura."""
     global _renovado
@@ -778,14 +796,14 @@ def tomar_lease(ttl=None):
             raise RuntimeError("lease de la copia en manos de {} (caduca en {:.0f} s): no subo".format(
                 actual.get("escritor"), actual["caduca"] - time.time()))
     elif codigo != 404:
-        raise RuntimeError("lease de la copia: lectura con HTTP {}".format(codigo))
+        raise (SinRespuesta if codigo >= 500 else RuntimeError)("lease de la copia: lectura con HTTP {}".format(codigo))
     nuevo = json.dumps({"escritor": ESCRITOR, "caduca": time.time() + ttl})
     codigo, _, _ = _pedir(_url(LEASE), limite + ["-X", "PUT", "-H", "Content-Type: application/json",
                                                  "--data-binary", nuevo] + _condicion(codigo == 200 and etag))
     if codigo in (409, 412):
         raise RuntimeError("lease de la copia: otro escritor lo tomó a la vez (HTTP {}): no subo".format(codigo))
     if codigo != 200:
-        raise RuntimeError("lease de la copia: escritura con HTTP {}".format(codigo))
+        raise (SinRespuesta if codigo >= 500 else RuntimeError)("lease de la copia: escritura con HTTP {}".format(codigo))
     _renovado = instante
 
 
@@ -1111,13 +1129,23 @@ def extraer():
         len(m["base"]), len(m["deltas"]), ocupan(m["base"] + m["deltas"])), flush=True)
 
 
+def soltar_lease():
+    """La copia ya está subida: no poder soltar el lease no es un fallo, caduca solo a los LEASE_TTL segundos."""
+    try:
+        tomar_lease(0)
+    except SinRespuesta as e:
+        print("estado: el lease queda sin soltar ({}): caduca solo".format(e), file=sys.stderr, flush=True)
+
+
 def subir_una_vez():
+    global LEASE_INTENTOS
+    LEASE_INTENTOS = 3
     if WORKSPACE and not marcado():
         sys.exit("estado: el home no terminó de restaurarse: no lo subo")
     if WORKSPACE and Indice().meta("escritor"):
         copia = abrir_copia_propia()
         poner_al_dia(copia)
-        tomar_lease(0)
+        soltar_lease()
         return comprobar()
     tomar_lease()
     etag = leer_manifiesto()[1]
@@ -1128,7 +1156,7 @@ def subir_una_vez():
         raise RuntimeError("otro escritor ha publicado su copia a la vez: la mía no se publica")
     print("estado: home subido a S3 ({} partes, {} bytes)".format(len(base), ocupan(base)), flush=True)
     limpiar({generacion(objeto) for objeto, _ in base})
-    tomar_lease(0)
+    soltar_lease()
 
 
 def comprobar():

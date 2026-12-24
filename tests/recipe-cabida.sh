@@ -43,6 +43,7 @@ case "$*" in
   *"wait "*Initialized*) [ -z "${FAKE_NO_ARRANCA:-}" ] || exit 1 ;;
   *"wait "*|*"wait -n"*) ;;
   *"delete pod "*|*"logs "*) ;;
+  *"annotate service "*) [ "${FAKE_ANNOTATE_ERR:-}" != 1 ] || exit 1 ;;
 esac
 K
 chmod +x "$T/bin/kubectl"
@@ -332,6 +333,11 @@ check "retomar sobre un PVC que ya tenía datos: ni lo borra ni marca el Service
   "$([ $rc -ne 0 ] && echo falla) $(retirado) $(grep -c 'orca-pods/creando: "true"' "$FAKE_LOG")" "falla  0"
 FAKE_NO_ARRANCA=1 FAKE_SVC="" crea; rc=$?
 check "un fallo sin retomar conserva lo creado para reintentar" "$([ $rc -ne 0 ] && echo falla) $(retirado)" "falla "
+FAKE_ANNOTATE_ERR=1 FAKE_SVC="" crea; rc=$?
+check "si falla quitar la marca al final: conserva lo creado" "$([ $rc -ne 0 ] && echo falla) $(retirado)" "falla "
+FAKE_SVC="$MARCADO" FAKE_CREANDO=true crea; rc=$?
+check "el reintento termina y quita la marca" \
+  "$rc $(grep -c 'annotate service orca-k8s-n1 orca-pods/creando-' "$FAKE_LOG")" "0 1"
 
 echo "failures: $bad"
 exit $((bad > 0))

@@ -550,6 +550,50 @@ def prueba_lease_ajeno():
             raise AssertionError("ha pisado el lease de otro: {}".format(lectura))
 
 
+def prueba_lease_sin_respuesta():
+    """INFRA-1884: una respuesta perdida tras escribir no tumba el `subir` de una vez; con el lease de otro no se reintenta."""
+    m = cargar()
+    casa(m, "perdida", "perdida")
+    m.LEASE_INTENTOS, m.LEASE_ESPERA = 3, 0
+    pedir, vistos = m._pedir, []
+
+    def pierde(url, args=()):
+        respuesta = pedir(url, args)
+        vistos.append("PUT" if "PUT" in args else "GET")
+        if vistos == ["GET", "PUT"]:
+            raise m.SinRespuesta("S3: respuesta perdida")
+        return respuesta
+
+    m._pedir = pierde
+    m.tomar_lease()
+    assert vistos == ["GET", "PUT", "GET", "PUT"]
+    assert json.loads(objetos["/b/perdida/ficheros.lock"][0])["escritor"] == m.ESCRITOR
+    objetos["/b/perdida/ficheros.lock"] = (json.dumps({"escritor": "otro", "caduca": time.time() + 60}).encode(), '"suyo"')
+    vistos.clear()
+    try:
+        m.tomar_lease()
+    except RuntimeError:
+        assert vistos == ["GET"]
+    else:
+        raise AssertionError("ha pisado el lease de otro")
+
+
+def prueba_lease_sin_soltar():
+    """INFRA-1884: con la copia ya subida, no poder soltar el lease no tumba el `subir`."""
+    m = cargar()
+    casa(m, "sinsoltar", "sinsoltar")
+    tomar = m.tomar_lease
+
+    def sin_soltar(ttl=None):
+        if ttl == 0:
+            raise m.SinRespuesta("S3: sin respuesta al soltar")
+        return tomar(ttl)
+
+    m.tomar_lease = sin_soltar
+    m.subir_una_vez()
+    assert leer("sinsoltar")["base"] is not None, "no publicó la copia"
+
+
 def prueba_anexado():
     """Lo que se añade a un fichero que solo crece va si lo anterior no ha cambiado, y se avisa si no encaja al volver."""
     m = cargar()
