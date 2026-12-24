@@ -5,7 +5,8 @@
   - pvc: un PVC replicado (volumeClaimTemplates).
   - s3: disco local del nodo (emptyDir) y copia continua a S3: Litestream para las bases SQLite y
     estado.py para el resto del home. Al arrancar en cualquier nodo se restaura desde S3; no hay
-    volumen atado a un nodo (INFRA-1774).
+    volumen atado a un nodo (INFRA-1774). Salvo con daemon.state.homeClaim (INFRA-1915): el home es un
+    PVC local retenido y el pod queda atado a su nodo.
 */}}
 {{- $s3 := eq .Values.daemon.state.mode "s3" }}
 {{- $home := .Values.daemon.homePath }}
@@ -40,6 +41,9 @@ spec:
     spec:
       serviceAccountName: {{ .Release.Name }}-daemon
       enableServiceLinks: false
+      {{- with .Values.daemon.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
       {{- if .Values.daemon.shareProcessNamespace }}
       shareProcessNamespace: true
       {{- end }}
@@ -307,8 +311,13 @@ spec:
         {{- end }}
         {{- if $s3 }}
         - name: home
+          {{- if .Values.daemon.state.homeClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.daemon.state.homeClaim }}
+          {{- else }}
           emptyDir:
             sizeLimit: {{ .Values.daemon.state.localSize }}
+          {{- end }}
         - name: estado
           configMap:
             name: {{ .Release.Name }}-estado
@@ -338,6 +347,27 @@ spec:
           requests:
             storage: {{ .Values.daemon.homeSize }}
   {{- end }}
+{{- if and $s3 .Values.daemon.state.homeClaim }}
+---
+# INFRA-1915: PVC suelto y no volumeClaimTemplates (que no se deja editar): se cambia de volumen cambiando
+# daemon.state.homeClaim. Ni Helm ni ArgoCD lo borran: el anterior conserva lo que no llegara a subir.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Values.daemon.state.homeClaim }}
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+    app.kubernetes.io/component: daemon
+  annotations:
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: {{ required "daemon.state.homeStorageClass es obligatorio con daemon.state.homeClaim" .Values.daemon.state.homeStorageClass }}
+  resources:
+    requests:
+      storage: {{ .Values.daemon.state.localSize }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service

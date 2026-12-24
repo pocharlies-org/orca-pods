@@ -416,6 +416,91 @@ def prueba_dos_escritores():
     assert open(os.path.join(m.HOME, "a1"), "rb").read() == b"mas nuevo"
 
 
+def disco_fijo(prefijo, copias=None):
+    """INFRA-1915: un disco que ya restauró `prefijo`, con un cambio suyo posterior. Devuelve el módulo y el home."""
+    m = cargar()
+    escribir(casa(m, prefijo + "-origen", prefijo), "f", b"de S3")
+    m.subir_una_vez()
+    if copias:  # INFRA-1923: la copia intermedia de las bases grandes, en el manifiesto
+        objetos["/b/{}/manifiesto.json".format(prefijo)] = (
+            json.dumps(dict(leer(prefijo), copias=copias)).encode(), '"con-copias"')
+    home = casa(m, prefijo + "-disco", prefijo)
+    m.restaurar()
+    escribir(home, "f", b"del disco")
+    return m, home
+
+
+def foto_disco(home):
+    """Todos los ficheros del disco, índice incluido, byte a byte (salvo la memoria compartida de SQLite, que no es dato)."""
+    return {os.path.join(d, n): open(os.path.join(d, n), "rb").read()
+            for d, _, nombres in os.walk(home) for n in nombres if not n.endswith("-shm")}
+
+
+CON_Y_SIN_COPIAS = (("", None), ("-copias", {"x.db": "db-copia-0123abcd"}))
+
+
+def prueba_disco_nuevo():
+    """Fila 1: sin `escritor` en el índice, restaura y firma."""
+    for sufijo, copias in CON_Y_SIN_COPIAS:
+        m, home = disco_fijo("nuevo" + sufijo, copias)
+        assert leer("nuevo" + sufijo)["escritor"] == m.Indice().meta("escritor") == m.ESCRITOR
+        tirar(home)
+        m.restaurar()  # ya sin casa(): mismo prefijo, disco vacío
+        assert open(os.path.join(home, "f"), "rb").read() == b"de S3"
+
+
+def prueba_disco_mismo_escritor():
+    """Fila 2: el manifiesto es de este disco: no restaura."""
+    for sufijo, copias in CON_Y_SIN_COPIAS:
+        m, home = disco_fijo("mismo" + sufijo, copias)
+        firmado = leer("mismo" + sufijo)
+        m.ESCRITOR = "pod-reiniciado"
+        m.restaurar()
+        assert open(os.path.join(home, "f"), "rb").read() == b"del disco"
+        assert leer("mismo" + sufijo) == firmado
+
+
+def prueba_disco_viejo():
+    """Fila 3: el manifiesto es de otro escritor: error sin tocar ni S3 ni el disco."""
+    for sufijo, copias in CON_Y_SIN_COPIAS:
+        prefijo = "viejo" + sufijo
+        m, home = disco_fijo(prefijo, copias)
+        ruta = "/b/{}/manifiesto.json".format(prefijo)
+        objetos[ruta] = (json.dumps(dict(leer(prefijo), escritor="pod-de-la-reserva")).encode(), '"reserva"')
+        antes, disco = objetos[ruta], foto_disco(home)
+        try:
+            m.restaurar()
+        except SystemExit as e:
+            assert "disco viejo" in str(e) and "pod-de-la-reserva" in str(e), e
+        else:
+            raise AssertionError("ha arrancado sobre un disco viejo")
+        assert objetos[ruta] == antes and foto_disco(home) == disco
+
+
+def prueba_disco_sin_manifiesto():
+    """Fila 4: no hay manifiesto: el disco es la única copia."""
+    m, home = disco_fijo("unico")
+    del objetos["/b/unico/manifiesto.json"]
+    m.restaurar()
+    assert open(os.path.join(home, "f"), "rb").read() == b"del disco" and leer("unico") is None
+
+
+def prueba_disco_s3_caido():
+    """Fila 5: S3 no contesta: error, para que el kubelet reintente."""
+    m, home = disco_fijo("caido")
+    disco = foto_disco(home)
+    endpoint(MAL)
+    try:
+        m.restaurar()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("ha arrancado sin saber de quién es la copia")
+    finally:
+        endpoint(BIEN)
+    assert foto_disco(home) == disco
+
+
 def prueba_lease_ajeno():
     """A6: no se pisa un lease vigente de otro, ni uno que aparece o cambia entre la lectura y la escritura."""
     m = cargar()
