@@ -534,8 +534,8 @@ spec:
               env:
                 {{- $entorno | nindent 16 }}
               resources: &recursos
-                requests: {cpu: 500m, memory: 1Gi}
-                limits: {cpu: "4", memory: 4Gi}
+                requests: {cpu: 50m, memory: 1Gi}
+                limits: {cpu: "2", memory: 4Gi}
               securityContext: &seguro
                 allowPrivilegeEscalation: false
                 capabilities: {drop: [ALL]}
