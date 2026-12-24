@@ -39,7 +39,7 @@ un pod por workspace»).
 - `chart/orca-pods/files/estado/estado.py` — modo `daemon.state.mode=s3` (INFRA-1774, INFRA-1776): el home del
   daemon vive en un `emptyDir` del nodo y se copia a S3, sin volumen atado a un nodo: el pod arranca en cualquiera.
   - **Quién copia qué.** Litestream (binario de la imagen oficial, por digest) replica las SQLite de
-    `daemon.state.databases` en `<prefijo>/db/` (las que pasan de `daemon.state.intermediate.thresholdBytes`, si hay
+    `daemon.state.databases` en `<prefijo>/db/` (las que pasan de `daemon.state.intermediate.thresholdBytes`, si es mayor que 0 y con
     `sqlite3_rsync`, desde una copia local y en `<prefijo>/db-copia-<aleatorio>/`, carpeta nueva cada vez que una
     base entra en esa copia y apuntada en `copias` del manifiesto); corre como hijo de `estado.py vigilar` (sidecar
     nativo, imagen del daemon, stdlib + curl con SigV4 y, para esa copia, `sqlite3_rsync` y `node`), que le da la lista

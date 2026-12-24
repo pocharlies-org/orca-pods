@@ -114,7 +114,7 @@ REPLICAS = os.environ.get("ESTADO_REPLICAS") or "db"
 # base es FACTOR_COPIA veces lo que tardó su última pasada, entre PAUSA_MIN y PAUSA_MAX: las de 100 MB van casi al día y la
 # de varios GB no está leyendo el disco sin parar.
 RSYNC = os.environ.get("ESTADO_RSYNC") or shutil.which("sqlite3_rsync") or ""
-UMBRAL_COPIA = int(os.environ.get("ESTADO_UMBRAL_COPIA") or 50 * 10 ** 6)
+UMBRAL_COPIA = int(os.environ.get("ESTADO_UMBRAL_COPIA") or 0)  # 0 = sin copia intermedia
 FACTOR_COPIA = float(os.environ.get("ESTADO_FACTOR_COPIA") or 7)
 PAUSA_MIN = float(os.environ.get("ESTADO_PAUSA_MIN") or 10)
 PAUSA_MAX = float(os.environ.get("ESTADO_PAUSA_MAX") or 300)
@@ -626,7 +626,7 @@ class Abridor:
 def grande(rel):
     """Va por la copia intermedia: pasa del umbral."""
     try:
-        return bool(RSYNC) and os.path.getsize(os.path.join(HOME, rel)) > UMBRAL_COPIA
+        return bool(RSYNC and UMBRAL_COPIA) and os.path.getsize(os.path.join(HOME, rel)) > UMBRAL_COPIA
     except OSError:
         return False
 
@@ -1447,7 +1447,7 @@ class Copia:
     def copias(self):
         """{base: carpeta de su réplica} de las que van por la copia intermedia: las que ya iban y las que hoy pasan del
         umbral. No vuelven atrás. La que entra estrena carpeta: así nunca se restaura la copia de una vez anterior."""
-        if not (RSYNC and LITESTREAM):
+        if not (RSYNC and LITESTREAM and UMBRAL_COPIA):
             return {}
         antes = (self.m or {}).get("copias") or {}
         return {d: antes.get(d) or self.estrenadas.setdefault(d, "{}-copia-{}".format(REPLICAS, os.urandom(4).hex()))
@@ -1837,12 +1837,18 @@ def abrir_copia_propia(fin=None):
 def vigilar():
     if RESPALDO and not os.environ["ESTADO_PREFIJO"].endswith("-respaldo"):
         sys.exit("estado: una copia de respaldo solo sube a un prefijo *-respaldo")
+    if LITESTREAM and UMBRAL_COPIA and not RSYNC:  # nunca en silencio: abriría las bases grandes en directo
+        sys.exit("estado: daemon.state.intermediate.thresholdBytes es {} y esta imagen no trae sqlite3_rsync: no "
+                 "arranco".format(UMBRAL_COPIA))
     # La señal es un descriptor más del select(): una subida en marcha acaba, y nada queda a medias.
     fin = os.eventfd(0)
     signal.signal(signal.SIGTERM, lambda *_: os.eventfd_write(fin, 1))
     quitar(os.path.join(HOME, AL_DIA))  # la de antes de reiniciarse no vale
     copia, replica = abrir_copia_propia(fin), Replica()
     try:
+        if LITESTREAM and not UMBRAL_COPIA and (copia.m or {}).get("copias"):
+            sys.exit("estado: el manifiesto lleva bases en copia intermedia y daemon.state.intermediate.thresholdBytes "
+                     "es 0: no arranco (se abrirían en directo)")
         replica.poner(sorted(copia.cambios.dbs), copia.copias())
         atender(fin, copia, replica)
         replica.terminar()  # a la vez que el último delta: el grace es uno para los dos

@@ -1197,15 +1197,22 @@ def prueba_copia_intermedia():
     assert not {"grande.db", "chica.db"} & vivas(), vivas()
     assert leer("intermedia-respaldo")["copias"]["grande.db"] == carpeta, "cambia de carpeta al rearrancar"
     parar(p)
-    # Vuelta atrás (sin el binario) y otra vez adelante: carpeta nueva, la copia vieja no se restaura.
-    sin = cargar(ESTADO_BASES="*.db", ESTADO_RESPALDO="1", ESTADO_LITESTREAM=os.path.join(TMP, "litestream-int"),
-                 ESTADO_UMBRAL_COPIA="100000")
-    casa(sin, "intermedia", "intermedia-respaldo")
-    p = lanzar(sin)
-    esperar(lambda: not en_manifiesto(), "sin binario, todas en directo")
-    parar(p)
-    m = cargar(ESTADO_BASES="*.db", ESTADO_RESPALDO="1", ESTADO_LITESTREAM=os.path.join(TMP, "litestream-int"),
-               ESTADO_RSYNC=os.path.join(TMP, "rsync-int"), ESTADO_UMBRAL_COPIA="100000", ESTADO_PAUSA_MIN="1",
+    # Con copias en el manifiesto no arranca ni sin el binario ni con el umbral a 0: nada las abre en directo.
+    comun = dict(ESTADO_BASES="*.db", ESTADO_RESPALDO="1", ESTADO_LITESTREAM=os.path.join(TMP, "litestream-int"))
+    lanzados = len(abiertas(registro))
+    for falta in ({"ESTADO_UMBRAL_COPIA": "100000"}, {"ESTADO_RSYNC": os.path.join(TMP, "rsync-int")}):
+        sin = cargar(**comun, **falta)
+        casa(sin, "intermedia", "intermedia-respaldo")
+        p = lanzar(sin)
+        p.join(60)
+        assert p.exitcode == 1, (falta, p.exitcode)
+        assert len(abiertas(registro)) == lanzados and en_manifiesto() == ["chica.db", "grande.db"], falta
+    # Si el manifiesto pierde `copias` (lo escribió un estado.py anterior), carpeta nueva: la vieja no se restaura.
+    with cerrojo:
+        cuerpo, etag = objetos["/b/intermedia-respaldo/manifiesto.json"]
+        objetos["/b/intermedia-respaldo/manifiesto.json"] = (
+            json.dumps({k: v for k, v in json.loads(cuerpo).items() if k != "copias"}).encode(), etag)
+    m = cargar(**comun, ESTADO_RSYNC=os.path.join(TMP, "rsync-int"), ESTADO_UMBRAL_COPIA="100000", ESTADO_PAUSA_MIN="1",
                ESTADO_PAUSA_MAX="2")
     casa(m, "intermedia", "intermedia-respaldo")
     p = lanzar(m)

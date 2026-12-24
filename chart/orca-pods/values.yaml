@@ -106,10 +106,11 @@ daemon:
     restoreResources:
       limits:
         memory: 512Mi
-    # Copia intermedia de las bases grandes (solo si la imagen trae sqlite3_rsync 3.53 o posterior): las que pasan de
-    # `thresholdBytes` no las abre nunca Litestream; se copian a disco con una pausa de `factor` veces la última pasada,
-    # entre `minSeconds` y `maxSeconds`, y Litestream replica la copia.
-    intermediate: {thresholdBytes: 50000000, factor: 7, minSeconds: 10, maxSeconds: 300}
+    # Copia intermedia de las bases grandes: las que pasan de `thresholdBytes` no las abre nunca Litestream; se copian a
+    # disco con una pausa de `factor` veces la última pasada, entre `minSeconds` y `maxSeconds`, y Litestream replica la
+    # copia. 0 = sin copia intermedia. Con más de 0 la imagen tiene que traer sqlite3_rsync 3.53 o posterior: sin él, o
+    # con 0 cuando ya hay bases en copia, el vigilante no arranca.
+    intermediate: {thresholdBytes: 0, factor: 7, minSeconds: 10, maxSeconds: 300}
     # PVC del modo pvc a usar como semilla la primera vez (S3 vacío); vacío = sin semilla.
     seedClaim: ""
     # Lo que no se copia a S3, además de sockets, temporales y los locks de Orca. Un patrón con `/` es una
