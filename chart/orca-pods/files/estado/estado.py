@@ -1451,7 +1451,7 @@ class Copia:
             return {}
         antes = (self.m or {}).get("copias") or {}
         return {d: antes.get(d) or self.estrenadas.setdefault(d, "{}-copia-{}".format(REPLICAS, os.urandom(4).hex()))
-                for d in sorted(self.cambios.dbs) if d in antes or grande(d)}
+                for d in sorted(self.cambios.dbs) if d in antes or d in self.estrenadas or grande(d)}
 
     def pendiente(self):
         """Hay algo que publicar. La primera copia espera a tener el home entero."""
@@ -1881,6 +1881,9 @@ def atender(fin, copia, replica):
             cambios.leer()
         calma = not listo and not cambios.por_revisar
         cambios.revisar()
+        grandes = copia.copias()
+        if grandes != replica.intermedia.carpetas:  # sin esperar a publicar: la que crece se suelta ya
+            replica.poner(sorted(cambios.dbs), grandes)
         copia.constar()
         if pendiente is None and copia.pendiente():
             pendiente = time.monotonic()

@@ -1153,7 +1153,7 @@ def prueba_copia_intermedia():
 
     vivas = lambda: {os.path.relpath(p, home) for p, _ in abiertas(registro)}
     copias = lambda: {re.sub(r"-copia-[0-9a-f]{8}/", "-copia/", r) for _, r in abiertas(registro + ".copias")}
-    en_manifiesto = lambda: sorted(leer("intermedia-respaldo").get("copias") or {})
+    en_manifiesto = lambda: sorted((leer("intermedia-respaldo") or {}).get("copias") or {})
     grande, chica = base("grande.db", 500), base("chica.db", 1)
     p = lanzar(m)
     esperar(lambda: "intermedia-respaldo/db-copia/grande.db" in copias(), "la copia de la grande, replicada")
