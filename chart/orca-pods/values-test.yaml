@@ -34,6 +34,9 @@ daemon:
   extraEnv:
     - name: ORCA_POD_CHAT_ROLE
       value: qa
+    # Aquí no hay activador: sin URL el ajuste del sueño cuenta como apagado. Los avisos fallan y se registran.
+    - name: ORCA_ACTIVADOR_URL
+      value: http://127.0.0.1:9
   # INFRA-1774 (decisión de Dani, 14-12): estado en disco local + S3 de OVH, sin PVC Longhorn.
   # Sembrado desde home-orca-pods-test-daemon-0 el 14-12 (23:32Z); el PVC queda Retain como vuelta
   # atrás y ya no se monta (cada montaje por la WAN tardaba ~10 min).
