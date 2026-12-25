@@ -108,6 +108,9 @@ jobs:
       - name: la guarda del harness queda fijada por despliegue (INFRA-1868)
         run: bash tests/guarda-harness.sh
 
+      - name: lo que arranque.py le escribe al sshd del pod de sesiones (INFRA-2028)
+        run: python3 -I tests/test_sshd.py
+
       - name: extensiones del daemon (homePath, ssh, extra*) (INFRA-1776)
         run: bash tests/chart-daemon.sh
 

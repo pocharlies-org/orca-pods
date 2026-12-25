@@ -98,6 +98,17 @@ check "replicas 0: instancia parada" "$(helm template t "$CHART" -f "$T/base.yam
 helm template t "$CHART" -f "$T/base.yaml" --set daemon.replicas=2 -s templates/daemon.yaml >/dev/null 2>&1; check "replicas 2: rechazado" "$?" 1
 helm lint "$CHART" -f "$T/base.yaml" -f "$T/ext.yaml" >/dev/null 2>&1; check "helm lint con las extensiones" "$?" 0
 
+# INFRA-2028: sin servidor Orca. El contenedor principal es un sshd; por defecto nada de esto aparece.
+check "por defecto: orca serve, sin sshd" "$(n '^            - serve$' "$T/def.out") $(n 'sshd' "$T/def.out")" "1 0"
+r -f "$T/base.yaml" --set daemon.port=2222 --set daemon.sshd.hostKeySecret=clave --set 'daemon.sshd.authorizedKeys[0]=ssh-ed25519 AAAA uno' \
+  -s templates/daemon.yaml > "$T/sshd.out"
+check "sshd: arranque.py y sin orca serve" "$(n 'args: \[python3, -I, /opt/orca-pods/sshd/arranque.py, "2222"\]$' "$T/sshd.out") $(n 'orca-ide' "$T/sshd.out")" "1 0"
+check "sshd: puerto, sondas y Service por el puerto ssh" "$(n 'name: ssh$|port: ssh$|targetPort: ssh$' "$T/sshd.out") $(n '\bws\b' "$T/sshd.out")" "5 0"
+check "sshd: clave de host del Secret, solo lectura" "$(n 'secretName: clave$' "$T/sshd.out")" 1
+check "sshd: claves autorizadas" "$(n '^    ssh-ed25519 AAAA uno$' "$T/sshd.out")" 1
+helm template t "$CHART" -f "$T/base.yaml" --set daemon.sshd.hostKeySecret=clave -s templates/daemon.yaml >/dev/null 2>&1
+check "sshd sin claves autorizadas: rechazado" "$?" 1
+
 # INFRA-1869: credencial de Hindsight para los pods de workspace (por defecto, sin ConfigMap de CA; con
 # values, la CA en su ConfigMap y Secret/ConfigMap en env.sh; el Secret lo da la instancia, no se reserva).
 r -f "$T/base.yaml" -s templates/configmaps.yaml > "$T/def-cm.out"

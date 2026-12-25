@@ -54,6 +54,13 @@ daemon:
   # Dirección que el daemon anuncia a sus clientes para emparejarse (wss://...). Vacío = --no-pairing.
   pairingAddress: ""
   mobilePairing: false
+  # INFRA-2028: sin servidor Orca. Con hostKeySecret, el contenedor principal es un sshd sin root en `port` (la imagen
+  # del daemon trae openssh-server y el usuario `orca`), solo con clave pública, y sus sesiones reciben el entorno del
+  # contenedor. El Secret lleva `ssh_host_ed25519_key`: la misma clave en cualquier nodo.
+  sshd:
+    hostKeySecret: ""
+    # Líneas de authorized_keys (claves públicas). Obligatorio con hostKeySecret.
+    authorizedKeys: []
   nodeSelector: {}
   affinity: {}
   tolerations: []

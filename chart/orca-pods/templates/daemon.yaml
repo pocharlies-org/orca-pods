@@ -11,6 +11,9 @@
 {{- $s3 := eq .Values.daemon.state.mode "s3" }}
 {{- $home := .Values.daemon.homePath }}
 {{- $ssh := .Values.daemon.sshSecret }}
+{{- /* INFRA-2028: con hostKeySecret el contenedor principal es un sshd y no hay servidor Orca. */}}
+{{- $sshd := .Values.daemon.sshd.hostKeySecret }}
+{{- $puerto := ternary "ssh" "ws" (not (empty $sshd)) }}
 {{- /* INFRA-1899: los init que restauran desde S3 nunca van sin límite de memoria, aunque values lo deje vacío. */}}
 {{- $restoreResources := .Values.daemon.state.restoreResources | default (dict "limits" (dict "memory" "512Mi")) }}
 apiVersion: apps/v1
@@ -213,6 +216,9 @@ spec:
         - name: orca
           image: {{ required "image.daemon.repository es obligatorio" .Values.image.daemon.repository | quote }}
           imagePullPolicy: {{ .Values.image.daemon.pullPolicy }}
+          {{- if $sshd }}
+          args: [python3, -I, /opt/orca-pods/sshd/arranque.py, {{ .Values.daemon.port | quote }}]
+          {{- else }}
           args:
             - orca-ide
             - serve
@@ -230,6 +236,7 @@ spec:
             - --mobile-pairing
             {{- end }}
             - --refuse-public
+          {{- end }}
           env:
             - name: PATH
               value: {{ with .Values.daemon.pathPrefix }}{{ . }}:{{ end }}/opt/orca-pods/bin:/usr/local/bin:/usr/bin:/bin
@@ -245,16 +252,16 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
           ports:
-            - name: ws
+            - name: {{ $puerto }}
               containerPort: {{ .Values.daemon.port }}
           readinessProbe:
             tcpSocket:
-              port: ws
+              port: {{ $puerto }}
             initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
             tcpSocket:
-              port: ws
+              port: {{ $puerto }}
             initialDelaySeconds: 60
             periodSeconds: 30
             failureThreshold: 6
@@ -282,6 +289,13 @@ spec:
             - name: ssh
               mountPath: {{ $ssh.mountPath }}
             {{- end }}
+            {{- if $sshd }}
+            - {name: sshd, mountPath: /opt/orca-pods/sshd, readOnly: true}
+            # Las shells de login rehacen el PATH en /etc/profile: esto les devuelve el entorno del contenedor.
+            - {name: sshd, mountPath: /etc/profile.d/zz-sesiones.sh, subPath: perfil.sh, readOnly: true}
+            - {name: sshd-run, mountPath: /run/sesiones}
+            - {name: sshd-clave, mountPath: /etc/sesiones/clave-de-host, readOnly: true}
+            {{- end }}
             {{- with .Values.daemon.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -304,6 +318,17 @@ spec:
         - name: ssh-secreto
           secret:
             secretName: {{ $ssh.name }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if $sshd }}
+        - name: sshd
+          configMap:
+            name: {{ .Release.Name }}-sshd
+        - name: sshd-run
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: sshd-clave
+          secret:
+            secretName: {{ $sshd }}
             defaultMode: 0400
         {{- end }}
         {{- with .Values.daemon.extraVolumes }}
@@ -383,6 +408,23 @@ spec:
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/component: daemon
   ports:
-    - name: ws
+    - name: {{ $puerto }}
       port: {{ .Values.daemon.port }}
-      targetPort: ws
+      targetPort: {{ $puerto }}
+{{- if $sshd }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-sshd
+  labels:
+    {{- include "orca-pods.labels" . | nindent 4 }}
+    app.kubernetes.io/component: daemon
+data:
+{{ (.Files.Glob "files/sshd/*").AsConfig | indent 2 }}
+  authorized_keys: |
+    {{- if not .Values.daemon.sshd.authorizedKeys }}{{ fail "daemon.sshd.authorizedKeys es obligatorio con daemon.sshd.hostKeySecret" }}{{ end }}
+    {{- range .Values.daemon.sshd.authorizedKeys }}
+    {{ . }}
+    {{- end }}
+{{- end }}

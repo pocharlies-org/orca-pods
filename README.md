@@ -82,6 +82,14 @@ values. La reserva de memoria por pod es 1Gi. La copia a S3 de los workspaces y 
 `workspace.s3RateLimit` (20 MB/s por defecto, `curl --limit-rate`) para no saturar discos
 HDD compartidos; el daemon no los usa.
 
+## Sin servidor Orca: sesiones por SSH (`daemon.sshd`, INFRA-2028)
+
+Con `daemon.sshd.hostKeySecret`, el contenedor principal del daemon no corre `orca serve`: es un sshd sin root en
+`daemon.port`, solo con las claves públicas de `daemon.sshd.authorizedKeys`. Un Orca de fuera entra por SSH e instala
+allí su propio servidor en el home. `files/sshd/arranque.py` da a cada sesión el entorno del contenedor (PATH, LiteLLM,
+`extraEnv`), también a las shells de login. El Secret lleva `ssh_host_ed25519_key`, la misma en cualquier nodo. La imagen
+es `image-sesiones/Dockerfile` (`build-sesiones.yml`). Disco, copia a S3 y sidecars son los del daemon.
+
 ## Imágenes
 
 - **Daemon**: la imagen del servidor Orca que mantengas (en esta casa, la que construye
