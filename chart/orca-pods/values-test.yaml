@@ -29,8 +29,12 @@ storage:
   className: longhorn-prod-nvme
 
 daemon:
-  # Parado (Dani, 25-12: un solo Orca, el de atlantic). Su estado queda en S3 y sus dos PVC se retienen.
-  replicas: 0
+  # INFRA-2039: encendido un rato para probar la versión del harness en un pod (Dani, 25-12); después vuelve a 0.
+  replicas: 1
+  resources:
+    requests:
+      # atlantic tiene reservada casi toda su CPU; con los 500m del chart no entraría.
+      cpu: 50m
   homeSize: 40Gi
   # INFRA-1884: aquí no se monta la credencial cto; el chat nuevo de la app entra como qa (su cuenta Jira se llama como el rol).
   extraEnv:
