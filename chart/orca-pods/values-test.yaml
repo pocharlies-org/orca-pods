@@ -29,6 +29,8 @@ storage:
   className: longhorn-prod-nvme
 
 daemon:
+  # Parado (Dani, 25-12: un solo Orca, el de atlantic). Su estado queda en S3 y sus dos PVC se retienen.
+  replicas: 0
   homeSize: 40Gi
   # INFRA-1884: aquí no se monta la credencial cto; el chat nuevo de la app entra como qa (su cuenta Jira se llama como el rol).
   extraEnv:
