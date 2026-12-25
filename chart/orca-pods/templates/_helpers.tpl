@@ -45,6 +45,10 @@ app.kubernetes.io/part-of: orca-pods
   value: {{ required "daemon.state.s3.region es obligatorio con mode=s3" .Values.daemon.state.s3.region | quote }}
 - name: ESTADO_PREFIJO
   value: {{ .Values.daemon.state.s3.prefix | default .Release.Name | quote }}
+{{- with .Values.daemon.state.retention }}
+- name: ESTADO_RETENCION
+  value: {{ . | quote }}
+{{- end }}
 {{- with .Values.daemon.state.intermediate }}
 - name: ESTADO_UMBRAL_COPIA
   value: {{ .thresholdBytes | int64 | quote }}
