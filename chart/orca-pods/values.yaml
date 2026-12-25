@@ -127,6 +127,8 @@ daemon:
     intermediate: {thresholdBytes: 0, factor: 7, minSeconds: 10, maxSeconds: 300}
     # PVC del modo pvc a usar como semilla la primera vez (S3 vacío); vacío = sin semilla.
     seedClaim: ""
+    # INFRA-2016: historial de cada base que Litestream guarda en S3 (p. ej. 48h). Vacío = 336h (estado.py).
+    retention: ""
     # Lo que no se copia a S3, además de sockets, temporales y los locks de Orca. Un patrón con `/` es una
     # ruta desde el home (`/.netrc`, `.config/gh`); sin ella, el nombre de un fichero o carpeta en cualquier
     # sitio: `src` se llevaría también el `node_modules/debug/src` de una herramienta instalada. `*` también

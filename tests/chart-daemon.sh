@@ -69,9 +69,12 @@ check "restaurar: sin restoreResources en values, sigue el límite de 512Mi" "$(
 
 # Con las extensiones.
 check "homePath: ESTADO_HOME en los tres contenedores del estado" "$(grep -A1 'name: ESTADO_HOME$' "$T/ext.out" | grep -c 'value: "/home/otro"')" 3
+r -f "$T/base.yaml" --set daemon.state.retention=48h -s templates/daemon.yaml > "$T/ret.out"
+check "retention: ESTADO_RETENCION en los tres contenedores del estado" "$(grep -A1 'name: ESTADO_RETENCION$' "$T/ret.out" | grep -c 'value: "48h"')" 3
 check "homePath: HOME del contenedor orca" "$(awk '/- name: orca$/{o=1} o&&/name: HOME$/{getline; print; exit}' "$T/ext.out" | grep -c '"/home/otro"')" 1
 check "homePath: home montado en /home/otro (3 de estado + orca)" "$(n 'mountPath: "/home/otro"' "$T/ext.out")" 4
 check "homePath: restauración de bases en el home nuevo" "$(n 'lista=/home/otro/.orca-pods-estado/dbs.txt' "$T/ext.out")" 1
+check "por defecto: sin ESTADO_RETENCION (manda estado.py)" "$(n 'name: ESTADO_RETENCION' "$T/def.out")" 0
 check "por defecto: Litestream lleva los *.db" "$(grep -A1 'name: ESTADO_BASES$' "$T/def.out" | grep -c 'value: "\*.db"')" 3
 check "state.databases y state.exclude" "$(n 'value: "(.config/orca/\*.db,.codex/\*.sqlite|logs,/.netrc)"' "$T/ext.out")" 6
 check "terminationGracePeriodSeconds" "$(n 'terminationGracePeriodSeconds: 90$' "$T/ext.out")" 1
