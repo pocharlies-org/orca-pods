@@ -55,12 +55,13 @@ def generar(entorno: dict[str, str], puerto: int, run: pathlib.Path = RUN) -> tu
 
 
 def main(puerto: int) -> None:
-    os.umask(0o077)
+    antes = os.umask(0o077)
     config, shell = generar(dict(os.environ), puerto)
     # El volumen del Secret es root:fsGroup; sshd quiere su clave privada solo suya.
     shutil.copyfile(CLAVE, RUN / "ssh_host_ed25519_key")
     (RUN / "sshd_config").write_text(config)
     (RUN / "entorno.sh").write_text(shell)
+    os.umask(antes)  # las sesiones heredan el de sshd
     os.execv("/usr/sbin/sshd", ["/usr/sbin/sshd", "-D", "-e", "-f", str(RUN / "sshd_config")])
 
 
