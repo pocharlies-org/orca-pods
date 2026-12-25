@@ -62,6 +62,9 @@ def main(puerto: int) -> None:
     (RUN / "sshd_config").write_text(config)
     (RUN / "entorno.sh").write_text(shell)
     os.umask(antes)  # las sesiones heredan el de sshd
+    # Aquí no queda vivo ningún servidor de Orca del contenedor anterior, pero su lock sigue en el home: con el mismo boot del
+    # nodo y otro namespace de PID, Orca no puede probarlo y se niega a arrancar otro («launch check F:REFUSED»).
+    (pathlib.Path.home() / ".orca/orcad.lock").unlink(missing_ok=True)
     os.execv("/usr/sbin/sshd", ["/usr/sbin/sshd", "-D", "-e", "-f", str(RUN / "sshd_config")])
 
 

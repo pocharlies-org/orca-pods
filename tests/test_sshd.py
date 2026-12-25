@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 GUION = pathlib.Path(__file__).resolve().parent.parent / "chart/orca-pods/files/sshd/arranque.py"
 spec = importlib.util.spec_from_file_location("arranque", GUION)
@@ -34,6 +35,20 @@ class ArranqueTest(unittest.TestCase):
             r = subprocess.run(["/usr/sbin/sshd", "-T", "-f", str(run / "sshd_config")], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("passwordauthentication no", r.stdout)
+
+    def test_al_arrancar_suelta_el_lock_del_orca_anterior(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            (base / ".orca").mkdir()
+            (base / "clave").write_text("x")
+            lock = base / ".orca/orcad.lock"
+            lock.write_text("{}")
+            with mock.patch.object(arranque, "RUN", base), mock.patch.object(arranque, "CLAVE", base / "clave"), \
+                    mock.patch.dict("os.environ", {"HOME": tmp}), mock.patch("os.execv") as execv:
+                arranque.main(2222)
+                self.assertFalse(lock.exists())
+                arranque.main(2222)  # sin lock también arranca
+            self.assertEqual(execv.call_count, 2)
 
 
 if __name__ == "__main__":

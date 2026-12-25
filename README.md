@@ -88,7 +88,8 @@ Con `daemon.sshd.hostKeySecret`, el contenedor principal del daemon no corre `or
 `daemon.port`, solo con las claves públicas de `daemon.sshd.authorizedKeys`. Un Orca de fuera entra por SSH e instala
 allí su propio servidor en el home. `files/sshd/arranque.py` da a cada sesión el entorno del contenedor (PATH, LiteLLM,
 `extraEnv`), también a las shells de login. El Secret lleva `ssh_host_ed25519_key`, la misma en cualquier nodo. La imagen
-es `image-sesiones/Dockerfile` (`build-sesiones.yml`). Disco, copia a S3 y sidecars son los del daemon.
+es `image-sesiones/Dockerfile` (`build-sesiones.yml`). Al arrancar borra `~/.orca/orcad.lock`: es de un servidor que murió
+con el contenedor anterior y, con él, Orca no arranca otro hasta que se reinicia el nodo. Disco, copia a S3 y sidecars son los del daemon.
 
 ## Imágenes
 
