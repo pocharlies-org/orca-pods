@@ -1,0 +1,77 @@
+name: build-sesiones
+
+# Imagen del pod de sesiones sin servidor Orca (image-sesiones/Dockerfile, INFRA-2028). Mismo patrón que build.yml,
+# solo amd64 (x86, sauvage y atlantic). El pin lo pone por PR quien la despliega. En una PR solo compila, sin subir.
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['image-sesiones/**', '.github/workflows/build-sesiones.yml']
+  push:
+    branches: [main]
+    paths: ['image-sesiones/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-sesiones-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: harbor.lan.e-dani.com
+  PROJECT: homelab
+  REPOSITORY: orca-sesiones
+  BUILDKIT_AMD64: tcp://buildkitd-amd64.buildkit.svc.cluster.local:1234
+
+jobs:
+  build:
+    runs-on: arc-k8s
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Builder remoto (buildkitd amd64 del clúster)
+        run: docker buildx create --name sesiones --driver remote --platform linux/amd64 "$BUILDKIT_AMD64" --use
+
+      - name: Login en Harbor
+        if: github.event_name != 'pull_request'
+        # Credenciales por env: el robot se llama robot$..., y bash expandiría el $ si fuera inline.
+        env:
+          HARBOR_USER: ${{ secrets.HARBOR_USER }}
+          HARBOR_PASSWORD: ${{ secrets.HARBOR_PASSWORD }}
+        run: echo "$HARBOR_PASSWORD" | docker login "$REGISTRY" -u "$HARBOR_USER" --password-stdin
+
+      - name: Build (y push fuera de una PR)
+        id: build
+        env:
+          SUBIR: ${{ github.event_name != 'pull_request' && '--push' || '' }}
+        run: |
+          docker buildx build --builder sesiones --platform linux/amd64 --file image-sesiones/Dockerfile \
+            --tag "$REGISTRY/$PROJECT/$REPOSITORY:ci-$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            $SUBIR --metadata-file "$RUNNER_TEMP/meta.json" .
+          echo "digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/meta.json")" >> "$GITHUB_OUTPUT"
+
+      - name: Fijar tag keep-<digest12> y resumen
+        if: github.event_name != 'pull_request'
+        env:
+          HARBOR_USER: ${{ secrets.HARBOR_USER }}
+          HARBOR_PASSWORD: ${{ secrets.HARBOR_PASSWORD }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          echo "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'
+          hex="${DIGEST#sha256:}"; keep="keep-${hex:0:12}"
+          netrc="$RUNNER_TEMP/harbor.netrc"
+          printf 'machine %s login %s password %s\n' "$REGISTRY" "$HARBOR_USER" "$HARBOR_PASSWORD" > "$netrc"
+          chmod 0600 "$netrc"
+          url="https://${REGISTRY}/api/v2.0/projects/${PROJECT}/repositories/${REPOSITORY}/artifacts/${DIGEST/:/%3A}/tags"
+          status="$(curl -sS --retry 3 --netrc-file "$netrc" -o /dev/null -w '%{http_code}' \
+            -H 'content-type: application/json' -X POST -d "{\"name\":\"${keep}\"}" "$url")"
+          case "$status" in 201|409) ;; *) echo "Harbor CreateTag ${keep}: HTTP ${status}" >&2; exit 1 ;; esac
+          echo "imagen: \`$REGISTRY/$PROJECT/$REPOSITORY@$DIGEST\` ($keep)" >> "$GITHUB_STEP_SUMMARY"

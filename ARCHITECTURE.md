@@ -24,6 +24,8 @@ un pod por workspace»).
   `orca-pods.receta` pinta también en su namespace los ConfigMaps de los scripts y de `env.sh`, iguales a los del release, y
   su ServiceAccount entra en el RoleBinding y el ClusterRoleBinding de la receta. Los pods, los PVC y los Secrets siguen solo en el namespace del
   release. En esta casa es el `orca-atlantic` de hoy (ns `paseo`) hasta que lo sustituya el daemon del chart.
+  Con `daemon.sshd.hostKeySecret` (INFRA-2028) ese pod no corre Orca: su contenedor es un sshd sin root
+  (`files/sshd/arranque.py`, imagen `image-sesiones/`) y un Orca de fuera entra por SSH (README, «Sin servidor Orca»).
 - `chart/orca-pods/files/recipes/` — los scripts de la receta (contrato de Orca: `create`,
   `suspend`, `resume`, `destroy` + `in-pod-setup.sh` + `k8s-lib.sh`). stdout reservado al JSON de
   la receta. Sin valores de clúster: leen `env.sh` (ConfigMap del chart) y el state file del proyecto.
