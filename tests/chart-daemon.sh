@@ -314,5 +314,8 @@ check "homeClaim: un PVC retenido, montado como home, y la prioridad" "$(python3
 helm template t "$CHART" -f "$T/base.yaml" --set daemon.state.homeClaim=disco-x -s templates/daemon.yaml >/dev/null 2>&1
 check "homeClaim sin clase: rechazado" "$?" 1
 
+r -f "$T/base.yaml" --set daemon.updateStrategy.type=OnDelete -s templates/daemon.yaml > "$T/od.out"
+check "updateStrategy: ausente por defecto, OnDelete si se pide" "$(grep -c 'updateStrategy:' "$T/def.out") $(grep -A1 '^  updateStrategy:$' "$T/od.out" | tail -1 | tr -d ' ')" "0 type:OnDelete"
+
 echo "failures: $bad"
 exit $((bad > 0))

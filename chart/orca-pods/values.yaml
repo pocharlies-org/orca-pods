@@ -94,6 +94,9 @@ daemon:
   # Segundos entre el SIGTERM y el SIGKILL del pod: en modo s3 caben ahí la parada de Orca y, después, la última
   # subida de estado-vigilar.
   terminationGracePeriodSeconds: 30
+  # updateStrategy del StatefulSet; vacío = RollingUpdate. {type: OnDelete}: una plantilla nueva solo se aplica al borrar
+  # el pod (INFRA-2113: el que aloja sesiones no se reinicia con una fusión).
+  updateStrategy: {}
   extraVolumes: []
   # Montajes extra del contenedor orca.
   extraVolumeMounts: []
