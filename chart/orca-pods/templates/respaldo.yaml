@@ -615,6 +615,11 @@ metadata:
 spec:
   schedule: {{ required "respaldo.photo.schedule es obligatorio" .schedule | quote }}
   concurrencyPolicy: Forbid
+  {{- if .storageClass }}
+  # Los volúmenes de la pasada viven lo que su pod: solo se guarda el último de cada resultado.
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  {{- end }}
   jobTemplate:
     spec:
       backoffLimit: 0
@@ -639,6 +644,11 @@ spec:
             runAsUser: 1000
             runAsGroup: 1000
             seccompProfile: {type: RuntimeDefault}
+            {{- if .storageClass }}
+            # Para escribir en los volúmenes nuevos. El kubelet no toca un home hostPath (local-path); uno de tipo
+            # `local` o CSI sí cambiaría de grupo.
+            fsGroup: 1000
+            {{- end }}
           initContainers:
             - name: foto
               image: {{ $.Values.image.daemon.repository | quote }}
@@ -695,12 +705,22 @@ spec:
             - name: home
               persistentVolumeClaim:
                 claimName: {{ $r.claim }}
-            - name: copia
-              emptyDir: {sizeLimit: {{ required "respaldo.photo.size es obligatorio" .size | quote }}}
             - name: estado
               configMap: {name: {{ $nombre }}}
-            - name: tmp
-              emptyDir: {sizeLimit: {{ .size | quote }}}
+            {{- $size := required "respaldo.photo.size es obligatorio" .size }}
+            {{- range list "copia" "tmp" }}
+            - name: {{ . }}
+              {{- if $.Values.respaldo.photo.storageClass }}
+              ephemeral:
+                volumeClaimTemplate:
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                    storageClassName: {{ $.Values.respaldo.photo.storageClass }}
+                    resources: {requests: {storage: {{ $size | quote }}}}
+              {{- else }}
+              emptyDir: {sizeLimit: {{ $size | quote }}}
+              {{- end }}
+            {{- end }}
 {{- end }}
 {{- with $r.alert }}
 ---

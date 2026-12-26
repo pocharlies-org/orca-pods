@@ -242,6 +242,11 @@ print(sum("LITESTREAM_SECRET_ACCESS_KEY" in [e["name"] for e in p["env"]] for p 
 P
 check "respaldo: la foto se sube, se baja y se comprueba sin la credencial" "$(tr '\n' '|' < "$T/foto-cron.out")" "0 3 * * * foto bajar comprobar|ESTADO_HOME VIVA|2|"
 check "respaldo: la foto, solo sale a DNS y al S3" "$(n 'values: \[respaldo, respaldo-restaurar, respaldo-foto\]' "$T/foto.out")" 1
+# INFRA-2124: con clase, la copia y los temporales de la foto salen del disco del nodo.
+r -f "$T/base.yaml" -f "$T/resp.yaml" --set "respaldo.photo.schedule=0 3 * * *" --set respaldo.photo.size=9Gi \
+  --set respaldo.photo.storageClass=lejos -s templates/respaldo.yaml > "$T/foto-pvc.out"
+check "respaldo: la foto con clase va en volúmenes efímeros y sin emptyDir de copia ni tmp" \
+  "$(n 'name: VIVA' "$T/foto.out") $(n 'storageClassName: lejos' "$T/foto-pvc.out") $(n 'fsGroup: 1000' "$T/foto-pvc.out") $(n 'fsGroup: 1000' "$T/foto.out")" "1 2 1 0"
 check "respaldo: las réplicas en db por defecto" "$(n 'name: ESTADO_REPLICAS, value: "db"' "$T/resp.out")" 1
 r -f "$T/base.yaml" -f "$T/resp.yaml" --set respaldo.replicas=db2 --set respaldo.litestreamImage=otra:1 \
   --set respaldo.restore.size=9Gi --set respaldo.restore.storageClass=local-path --set respaldo.restore.ttlSeconds=60 \
