@@ -300,6 +300,7 @@ La credencial de S3 vale para todo el bucket (el estado del daemon y las copias 
   `tests/recipe-cabida.sh` cubre la cabida (INFRA-1871): 1Gi, prioridad y límite de CPU de los
   values, nodo local no Mac con copia a S3, fallo de la copia sin borrar el PVC, `nodeSite` de
   clúster (Longhorn) y tope por nodo antes de crear.
+- De `ci.yml`: En el tronco no se cancela la ejecución en marcha; queda como mucho una pendiente, que la fusión siguiente sustituye (sale `cancelled`). La tanda de un fallo es `git log <sha del push anterior cuya ejecución de ese workflow acabó en success o failure>..<sha que falla>` (INFRA-2082).
 - `.github/workflows/build.yml`: imagen de workspace al registro (buildkitd del clúster, patrón de
   la casa) + tag `keep-<digest12>`. El pin del digest en `values-test.yaml` es por PR, no automático.
 - `.github/workflows/pr-review.yml`: juez de la casa (advisory).
