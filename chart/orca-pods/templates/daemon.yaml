@@ -27,6 +27,10 @@ spec:
   serviceName: {{ .Release.Name }}-daemon
   {{- if gt (int .Values.daemon.replicas) 1 }}{{ fail "daemon.replicas max 1: el estado SQLite del daemon es de un solo proceso" }}{{- end }}
   replicas: {{ int .Values.daemon.replicas }}
+  {{- with .Values.daemon.updateStrategy }}
+  updateStrategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ .Chart.Name }}
