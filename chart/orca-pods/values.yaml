@@ -376,9 +376,11 @@ respaldo:
   # {size, storageClass, ttlSeconds, mark}: CronJob suspendido del ensayo de restauración; vacío = sin él. `mark` es un
   # texto que tiene que aparecer en algún mensaje de chat restaurado.
   restore: {}
-  # {schedule, size, walMaxBytes, keep}: CronJob que sube una foto de cada base (API de copia de SQLite), la baja y la
+  # {schedule, size, walMaxBytes, keep, storageClass}: CronJob que sube una foto de cada base (API de copia de SQLite), la baja y la
   # comprueba; vacío = sin él. `size` es lo que caben las bases sin comprimir; `walMaxBytes` corta la foto si el -wal de la
   # base que se lee pasa de ahí.
+  # Sin `storageClass`, la copia y los temporales van en emptyDir (el disco del nodo); con ella, cada uno en un volumen
+  # efímero de `size` de esa clase, que se borra con el pod; la clase tiene que ser `reclaimPolicy: Delete` (INFRA-2124).
   photo: {}
   # {size, only, timestamp, memory}: CronJob suspendido que restaura las bases desde la réplica y las compara con las vivas;
   # vacío = sin él. `only` (lista de rutas) y `timestamp` (RFC 3339) acotan qué se restaura y a qué momento. `memory` es
