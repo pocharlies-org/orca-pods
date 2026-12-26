@@ -145,7 +145,7 @@ un pod por workspace»).
 - `respaldo` (`templates/respaldo.yaml`, INFRA-1923): copia a S3 del home de otro daemon. Su CronJob `-foto`
   escribe en dos volúmenes: `tmp` (la foto de cada base, una a una, se borra al subirla) y `copia` (todas las bases,
   bajadas para comprobarlas). Sin `respaldo.photo.storageClass` son emptyDir en el disco del nodo, que el kubelet vacía
-  al terminar el pod, también si falla; con ella, volúmenes efímeros de esa clase, fuera del nodo, que se borran con el
+  al terminar el pod, también si falla; con ella, volúmenes efímeros de esa clase (`reclaimPolicy: Delete`), fuera del nodo, que se borran con el
   pod: se guarda el último de cada resultado y ninguno pasa de 24 h (INFRA-2124).
 - `image/Dockerfile` — imagen de workspace: FROM la imagen del daemon (ARG por digest) + Claude Code
   con versión fijada (ARG), `DISABLE_AUTOUPDATER=1` y `FORCE_AUTOUPDATE_PLUGINS=1`. Sin harness.
