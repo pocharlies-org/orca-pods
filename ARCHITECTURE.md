@@ -142,6 +142,11 @@ un pod por workspace»).
   Esos mismos values salen también en el ConfigMap `<release>-admission` (INFRA-1894): los nombres de Secret que puede
   llevar cada pod de workspace. Lo lee la policy de admisión del clúster (k8s-infra-pocharlies,
   `platform/kyverno/orca-pods-admission.yaml`), que deniega si falta; las dos ServiceAccounts del daemon no pueden escribirlo.
+- `respaldo` (`templates/respaldo.yaml`, INFRA-1923): copia a S3 del home de otro daemon. Su CronJob `-foto`
+  escribe en dos volúmenes: `tmp` (la foto de cada base, una a una, se borra al subirla) y `copia` (todas las bases,
+  bajadas para comprobarlas). Sin `respaldo.photo.storageClass` son emptyDir en el disco del nodo, que el kubelet vacía
+  al terminar el pod, también si falla; con ella, volúmenes efímeros de esa clase, fuera del nodo, que se borran con el
+  pod: se guarda el último de cada resultado y ninguno pasa de 24 h (INFRA-2124).
 - `image/Dockerfile` — imagen de workspace: FROM la imagen del daemon (ARG por digest) + Claude Code
   con versión fijada (ARG), `DISABLE_AUTOUPDATER=1` y `FORCE_AUTOUPDATE_PLUGINS=1`. Sin harness.
 - `examples/piloto/orca.yaml` — receta de ejemplo para un proyecto (los scripts se referencian por
