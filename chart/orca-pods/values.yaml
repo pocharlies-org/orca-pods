@@ -97,6 +97,9 @@ daemon:
   # updateStrategy del StatefulSet; vacío = RollingUpdate. {type: OnDelete}: una plantilla nueva solo se aplica al borrar
   # el pod (INFRA-2113: el que aloja sesiones no se reinicia con una fusión).
   updateStrategy: {}
+  # Anotaciones del StatefulSet (no del pod). Con OnDelete, ArgoCD necesita
+  # argocd.argoproj.io/sync-options: Replace=true: aplicando no puede quitar el rollingUpdate que queda (INFRA-2113).
+  statefulSetAnnotations: {}
   extraVolumes: []
   # Montajes extra del contenedor orca.
   extraVolumeMounts: []

@@ -317,5 +317,8 @@ check "homeClaim sin clase: rechazado" "$?" 1
 r -f "$T/base.yaml" --set daemon.updateStrategy.type=OnDelete -s templates/daemon.yaml > "$T/od.out"
 check "updateStrategy: ausente por defecto, OnDelete si se pide" "$(grep -c 'updateStrategy:' "$T/def.out") $(grep -A1 '^  updateStrategy:$' "$T/od.out" | tail -1 | tr -d ' ')" "0 type:OnDelete"
 
+r -f "$T/base.yaml" --set daemon.statefulSetAnnotations.clave=v1 -s templates/daemon.yaml > "$T/an.out"
+check "statefulSetAnnotations: en el StatefulSet, no en el pod" "$(grep -c 'clave: v1' "$T/an.out") $(grep -A2 '^kind: StatefulSet$' "$T/an.out" | grep -c '^metadata:') $(grep -B1 '^    clave: v1$' "$T/an.out" | head -1)" "1 1   annotations:"
+
 echo "failures: $bad"
 exit $((bad > 0))

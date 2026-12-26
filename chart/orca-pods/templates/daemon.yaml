@@ -20,6 +20,10 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: {{ .Release.Name }}-daemon
+  {{- with .Values.daemon.statefulSetAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   labels:
     {{- include "orca-pods.labels" . | nindent 4 }}
     app.kubernetes.io/component: daemon
