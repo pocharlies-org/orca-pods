@@ -30,7 +30,16 @@ storage:
 
 daemon:
   # Parado (Dani, 25-12: un solo Orca, el de atlantic). Su estado queda en S3 y sus dos PVC se retienen.
-  replicas: 0
+  # INFRA-2359 (A7 y A9 de INFRA-1774, prueba en vivo): encendido. El nodeSelector apunta a ubuntu sin
+  # reiniciar el pod (OnDelete): lo borra SRE con --force y el pod nuevo restaura en ubuntu mientras el
+  # vigilante viejo sigue vivo (A7) y se mide la ventana de pérdida (A9).
+  replicas: 1
+  # INFRA-2359: OnDelete para que la plantilla nueva (nodeSelector) espere al `delete pod --force` de SRE.
+  updateStrategy:
+    type: OnDelete
+  # Replace: con OnDelete, aplicando ArgoCD no puede quitar el `rollingUpdate` que queda de RollingUpdate.
+  statefulSetAnnotations:
+    argocd.argoproj.io/sync-options: Replace=true
   homeSize: 40Gi
   # INFRA-1884: aquí no se monta la credencial cto; el chat nuevo de la app entra como qa (su cuenta Jira se llama como el rol).
   extraEnv:
@@ -54,10 +63,10 @@ daemon:
       putTimeout: 300
   # Sin URL pública: la prueba se empareja por port-forward dentro del clúster (decisión 3).
   pairingAddress: ""
-  # INFRA-1774 C2: el daemon ya no depende de Longhorn; pasa de ubuntu (casa) a atlantic (OVH)
-  # restaurando su estado desde S3.
+  # INFRA-2359 (A7 y A9 de INFRA-1774): la plantilla apunta a ubuntu; con OnDelete el pod de atlantic sigue
+  # vivo hasta el delete --force de SRE y el pod nuevo restaura su estado desde S3 en ubuntu.
   nodeSelector:
-    kubernetes.io/hostname: atlantic
+    kubernetes.io/hostname: ubuntu
 
 litellm:
   baseUrl: https://litellm.lan.e-dani.com

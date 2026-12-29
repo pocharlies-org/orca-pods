@@ -292,7 +292,7 @@ La credencial de S3 vale para todo el bucket (el estado del daemon y las copias 
 
 ## CI y tests
 
-- `.github/workflows/ci.yml` (runner `arc-k8s`): `helm lint` + `helm template` con values mínimos
+- `.github/workflows/ci.yml` (runner de GitHub `ubuntu-latest`; INFRA-2380, repo público): `helm lint` + `helm template` con values mínimos
   sin cadenas de esta casa; template con `values-test.yaml`; guardia C1 (grep de cadenas de la casa
   sobre plantillas y `values.yaml`); `bash -n` de los scripts de la receta; `tests/test_estado.py`
   (contra un S3 falso: el home vuelve igual, solo sube lo que cambia, dos vigilantes, S3 caído, techo, base nueva,
@@ -309,6 +309,10 @@ La credencial de S3 vale para todo el bucket (el estado del daemon y las copias 
 - `.github/workflows/build.yml`: imagen de workspace al registro (buildkitd del clúster, patrón de
   la casa) + tag `keep-<digest12>`. El pin del digest en `values-test.yaml` es por PR, no automático.
 - `.github/workflows/pr-review.yml`: juez de la casa (advisory).
+- `.github/workflows/build-sesiones.yml`: imagen del pod de sesiones sin servidor Orca.
+- Repo público (INFRA-2380): las imágenes (`build.yml`, `build-sesiones.yml`) y `pr-review.yml` siguen en
+  ARC; `build-sesiones.yml` y `pr-review.yml` no se ejecutan en PRs de fork (`if` en el job) y la
+  aprobación de forks es para todo contribuyente externo: una PR de fork no corre en ARC ni recibe secretos.
 - Prueba de verdad (criterios C2–C5 del ticket): la instancia `orca-pods-test` en el clúster, medida
   en el ticket.
 

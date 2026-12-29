@@ -24,7 +24,8 @@ env:
 
 jobs:
   chart:
-    runs-on: arc-k8s-light
+    # Runner de GitHub: el repo es público (INFRA-2380) y el chart no toca el clúster.
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -130,8 +131,7 @@ jobs:
         run: |
           set -euo pipefail
           for f in chart/orca-pods/files/recipes/*.sh image/gh-credencial.sh; do bash -n "$f"; done
-          node --check chart/orca-pods/files/agentgateway-auth-proxy.js 2>/dev/null \
-            || echo "aviso: node no disponible en el runner; el JS se revisa en el build de la imagen"
+          node --check chart/orca-pods/files/agentgateway-auth-proxy.js
 
       - uses: actions/setup-python@v5
         with:
