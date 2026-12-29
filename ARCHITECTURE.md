@@ -59,7 +59,8 @@ un pod por workspace»).
     mira en los últimos 4 KiB de lo ya copiado: reescribirlo más arriba y añadirle algo antes de la misma subida deja
     en S3 lo viejo de arriba.
   - **Cuándo sube.** Tras cada ráfaga de cambios que ve inotify (sin reloj; como mucho cada 10 s si no paran) y al
-    SIGTERM. Una subida fallida se reintenta cada 2 s hasta que sale (reintento de un fallo, no sondeo). Un índice
+    SIGTERM, donde además cada base en copia intermedia tiene otra pasada antes de parar su Litestream (todo dentro de
+    `terminationGracePeriodSeconds`; si no cabe, en S3 queda la pasada anterior). Una subida fallida se reintenta cada 2 s hasta que sale (reintento de un fallo, no sondeo). Un índice
     SQLite junto al home (`.orca-pods-estado/indice.db`) recuerda qué hay en S3: si el sidecar se reinicia o la cola
     de inotify se desborda, se compara con él y sube solo la diferencia.
   - **Base nueva.** Cuando los deltas pasan de 1 GiB y de un cuarto de la base, o son 10 000, otro proceso hace una

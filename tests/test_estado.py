@@ -1322,6 +1322,52 @@ def prueba_copia_intermedia():
     assert m.leer_manifiesto()[0]["copias"] == {"d.db": "db2-copia-0123abcd"}
 
 
+def prueba_parada_con_copia_intermedia():
+    """INFRA-1774: al SIGTERM cada base grande tiene otra pasada, también si había una a medias, y su Litestream no se
+    para hasta que la copia lleva lo último escrito."""
+    escribir(TMP, "litestream-fin", b"#!/usr/bin/env python3\n"
+             b"import json, os, signal, sqlite3, sys, time\n"
+             b"dbs = [d['path'] for d in json.load(open(sys.argv[3]))['dbs'] if '/copias/' in d['path']]\n"
+             b"def fin(*_):\n"
+             b"    for p in dbs:\n"
+             b"        with open(os.environ['FIN'], 'a') as f:\n"
+             b"            f.write('%d\\n' % sqlite3.connect(p).execute('SELECT count(*) FROM t').fetchone())\n"
+             b"    sys.exit(0)\n"
+             b"signal.signal(signal.SIGTERM, fin)\n"
+             b"if dbs:\n"
+             b"    open(os.environ['FIN'] + '.listo', 'w').close()\n"
+             b"padre = os.getppid()\n"
+             b"while os.path.isdir('/proc/%d' % padre):\n"
+             b"    time.sleep(0.1)\n")
+    escribir(TMP, "rsync-fin", b"#!/usr/bin/env python3\n"
+             b"import os, sqlite3, sys, time\n"
+             b"lenta = os.environ['FIN'] + '.lenta'\n"
+             b"if os.path.exists(lenta):\n"
+             b"    os.rename(lenta, lenta + '.cogida')\n"
+             b"    time.sleep(60)\n"
+             b"sqlite3.connect(sys.argv[1]).backup(sqlite3.connect(sys.argv[2]))\n")
+    for n in ("litestream-fin", "rsync-fin"):
+        os.chmod(os.path.join(TMP, n), 0o755)
+    fin = os.environ["FIN"] = os.path.join(TMP, "fin")
+    m = cargar(ESTADO_BASES="*.db", ESTADO_LITESTREAM=os.path.join(TMP, "litestream-fin"),
+               ESTADO_RSYNC=os.path.join(TMP, "rsync-fin"), ESTADO_UMBRAL_COPIA="100000", ESTADO_PAUSA_MIN="1",
+               ESTADO_PAUSA_MAX="1")
+    home = casa(m, "parada-intermedia", "parada-intermedia")
+    con = sqlite3.connect(os.path.join(home, "grande.db"))
+    con.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t (x)")
+    con.executemany("INSERT INTO t VALUES (?)", [(os.urandom(1000),) for _ in range(500)])
+    con.commit()
+    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    p = lanzar(m)
+    esperar(lambda: os.path.exists(fin + ".listo"), "el Litestream de la copia")
+    open(fin + ".lenta", "w").close()
+    esperar(lambda: os.path.exists(fin + ".lenta.cogida"), "una pasada a medias")
+    con.execute("INSERT INTO t VALUES (1)")
+    con.commit()
+    parar(p)
+    assert open(fin).read().split()[-1] == "501", "lo último no llegó a la copia antes de parar su Litestream"
+
+
 def prueba_latido_respaldo():
     """INFRA-1923: la fecha de «al día» del respaldo caduca aunque no haya nada pendiente y el proceso la renueva."""
     m = cargar(ESTADO_RESPALDO="1")
