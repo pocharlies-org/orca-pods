@@ -48,6 +48,9 @@ daemon:
   port: 6767
   # 0 = instancia declarada y parada (p. ej. hasta que su estado se suba a S3); máximo 1.
   replicas: 1
+  # Role para que el daemon (y recipeClient) cree, borre y haga exec en los pods de workspace del namespace. false para
+  # un daemon que no los abre: su ServiceAccount se queda sin permisos (INFRA-2377).
+  workspaceRbac: true
   # PVC del estado del daemon: ~/.config/orca, homes de los bots y sus ~/.claude. Solo estado:
   # ni repos ni worktrees (esos viven en el PVC de cada workspace).
   homeSize: 40Gi

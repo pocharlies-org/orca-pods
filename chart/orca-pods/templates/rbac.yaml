@@ -1,7 +1,9 @@
 {{/*
   Role mínimo del script de la receta: solo lo que necesita para crear, leer, esperar y borrar
   el pod, su PVC y su Service del workspace, en ESTE namespace. Nada a nivel de clúster.
+  INFRA-2377: un daemon que no abre pods (daemon.workspaceRbac=false) no lo lleva: su token lo leen sus sesiones.
 */}}
+{{- if .Values.daemon.workspaceRbac }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -36,6 +38,9 @@ subjects:
   - kind: ServiceAccount
     name: {{ required "recipeClient.serviceAccount es obligatorio" .serviceAccount }}
     namespace: {{ .namespace }}
+{{- end }}
+{{- else if .Values.recipeClient }}
+{{- fail "recipeClient necesita daemon.workspaceRbac: su ServiceAccount va en el RoleBinding de la receta" }}
 {{- end }}
 
 {{- if .Values.workspace.localNodes }}
