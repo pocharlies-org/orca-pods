@@ -45,9 +45,6 @@ daemon:
   # atrás y ya no se monta (cada montaje por la WAN tardaba ~10 min).
   state:
     mode: s3
-    # INFRA-1915 C4: disco fijo en atlantic (prueba en vivo).
-    homeClaim: orca-pods-test-disco-1
-    homeStorageClass: local-path-retain
     # El fichero de 64 MiB de la medida de latencia de C5 (INFRA-1748) no es estado.
     exclude: [/logs, /.config/orca/logs, .c5-latency-probe, /k8s, /src, /proyectos, /orca/workspaces, /.cache]
     s3:
@@ -63,8 +60,32 @@ daemon:
   pairingAddress: ""
   # INFRA-1774 C2: el daemon ya no depende de Longhorn; pasa de ubuntu (casa) a atlantic (OVH)
   # restaurando su estado desde S3.
+  # INFRA-1915 C5 (temporal): la reserva se prueba en ubuntu, sin disco fijo.
   nodeSelector:
-    kubernetes.io/hostname: atlantic
+    kubernetes.io/hostname: ubuntu
+  # INFRA-1915 C8 (temporal): el exportador de producción sobre el home de prueba ya poblado. Escucha solo en
+  # loopback (su valor por defecto) y sin token no sirve sesiones.
+  extraContainers:
+    - name: claude-rc-exportador
+      image: harbor.lan.e-dani.com/homelab/orca@sha256:719018a48c00366716b483f73c7442c623388fc60c0659c0832b142c12b9af6c
+      command: [python3, /home/orca/.local/libexec/x86-host-runtime/claude-rc-status.py, --exportador]
+      env:
+        - {name: HOME, value: /home/orca}
+        - {name: PORT, value: "19915"}
+        - {name: RC_CACHE_DIR, value: /tmp/claude-rc}
+      readinessProbe:
+        exec:
+          command: [curl, -fsS, -m, "2", -o, /dev/null, http://127.0.0.1:19915/]
+        periodSeconds: 5
+      resources:
+        requests: {cpu: 10m, memory: 48Mi}
+        limits: {cpu: "1", memory: 256Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - {name: home, mountPath: /home/orca, readOnly: true}
 
 litellm:
   baseUrl: https://litellm.lan.e-dani.com
