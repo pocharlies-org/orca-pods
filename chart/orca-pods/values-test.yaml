@@ -30,7 +30,16 @@ storage:
 
 daemon:
   # Parado (Dani, 25-12: un solo Orca, el de atlantic). Su estado queda en S3 y sus dos PVC se retienen.
-  replicas: 0
+  # INFRA-2359 (A7 y A9 de INFRA-1774, prueba en vivo): encendido en atlantic. El cambio de nodeSelector a
+  # ubuntu va en la PR siguiente y no reinicia el pod (OnDelete): lo borra SRE con --force y el pod nuevo
+  # restaura en ubuntu mientras el vigilante viejo sigue vivo (A7) y se mide la ventana de pérdida (A9).
+  replicas: 1
+  # INFRA-2359: OnDelete para que la plantilla nueva (nodeSelector) espere al `delete pod --force` de SRE.
+  updateStrategy:
+    type: OnDelete
+  # Replace: con OnDelete, aplicando ArgoCD no puede quitar el `rollingUpdate` que queda de RollingUpdate.
+  statefulSetAnnotations:
+    argocd.argoproj.io/sync-options: Replace=true
   homeSize: 40Gi
   # INFRA-1884: aquí no se monta la credencial cto; el chat nuevo de la app entra como qa (su cuenta Jira se llama como el rol).
   extraEnv:
