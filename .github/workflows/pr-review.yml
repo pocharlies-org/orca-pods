@@ -26,6 +26,8 @@ on:
 
 jobs:
   review:
+    # Un fork no llega a ARC (INFRA-2380): la puerta es la aprobación de forks; esto, defensa en profundidad.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # El bloque va AQUI y no solo en el workflow reutilizable: la organizacion
     # tiene `default_workflow_permissions: read` y un workflow llamado solo
     # puede REBAJAR los permisos de quien lo llama, nunca ampliarlos. Sin esto
