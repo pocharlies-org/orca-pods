@@ -24,7 +24,8 @@ env:
 
 jobs:
   chart:
-    runs-on: arc-k8s-light
+    # Runner de GitHub: el repo es público (INFRA-2380) y el chart no toca el clúster.
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

@@ -27,6 +27,8 @@ env:
 
 jobs:
   build:
+    # Un fork no llega a ARC (INFRA-2380): la puerta es la aprobación de forks; esto, defensa en profundidad.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: arc-k8s
     timeout-minutes: 60
     steps:
