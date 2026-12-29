@@ -320,5 +320,12 @@ check "updateStrategy: ausente por defecto, OnDelete si se pide" "$(grep -c 'upd
 r -f "$T/base.yaml" --set daemon.statefulSetAnnotations.clave=v1 -s templates/daemon.yaml > "$T/an.out"
 check "statefulSetAnnotations: en el StatefulSet, no en el pod" "$(grep -c 'clave: v1' "$T/an.out") $(grep -A2 '^kind: StatefulSet$' "$T/an.out" | grep -c '^metadata:') $(grep -B1 '^    clave: v1$' "$T/an.out" | head -1)" "1 1   annotations:"
 
+# INFRA-2377: un daemon que no abre pods queda sin el Role de la receta.
+rb() { r -f "$T/base.yaml" "$@" -s templates/rbac.yaml | grep -cE '^kind: Role(Binding)?$'; }
+check "workspaceRbac: Role y RoleBinding por defecto, ninguno si se apaga" \
+  "$(rb) $(helm template t "$CHART" -f "$T/base.yaml" --set daemon.workspaceRbac=false | grep -c '^  name: t-workspace-creator$')" "2 0"
+check "recipeClient sin workspaceRbac: rechazado" \
+  "$(rechaza --set daemon.workspaceRbac=false --set recipeClient.namespace=otro --set recipeClient.serviceAccount=x)" rechaza
+
 echo "failures: $bad"
 exit $((bad > 0))
