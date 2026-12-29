@@ -30,8 +30,8 @@ storage:
 
 daemon:
   # Parado (Dani, 25-12: un solo Orca, el de atlantic). Su estado queda en S3 y sus dos PVC se retienen.
-  # INFRA-1915 C4 (prueba en vivo): encendido con disco fijo en atlantic.
-  replicas: 1
+  # INFRA-1915 C6 (prueba en vivo): el pod de la reserva sube lo último y muere.
+  replicas: 0
   # INFRA-1915 C4: reiniciar el pod por el repo (la anotación nueva lo borra y lo recrea).
   podAnnotations:
     orca-pods/reinicio-prueba: "c4"
