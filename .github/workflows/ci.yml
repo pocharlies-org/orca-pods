@@ -131,8 +131,7 @@ jobs:
         run: |
           set -euo pipefail
           for f in chart/orca-pods/files/recipes/*.sh image/gh-credencial.sh; do bash -n "$f"; done
-          node --check chart/orca-pods/files/agentgateway-auth-proxy.js 2>/dev/null \
-            || echo "aviso: node no disponible en el runner; el JS se revisa en el build de la imagen"
+          node --check chart/orca-pods/files/agentgateway-auth-proxy.js
 
       - uses: actions/setup-python@v5
         with:
