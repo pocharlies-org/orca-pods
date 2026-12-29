@@ -1804,11 +1804,11 @@ class Intermedia:
 
     def terminar(self):
         """SIGTERM: Orca ya ha parado (este sidecar va después). Las pasadas en marcha empezaron antes de su última
-        escritura: se cortan y cada base tiene otra, que `esperar` recoge antes de parar el Litestream de las copias.
+        escritura: se cortan y cada base ya replicada tiene otra, que `esperar` recoge antes de parar el Litestream de las\n        copias. La que no lo está se queda como está en S3: relanzarlo aquí lo pararía recién arrancado, sin subir nada.
         Si no caben en el grace, el kubelet corta y en S3 queda la pasada anterior."""
         for rel in list(self.pasadas):
             self.cortar(rel)
-        self.proximas = dict.fromkeys(self.proximas, 0.0)
+        self.proximas = {d: 0.0 for d in self.proximas if d in self.hechas}
         self.avanzar()
 
     def esperar(self):
