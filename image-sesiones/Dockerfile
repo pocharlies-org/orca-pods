@@ -1,3 +1,4 @@
+# prueba de PR desde fork INFRA-2380
 # INFRA-2028: imagen del pod de sesiones que no corre ningún servidor Orca (daemon.sshd): Debian con las herramientas de
 # las sesiones y openssh-server. Los agentes (claude, codex) y el harness viven en el home; el servidor que un Orca
 # instala por ssh, también. Ninguna credencial ni clave de host entra aquí.
