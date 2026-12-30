@@ -1322,6 +1322,80 @@ def prueba_copia_intermedia():
     assert m.leer_manifiesto()[0]["copias"] == {"d.db": "db2-copia-0123abcd"}
 
 
+def prueba_parada_con_copia_intermedia():
+    """INFRA-1774: al SIGTERM cada base grande tiene otra pasada, también si había una a medias, y su Litestream no se
+    para hasta que la copia lleva lo último escrito. La que aún no tiene su primera pasada no lo relanza."""
+    escribir(TMP, "litestream-fin", b"#!/usr/bin/env python3\n"
+             b"import json, os, signal, sqlite3, sys, time\n"
+             b"dbs = [d['path'] for d in json.load(open(sys.argv[3]))['dbs'] if '/copias/' in d['path']]\n"
+             b"def fin(*_):\n"
+             b"    for p in dbs:\n"
+             b"        with open(os.environ['FIN'], 'a') as f:\n"
+             b"            f.write('%d\\n' % sqlite3.connect(p).execute('SELECT count(*) FROM t').fetchone())\n"
+             b"    sys.exit(0)\n"
+             b"signal.signal(signal.SIGTERM, fin)\n"
+             b"if dbs:\n"
+             b"    with open(os.environ['FIN'] + '.listos', 'a') as f:\n"
+             b"        f.write('.')\n"
+             b"padre = os.getppid()\n"
+             b"while os.path.isdir('/proc/%d' % padre):\n"
+             b"    time.sleep(0.1)\n")
+    escribir(TMP, "rsync-fin", b"#!/usr/bin/env python3\n"
+             b"import os, sqlite3, sys, time\n"
+             b"lenta = os.environ['FIN'] + '.lenta-' + os.path.basename(sys.argv[1])\n"
+             b"if os.path.exists(lenta):\n"
+             b"    os.rename(lenta, lenta + '.cogida')\n"
+             b"    time.sleep(60)\n"
+             b"sqlite3.connect(sys.argv[1]).backup(sqlite3.connect(sys.argv[2]))\n")
+    for n in ("litestream-fin", "rsync-fin"):
+        os.chmod(os.path.join(TMP, n), 0o755)
+    fin = os.environ["FIN"] = os.path.join(TMP, "fin")
+    m = cargar(ESTADO_BASES="*.db", ESTADO_LITESTREAM=os.path.join(TMP, "litestream-fin"),
+               ESTADO_RSYNC=os.path.join(TMP, "rsync-fin"), ESTADO_UMBRAL_COPIA="100000", ESTADO_PAUSA_MIN="1",
+               ESTADO_PAUSA_MAX="1")
+    home = casa(m, "parada-intermedia", "parada-intermedia")
+
+    def base(ruta):
+        con = sqlite3.connect(ruta)
+        con.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t (x)")
+        con.executemany("INSERT INTO t VALUES (?)", [(os.urandom(1000),) for _ in range(500)])
+        con.commit()
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return con
+
+    def lineas(que):
+        return os.path.getsize(fin + que) if os.path.exists(fin + que) else 0
+
+    lanzar_de_verdad = m.lanzar_litestream
+
+    def contado(*args):  # desde el padre: uno parado recién arrancado no llega a dejar rastro
+        with open(fin + ".lanzados", "a") as f:
+            f.write(".")
+        return lanzar_de_verdad(*args)
+
+    m.lanzar_litestream = contado
+
+    def pasada_a_medias(nombre):
+        esperar(lambda: os.path.exists(fin + ".lenta-" + nombre + ".cogida"), "la pasada lenta de " + nombre)
+
+    con = base(os.path.join(home, "grande.db"))
+    p = lanzar(m)
+    esperar(lambda: lineas(".listos") == 1, "el Litestream de la copia")
+    # Otra grande que aún está en su primera pasada: no entra en el Litestream de las copias.
+    open(fin + ".lenta-nueva.db", "w").close()
+    base(os.path.join(TMP, "nueva.db")).close()
+    os.rename(os.path.join(TMP, "nueva.db"), os.path.join(home, "nueva.db"))
+    pasada_a_medias("nueva.db")
+    esperar(lambda: lineas(".listos") == 2, "el Litestream relanzado al cambiar el conjunto")
+    open(fin + ".lenta-grande.db", "w").close()
+    pasada_a_medias("grande.db")
+    con.execute("INSERT INTO t VALUES (1)")
+    con.commit()
+    parar(p)
+    assert open(fin).read().split()[-1] == "501", "lo último no llegó a la copia antes de parar su Litestream"
+    assert lineas(".lanzados") == 2, "se relanzó durante la parada"
+
+
 def prueba_latido_respaldo():
     """INFRA-1923: la fecha de «al día» del respaldo caduca aunque no haya nada pendiente y el proceso la renueva."""
     m = cargar(ESTADO_RESPALDO="1")

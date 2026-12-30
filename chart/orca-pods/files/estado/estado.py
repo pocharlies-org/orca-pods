@@ -1667,7 +1667,8 @@ class Replica:
         self.proc = self.pidfd = None
 
     def terminar(self):
-        """SIGTERM a los hijos, sin esperarlos: a la vez que el último delta."""
+        """SIGTERM al Litestream de las vivas y última pasada de las grandes, sin esperarlos: a la vez que el último
+        delta."""
         if self.proc:
             self.proc.terminate()
         self.intermedia.terminar()
@@ -1802,15 +1803,18 @@ class Intermedia:
         self.replicadas = []
 
     def terminar(self):
+        """SIGTERM: Orca ya ha parado (este sidecar va después). Las pasadas en marcha empezaron antes de su última
+        escritura: se cortan y cada base ya replicada tiene otra, que `esperar` recoge antes de parar el Litestream de las\n        copias. La que no lo está se queda como está en S3: relanzarlo aquí lo pararía recién arrancado, sin subir nada.
+        Si no caben en el grace, el kubelet corta y en S3 queda la pasada anterior."""
         for rel in list(self.pasadas):
             self.cortar(rel)
-        self.proximas, self.carpetas = {}, {}
-        if self.proc:
-            self.proc.terminate()
+        self.proximas = {d: 0.0 for d in self.proximas if d in self.hechas}
+        self.avanzar()
 
     def esperar(self):
-        acabar_litestream(self.proc, self.pidfd)
-        self.proc = self.pidfd = None
+        for rel in list(self.pasadas):
+            self.recoger(rel)
+        self.parar_replica()
 
 
 def abrir_copia_propia(fin=None):
