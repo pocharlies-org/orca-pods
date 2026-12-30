@@ -50,6 +50,28 @@ proyecto() {
   [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${!2:-}"
 }
 
+# talla <requests|limits> <cpu|memory> <VAR>: lo que pide el proyecto en `resources` de su state file; si no, lo de la
+# instancia (env.sh).
+talla() {
+  local v="" max="${3/_WS_/_WS_MAX_}"
+  [ -f "$STATE_FILE" ] && v="$(jq -r --arg g "$1" --arg k "$2" '.resources[$g][$k] // empty' "$STATE_FILE" 2>/dev/null || true)"
+  [ -n "$v" ] || { printf '%s' "${!3:-}"; return; }
+  max="${!max:-}"
+  [ -z "$max" ] || jq -en --arg v "$v" --arg m "$max" '
+    def q: [capture("^(?<n>[0-9]+(\\.[0-9]+)?)(?<u>m|Mi|Gi)?$") | (.n | tonumber) * ({"m":0.001,"Mi":1048576,"Gi":1073741824}[.u // ""] // 1)];
+    ($v | q) as $a | ($a | length) == 1 and $a[0] <= ($m | q)[0]' >/dev/null 2>&1 \
+    || die "k8s-state.json pide resources.$1.$2=$v: el máximo de esta instalación es $max"
+  printf '%s' "$v"
+}
+
+# exigir_tallas: antes de crear o recrear nada, lo que pide el proyecto no pasa del máximo.
+exigir_tallas() {
+  talla requests cpu ORCA_PODS_WS_CPU >/dev/null
+  talla requests memory ORCA_PODS_WS_MEMORY >/dev/null
+  talla limits cpu ORCA_PODS_WS_CPU_LIMIT >/dev/null
+  talla limits memory ORCA_PODS_WS_MEMORY_LIMIT >/dev/null
+}
+
 # INFRA-1867: credencial Jira del rol (una sola cuenta por pod, salvo las extra de abajo). El lanzador (abrir-sesion de
 # charlies-harness) resuelve rol -> cuenta con registro_roles.cuentas() y pasa JIRA_CUENTA; la receta
 # no duplica la tabla. ORCA_PODS_JIRA_ACCOUNTS es "cuenta:secret:0|1" (1 = el Secret trae jira_url).
@@ -451,9 +473,19 @@ EOF
 # el disco del nodo), y al reanudarlo se restaura en el nodo donde caiga. Su anotación selected-node dice
 # en qué nodo quedó; un volumen de clúster no se lleva a un nodo local.
 
+# copia_confirmada <nombre>: 0 si su PVC quedó al dormir con la copia subida a S3 y ningún pod lo ha usado desde
+# entonces (pvc_preparar quita la marca antes de crear uno).
+copia_confirmada() {
+  local marca
+  marca="$(kubectl -n "$NS" get pvc "$1" -o jsonpath='{.metadata.annotations.orca-pods/copia-al-dia}' 2>&1)" \
+    || die "no se pudo leer el PVC $1: $marca"
+  [ -n "$marca" ]
+}
+
 # pvc_preparar <nombre>: crea el PVC si no existe; si ya existe, para si el destino no puede usarlo (un
-# volumen local solo sirve en su nodo) o si es de otro rol. Si restaurar toca lo decide la marca dentro del
-# volumen (estado.py restaurar), no la existencia del PVC.
+# volumen local solo sirve en su nodo) o si es de otro rol. Un volumen en otro nodo con la copia confirmada se
+# descarta y se crea otro, que restaura de S3. Si restaurar toca lo decide la marca dentro del volumen
+# (estado.py restaurar), no la existencia del PVC.
 pvc_preparar() {
   local name="$1" tipo nodo_obj nodo rol_pvc="" cuenta_pvc="" clase existe
   jira_exigir
@@ -469,15 +501,6 @@ pvc_preparar() {
     if ! clase="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>&1)"; then
       die "no se pudo leer el PVC $name: $clase"
     fi
-    if es_clase_local "$clase"; then
-      if ! nodo="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.volume\.kubernetes\.io/selected-node}' 2>&1)"; then
-        die "no se pudo leer el PVC $name: $nodo"
-      fi
-      [ -z "$nodo" ] || [ "$nodo" = "$nodo_obj" ] \
-        || die "el volumen de $name sigue en $nodo (su copia a S3 no salió al suspender): reanúdalo en $nodo"
-    elif [ "$tipo" = "mac" ] || [ "$tipo" = "local" ]; then
-      die "el volumen de $name está en el clúster: llevar a $nodo_obj un workspace del clúster no está soportado"
-    fi
     if ! rol_pvc="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.orca-pods/jira-role}' 2>&1)"; then
       die "no se pudo leer el PVC $name: $rol_pvc"
     fi
@@ -487,6 +510,24 @@ pvc_preparar() {
     if [ "$rol_pvc" != "${ORCA_PODS_JIRA_ROLE:-}" ] || [ "$cuenta_pvc" != "${J_CUENTA:-}" ]; then
       die "el PVC $name es del rol ${rol_pvc:-ninguno} (cuenta ${cuenta_pvc:-ninguna}), no de ${ORCA_PODS_JIRA_ROLE:-ninguno} (cuenta ${J_CUENTA:-ninguna}): ciérralo antes de abrirlo con otro rol"
     fi
+    if es_clase_local "$clase"; then
+      if ! nodo="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.metadata.annotations.volume\.kubernetes\.io/selected-node}' 2>&1)"; then
+        die "no se pudo leer el PVC $name: $nodo"
+      fi
+      if [ -n "$nodo" ] && [ "$nodo" != "$nodo_obj" ]; then
+        copia_confirmada "$name" \
+          || die "el volumen de $name sigue en $nodo (su copia a S3 no salió al suspender): reanúdalo en $nodo"
+        exigir_copia "$name"
+        echo "el volumen de $name está en $nodo y la sesión va a $nodo_obj: se abre desde su copia en S3" >&2
+        kubectl -n "$NS" delete pvc "$name" --wait=true --timeout=120s >&2 || die "el PVC $name no se borró: reintenta"
+        pvc_manifest "$name" | kubectl -n "$NS" apply -f - >&2
+        return 0
+      fi
+    elif [ "$tipo" = "mac" ] || [ "$tipo" = "local" ]; then
+      die "el volumen de $name está en el clúster: llevar a $nodo_obj un workspace del clúster no está soportado"
+    fi
+    # Un pod va a escribir en él: la copia de S3 deja de constar como al día.
+    kubectl -n "$NS" annotate pvc "$name" orca-pods/copia-al-dia- >&2
   else
     pvc_manifest "$name" | kubectl -n "$NS" apply -f - >&2
   fi
@@ -606,11 +647,12 @@ correr_estado() {
   printf '%s' "$fase"
 }
 
-# copiar_y_liberar <nombre>: con el pod parado, si su volumen es local (Mac o nodo local como sauvage) lo
-# sube a S3 y, solo si la subida sale, borra el PVC. Si falla, no lo borra: con local-path (reclaim Delete)
-# borrarlo destruiría los datos; el volumen se queda en el nodo y el workspace se reanuda allí.
+# copiar_y_liberar <nombre> [conservar]: con el pod parado, si su volumen es local (Mac o nodo local como sauvage)
+# lo sube a S3 y, solo si la subida sale, borra el PVC. Si falla, no lo borra: con local-path (reclaim Delete)
+# borrarlo destruiría los datos; el volumen se queda en el nodo y el workspace se reanuda allí. Con conservar=true
+# (dormido por inactividad) en un nodo que no es un Mac, se sube y el PVC se queda, marcado.
 copiar_y_liberar() {
-  local name="$1" fase clase nodo=""
+  local name="$1" conservar="${2:-false}" fase clase nodo=""
   clase="$(kubectl -n "$NS" get pvc "$name" -o jsonpath='{.spec.storageClassName}' 2>/dev/null || true)"
   es_clase_local "$clase" || return 0
   [ -n "${ORCA_PODS_WS_S3_BUCKET:-}" ] || die "el volumen de $name es local (${clase:-sin clase}) y esta instalación no copia a S3: se queda en el nodo"
@@ -618,6 +660,11 @@ copiar_y_liberar() {
   [ -n "$nodo" ] || nodo="$(objetivo_nodo)"
   fase="$(correr_estado "$name" subir "$nodo")"
   [ "$fase" = "Succeeded" ] || die "la copia de $name a S3 no salió (${fase:-sin fase}): su volumen se queda en el nodo${nodo:+ $nodo} y se reanuda allí"
+  if [ "$conservar" = true ] && local_node_entry "$nodo" >/dev/null; then
+    kubectl -n "$NS" annotate pvc "$name" "orca-pods/copia-al-dia=$(date +%s)" --overwrite >&2
+    echo "suspend: $name copiado a S3; su volumen se queda en $nodo para despertar sin restaurar" >&2
+    return 0
+  fi
   kubectl -n "$NS" delete pvc "$name" --wait=false
   echo "suspend: $name copiado a S3 y su volumen${nodo:+ de $nodo} liberado" >&2
 }
@@ -648,7 +695,7 @@ exigir_al_dia() {
 descartar_volumen_caido() {
   local name="$1"
   [ -n "$VOLUMEN_CAIDO" ] || return 0
-  [ -n "$VOLUMEN_BORRANDOSE" ] || exigir_al_dia "$name"
+  [ -n "$VOLUMEN_BORRANDOSE" ] || copia_confirmada "$name" || exigir_al_dia "$name"
   exigir_copia "$name"
   echo "el nodo $VOLUMEN_CAIDO no responde: se descarta el volumen de $name y se abre desde su copia en S3" >&2
   kubectl -n "$NS" delete pvc "$name" --ignore-not-found --wait=false
@@ -698,20 +745,25 @@ PY
 }
 
 # preparar_rol_pod <pod> <projectRoot> (INFRA-1884): con rol, el pod queda listo antes de que nadie abra un chat en
-# él: las cuatro variables, la credencial Jira de su cuenta, gh y git. Si falta algo, la receta falla y dice qué.
+# él: la credencial Jira de su cuenta, gh y git y, en un pod de ticket, las cuatro variables del rol. El pod que nace
+# del chat de una persona (ORCA_PODS_SESION_PERSONA) no las lleva: ese chat es una sesión en vivo, como en el daemon.
+# Si falta algo, la receta falla y dice qué.
 preparar_rol_pod() {
-  local pod="$1" root="$2" env_json falta
+  local pod="$1" root="$2" env_json falta variables=""
   [ -n "${ORCA_PODS_JIRA_ROLE:-}" ] || return 0
-  env_json="$(jq -cn --arg rol "$ORCA_PODS_JIRA_ROLE" --arg cuenta "$J_CUENTA" \
-    '{JIRA_ROL: $rol, JIRA_CUENTA: $cuenta, COMPANY_AGENT: ("company-" + $rol), COMPANY_SESION: "1"}')"
-  escribir_env_pod "$pod" "$root" "$env_json" || die "falta en el pod: las variables del rol (no se pudo escribir $root/.claude/settings.local.json)"
+  if [ -z "${ORCA_PODS_SESION_PERSONA:-}" ]; then
+    variables="JIRA_ROL JIRA_CUENTA COMPANY_AGENT COMPANY_SESION"
+    env_json="$(jq -cn --arg rol "$ORCA_PODS_JIRA_ROLE" --arg cuenta "$J_CUENTA" \
+      '{JIRA_ROL: $rol, JIRA_CUENTA: $cuenta, COMPANY_AGENT: ("company-" + $rol), COMPANY_SESION: "1"}')"
+    escribir_env_pod "$pod" "$root" "$env_json" || die "falta en el pod: las variables del rol (no se pudo escribir $root/.claude/settings.local.json)"
+  fi
   falta="$(kubectl -n "$NS" exec "$pod" -c orca -- sh -c '
     for programa in gh git; do command -v "$programa" >/dev/null 2>&1 || printf "%s " "$programa"; done
-    for variable in JIRA_ROL JIRA_CUENTA COMPANY_AGENT COMPANY_SESION; do
+    for variable in $3; do
       jq -e --arg v "$variable" ".env[\$v] // empty" "$1/.claude/settings.local.json" >/dev/null 2>&1 || printf "%s " "$variable"
     done
     test -s "$HOME/.company/jira/roles/$2/api.token" || printf "Secret-de-Jira-de-la-cuenta-%s " "$2"
-  ' sh "$root" "$J_CUENTA")" || die "falta en el pod: no se pudo comprobar su preparación"
+  ' sh "$root" "$J_CUENTA" "$variables")" || die "falta en el pod: no se pudo comprobar su preparación"
   [ -z "$falta" ] || die "falta en el pod: ${falta% }"
 }
 
@@ -727,15 +779,20 @@ svc_jira_anotaciones() {
   jq -e '(.metadata.annotations // {}) | (has("orca-pods/jira-role") and has("orca-pods/jira-cuenta"))' >/dev/null <<<"$json" || return 2
   SVC_JIRA_ROL="$(jq -r '.metadata.annotations["orca-pods/jira-role"]' <<<"$json")"
   SVC_JIRA_CUENTA="$(jq -r '.metadata.annotations["orca-pods/jira-cuenta"]' <<<"$json")"
+  SVC_PERSONA="$(jq -r '.metadata.annotations["orca-pods/persona"] // empty' <<<"$json")"
   return 0
 }
 
 svc_manifest() {
-  local name="$1" port="$2" jira_ann
+  local name="$1" port="$2" creando="${3:-}" jira_ann
   jira_exigir
   jira_ann="  annotations:
     orca-pods/jira-role: \"${ORCA_PODS_JIRA_ROLE:-}\"
     orca-pods/jira-cuenta: \"${J_CUENTA:-}\"
+"
+  [ -z "$creando" ] || jira_ann+="    orca-pods/creando: \"true\"
+"
+  [ -z "${ORCA_PODS_SESION_PERSONA:-}" ] || jira_ann+="    orca-pods/persona: \"true\"
 "
   cat <<EOF
 apiVersion: v1
@@ -764,15 +821,28 @@ EOF
 pod_manifest() {
   local name="$1" repo_url="$2" repo_ref="$3" port="$4" pairing="$5"
   local sc_yaml env_extra="" sidecar="" sidecar_vol="" git_mount="" git_vol="" init="" init_vol="" init_mount="" plazo=30 jira_ann=""
-  local prio="${ORCA_PODS_PRIORITY_CLASS:-}" cpu_lim="${ORCA_PODS_WS_CPU_LIMIT:-}" prio_yaml="" cpu_lim_yaml=""
+  local prio="${ORCA_PODS_PRIORITY_CLASS:-}" cpu_lim cpu mem mem_lim prio_yaml="" cpu_lim_yaml="" t
+  cpu_lim="$(talla limits cpu ORCA_PODS_WS_CPU_LIMIT)"
+  cpu="$(talla requests cpu ORCA_PODS_WS_CPU)"
+  mem="$(talla requests memory ORCA_PODS_WS_MEMORY)"
+  mem_lim="$(talla limits memory ORCA_PODS_WS_MEMORY_LIMIT)"
+  cpu="${cpu:-250m}" mem="${mem:-1Gi}" mem_lim="${mem_lim:-4Gi}"
   jira_exigir
   # INFRA-1871: prioridad y techo de CPU salen de los values (vacío = no se pone).
   [ -z "$prio" ] || [[ "$prio" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || die "priorityClassName no válido: $prio"
   [ -z "$cpu_lim" ] || [[ "$cpu_lim" =~ ^[0-9]+(\.[0-9]+)?m?$ ]] || die "límite de CPU no válido: $cpu_lim"
+  [[ "$cpu" =~ ^[0-9]+(\.[0-9]+)?m?$ ]] || die "CPU no válida: $cpu"
+  for t in "$mem" "$mem_lim"; do
+    [[ "$t" =~ ^[0-9]+(Mi|Gi)$ ]] || die "memoria no válida: $t"
+  done
   [ -z "$prio" ] || prio_yaml="  priorityClassName: ${prio}
 "
   [ -z "$cpu_lim" ] || cpu_lim_yaml="
           cpu: ${cpu_lim}"
+  # El `gh` del pod de una persona fusiona con el token de escritura; el de un ticket, no.
+  [ -z "${ORCA_PODS_SESION_PERSONA:-}" ] || env_extra+="
+        - name: ORCA_PODS_SESION_PERSONA
+          value: \"1\""
 
   # Secrets de git, LiteLLM y /orca/turno: los del proyecto (state file) o los de la instancia (env.sh), para el
   # mínimo privilegio por proyecto. Los locales sombrean las de env.sh solo dentro de esta función.
@@ -1120,10 +1190,10 @@ ${prio_yaml}${sc_yaml}
         failureThreshold: 6
       resources:
         requests:
-          cpu: ${ORCA_PODS_WS_CPU:-250m}
-          memory: ${ORCA_PODS_WS_MEMORY:-1Gi}
+          cpu: ${cpu}
+          memory: ${mem}
         limits:
-          memory: ${ORCA_PODS_WS_MEMORY_LIMIT:-4Gi}${cpu_lim_yaml}
+          memory: ${mem_lim}${cpu_lim_yaml}
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
@@ -1186,6 +1256,13 @@ reuse_or_recreate() {
     kubectl -n "$NS" delete pod "$name" --wait=true
   fi
   return 1
+}
+
+# Pod, Service y PVC de un create que no terminó. La copia en S3 no se toca.
+retirar_a_medias() {
+  echo "create: se retira lo que quedó a medias de $1" >&2
+  kubectl -n "$NS" delete pod "$1" --ignore-not-found --wait=true >&2
+  kubectl -n "$NS" delete service,pvc "$1" --ignore-not-found --wait=false >&2
 }
 
 # Lo que el contenedor de la sesión dejó dicho al morir (in-pod-setup.sh), para el error de la receta.

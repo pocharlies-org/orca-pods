@@ -42,6 +42,38 @@ RUN chmod 0755 /usr/local/bin/gh
 
 COPY --from=rsync /usr/local/bin/sqlite3_rsync /usr/local/bin/sqlite3_rsync
 
+# INFRA-1884: lo que las sesiones de proyecto usan hoy en el daemon. Solo los programas: kubectl no trae credencial.
+# `orca` es el mismo programa que `orca-ide`, con el nombre con el que lo llaman las sesiones.
+ARG TARGETARCH
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) rust=x86_64; \
+        kubectl=1e9045ec32bea85da43de85f0065358529ea7c7a152eca78154fba5b58c27d82; \
+        kustomize=cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61; \
+        uv=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9 ;; \
+      arm64) rust=aarch64; \
+        kubectl=c957eb8c4bea27a3bb35b269edd9082e27f027f7b76b20b5bf4afebc726c6d3e; \
+        kustomize=9867b76482cfc6d25b546abc1d2b5a32bd137505aba640649b4b378f64f6d68f; \
+        uv=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef ;; \
+      *) echo "arquitectura no soportada: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    cd /tmp; \
+    curl -fsSLo kubectl "https://dl.k8s.io/release/v1.36.2/bin/linux/$TARGETARCH/kubectl"; \
+    curl -fsSLo kustomize.tgz "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.3/kustomize_v5.8.3_linux_$TARGETARCH.tar.gz"; \
+    curl -fsSLo uv.tgz "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-$rust-unknown-linux-gnu.tar.gz"; \
+    printf '%s  %s\n' "$kubectl" kubectl "$kustomize" kustomize.tgz "$uv" uv.tgz | sha256sum -c -; \
+    install -m 0755 kubectl /usr/local/bin/kubectl; \
+    tar -xzf kustomize.tgz -C /usr/local/bin kustomize; \
+    tar -xzf uv.tgz -C /usr/local/bin --strip-components=1; \
+    rm kubectl kustomize.tgz uv.tgz; \
+    ln -s /opt/orca/bin/orca-ide /usr/local/bin/orca
+
+# Chromium sin pantalla y sus librerías, para que una sesión pruebe su propia interfaz en localhost.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN npm install -g --prefix /usr/local --omit=dev playwright@1.64.1 \
+    && playwright install --with-deps --only-shell chromium \
+    && rm -rf /var/lib/apt/lists/* /root/.npm
+
 ENV DISABLE_AUTOUPDATER=1 \
     FORCE_AUTOUPDATE_PLUGINS=1
 

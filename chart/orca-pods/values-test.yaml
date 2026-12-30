@@ -5,11 +5,11 @@
 image:
   daemon:
     # Imagen del servidor Orca que construye k8s-orca-pocharlies (su build.yml). INFRA-1884: imagen de prueba
-    # de la rama del fork (tag infra1884-prueba33, run 51451964674), solo para esta instancia.
-    repository: harbor.lan.e-dani.com/homelab/orca@sha256:719018a48c00366716b483f73c7442c623388fc60c0659c0832b142c12b9af6c
+    # de la rama del fork (tag infra1884-prueba41, run 51566448523), solo para esta instancia.
+    repository: harbor.lan.e-dani.com/homelab/orca@sha256:5467cc00b0931f82f81a52d6519af2e5159e870a667178b9656bf516aae5c3ce
   workspace:
-    # Imagen de este repo (su build.yml): run 51287459872 sobre a2f2614 (tag keep-9cd6f282f1de), amd64+arm64.
-    repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:9cd6f282f1de93d1fb44afd35cc827473e799a8cbcc41fa72ec279cfc986a5ef
+    # Imagen de este repo (su build.yml): run 51575414079 sobre 614c70f (tag keep-2b08ddee5cc0), amd64+arm64.
+    repository: harbor.lan.e-dani.com/homelab/orca-workspace@sha256:2b08ddee5cc0452974f5725d37b0a960a40a50fe9e869f14eb10e58624b0aaa0
   kubectl:
     downloadUrl: https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
   # Imagen oficial de Litestream 0.5.14 (digest leído con crane el 14-12).
@@ -41,10 +41,16 @@ daemon:
   statefulSetAnnotations:
     argocd.argoproj.io/sync-options: Replace=true
   homeSize: 40Gi
+  # INFRA-1884: cambiarlo reinicia el daemon de prueba (prueba de reinicio a medio crear).
+  podAnnotations:
+    orca-pods/reinicio-prueba: "1"
   # INFRA-1884: aquí no se monta la credencial cto; el chat nuevo de la app entra como qa (su cuenta Jira se llama como el rol).
   extraEnv:
     - name: ORCA_POD_CHAT_ROLE
       value: qa
+    # Aquí no hay activador: sin URL el ajuste del sueño cuenta como apagado. Los avisos fallan y se registran.
+    - name: ORCA_ACTIVADOR_URL
+      value: http://127.0.0.1:9
   # INFRA-1774 (decisión de Dani, 14-12): estado en disco local + S3 de OVH, sin PVC Longhorn.
   # Sembrado desde home-orca-pods-test-daemon-0 el 14-12 (23:32Z); el PVC queda Retain como vuelta
   # atrás y ya no se monta (cada montaje por la WAN tardaba ~10 min).
@@ -73,6 +79,8 @@ litellm:
   secretName: orca-pods-test-litellm
 
 workspace:
+  # INFRA-1884, prueba del sueño: plazo corto. Se cambia en caliente; 0 lo apaga.
+  sleepAfterSeconds: 240
   # local-path no impone el tamaño.
   pvcSize: 10Gi
   # INFRA-1871: atlantic como nodo por defecto (mismo camino que producción, #271): por nodeSelector a un

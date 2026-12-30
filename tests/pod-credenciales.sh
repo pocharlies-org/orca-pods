@@ -2,7 +2,7 @@
 # INFRA-1867: credencial Jira por rol en el pod (una sola cuenta, 0400, strict; sin rol ninguna; INFRA-1916: el de
 # cuenta maker monta además qa y architect),
 # rol/cuenta fijados al crear (no se reutilizan pod ni PVC de otro rol) y envoltorio de gh (token
-# de lectura para la puerta, de escritura solo para pr create/ready y la firma de un status del repo del pod).
+# de lectura para la puerta, de escritura solo para escribir en la PR, lanzar un workflow y la firma de un status del repo del pod).
 # Sin clúster: kubectl de mentira y renders de pod_manifest/pvc_manifest.
 set -uo pipefail
 # Dentro de un pod de sesión vienen puestas GIT_*, ORCA_PODS_*, REPO_* y JIRA_AGENT_IDENTITY, que cambian lo que hacen
@@ -27,6 +27,7 @@ case "$*" in
   *"get pod"*Ready*) if [ "${FAKE_POD_EXISTE:-}" = 1 ]; then printf '%s' "${FAKE_POD_READY:-True}"; else exit 1; fi;;
   *"get pod"*jira-role*) printf '%s' "${FAKE_POD_ROL:-}";;
   *"get pod"*jira-cuenta*) printf '%s' "${FAKE_POD_CUENTA:-}";;
+  *"get pod "*--ignore-not-found*) ;;
   *"get pod "*) [ "${FAKE_POD_EXISTE:-}" = 1 ] || exit 1;;
   *"get svc "*)
     if [ "${FAKE_SVC_API_ERR:-}" = 1 ]; then printf 'Unable to connect to the server: fake\n' >&2; exit 1; fi
@@ -131,6 +132,17 @@ check "pod Ready del mismo rol: se reutiliza" "$(reuse devops maker devops maker
 check "pod Ready de otro rol: falla con qué hacer" "$(reuse qa qa devops maker | grep -c 'el pod n1 es del rol devops (cuenta maker), no de qa (cuenta qa): ciérralo con orca-pod.sh cerrar')" 1
 check "pod Ready de rol y petición sin rol: falla" "$(reuse '' '' devops maker | grep -c 'del rol devops')" 1
 
+# B1: el volumen en otro nodo no salta la comprobación del rol.
+otro_nodo() { ( export ORCA_PODS_JIRA_ROLE=qa ORCA_PODS_JIRA_CUENTA=qa FAKE_PVC_EXISTE=1 FAKE_PVC_CLASS=local-path FAKE_PVC_ROL=devops FAKE_PVC_CUENTA=maker; . "$R/k8s-lib.sh"; es_clase_local() { return 0; }; pvc_preparar n1 ) 2>&1; }
+check "PVC local en otro nodo y de otro rol: falla antes de tocarlo" \
+  "$(otro_nodo | grep -c 'el PVC n1 es del rol devops') $(grep -c 'delete pvc n1' "$FAKE_LOG")" "1 0"
+
+# B3: lo que pide el proyecto tiene máximo.
+talla_de() { ( printf '{"resources":{"limits":{"memory":"%s"}}}' "$1" > "$T/talla.json"; . "$R/k8s-lib.sh"; STATE_FILE="$T/talla.json" ORCA_PODS_WS_MAX_MEMORY_LIMIT=16Gi; exec 1>&3; talla limits memory ORCA_PODS_WS_MEMORY_LIMIT ) 2>&1; }
+check "talla dentro del máximo" "$(talla_de 16Gi)" 16Gi
+check "talla por encima del máximo: se rechaza diciendo cuál es" \
+  "$(talla_de 17000Mi | grep -c 'resources.limits.memory=17000Mi: el máximo de esta instalación es 16Gi')" 1
+
 # Resume: la pareja rol/cuenta sale solo del Service (sobrevive al suspender en local-path).
 resume() { : > "$FAKE_LOG"; ( cd "$T/proyecto"; export FAKE_SVC_EXISTE="$1" FAKE_SVC_SIN_ANOT="${2:-0}" FAKE_SVC_ROL="${3:-}" FAKE_SVC_CUENTA="${4:-}" FAKE_PVC_EXISTE="${5:-0}" FAKE_PVC_CLASS="${6:-replicada}" FAKE_PVC_ROL="${7:-}" FAKE_PVC_CUENTA="${8:-}" FAKE_POD_EXISTE=0; printf '{"recipeResult":{"userData":{"resourceId":"n1"}}}' | bash "$R/k8s-resume.sh" ) 2>"$T/resume.err"; }
 echo '{"repoUrl":"https://g/r.git"}' > "$T/proyecto/scripts/orca-vm/k8s-state.json"
@@ -188,7 +200,8 @@ case "$cmd" in
           if grep -q 'orca-pods/jira-role:' "$f" && grep -q 'orca-pods/jira-cuenta:' "$f"; then
             rol="$(awk -F'"' '/orca-pods\/jira-role:/{print $2; exit}' "$f")"
             cnt="$(awk -F'"' '/orca-pods\/jira-cuenta:/{print $2; exit}' "$f")"
-            printf '{"metadata":{"annotations":{"orca-pods/jira-role":"%s","orca-pods/jira-cuenta":"%s"}}}\n' "$rol" "$cnt"
+            per="$(awk -F'"' '/orca-pods\/persona:/{print $2; exit}' "$f")"
+            printf '{"metadata":{"annotations":{"orca-pods/jira-role":"%s","orca-pods/jira-cuenta":"%s","orca-pods/persona":"%s"}}}\n' "$rol" "$cnt" "$per"
           else
             printf '{"metadata":{"annotations":{}}}\n'
           fi
@@ -202,7 +215,8 @@ case "$cmd" in
           *jira-cuenta*) awk -F'"' '/orca-pods\/jira-cuenta:/{print $2; exit}' "$f";;
         esac;;
       pod)
-        f="$FAKE_STATE/pod-$name.yaml"; [ -f "$f" ] || exit 1
+        f="$FAKE_STATE/pod-$name.yaml"
+        if [ ! -f "$f" ]; then [[ "$*" == *--ignore-not-found* ]] && exit 0; exit 1; fi
         case "$*" in
           *status.phase*) case "$name" in *-subir|*-reclamar|*-borrar) printf 'Succeeded';; *) printf 'Running';; esac;;
         esac;;
@@ -263,12 +277,25 @@ cp "$T/svc.bak" "$T/state/svc-$NAME.yaml"
 printf '%s' "$payload" | estado env ORCA_PODS_JIRA_ROLE=qa ORCA_PODS_JIRA_CUENTA=qa bash "$R/k8s-resume.sh" >/dev/null 2>"$T/state.err"; rc=$?
 check "local-path resume: sale 0 y monta roles/maker y strict" \
   "$rc $(grep -c 'roles/maker' "$T/state/pod-$NAME.yaml") $(grep -c 'JIRA_AGENT_IDENTITY' "$T/state/pod-$NAME.yaml")" "0 1 1"
+check "pod de ticket: sin la marca de persona" "$(grep -c 'ORCA_PODS_SESION_PERSONA' "$T/state/pod-$NAME.yaml")" 0
 check "local-path resume: PVC anotado devops/maker" \
   "$(grep -c 'orca-pods/jira-role: "devops"' "$T/state/pvc-$NAME.yaml") $(grep -c 'orca-pods/jira-cuenta: "maker"' "$T/state/pvc-$NAME.yaml")" "1 1"
 : > "$FAKE_LOG"
 printf '{"recipeResult":{"userData":{"resourceId":"n1"}}}' | ( cd "$T/proyecto"; export FAKE_SVC_EXISTE=1; bash "$R/k8s-destroy.sh" ) >/dev/null 2>&1
 check "destroy: el Service se borra al final" \
   "$(grep -oE 'delete (pod|pvc|svc) n1' "$FAKE_LOG" | tr '\n' ' ')" "delete pod n1 delete pvc n1 delete svc n1 "
+
+# El pod nacido del chat de una persona no lleva las variables del rol, y el Service lo recuerda.
+AJUSTES="$T/repo/.claude/settings.local.json"
+rm -rf "$T/state" "$AJUSTES"; mkdir -p "$T/state"
+estado env ORCA_PODS_JIRA_ROLE=cto ORCA_PODS_JIRA_CUENTA=cto ORCA_PODS_SESION_PERSONA=1 bash "$R/k8s-create.sh" >/dev/null 2>"$T/state.err"; rc=$?
+check "pod de persona: se crea sin las variables del rol" "$rc $(cat "$AJUSTES" 2>/dev/null | grep -cE 'COMPANY_|JIRA_')" "0 0"
+check "pod de persona: el contenedor orca lleva la marca" "$(grep -c 'name: ORCA_PODS_SESION_PERSONA' "$T/state/pod-$NAME.yaml")" 1
+printf '%s' "$payload" | estado bash "$R/k8s-suspend.sh" >/dev/null 2>"$T/state.err"
+printf '%s' "$payload" | estado bash "$R/k8s-resume.sh" >/dev/null 2>"$T/state.err"; rc=$?
+check "pod de persona: al despertar sigue sin ellas" \
+  "$rc $(cat "$AJUSTES" 2>/dev/null | grep -cE 'COMPANY_|JIRA_') $(grep -c 'orca-pods/persona: "true"' "$T/state/svc-$NAME.yaml")" "0 0 1"
+check "pod de persona: al despertar conserva la marca" "$(grep -c 'name: ORCA_PODS_SESION_PERSONA' "$T/state/pod-$NAME.yaml")" 1
 
 # Envoltorio de gh: copia en un dir con un gh.real de mentira que imprime el token recibido.
 mkdir -p "$T/gh"
@@ -285,6 +312,12 @@ check "gh pr checks: token de lectura" "$(ghw pr checks 7)" "pr checks lectura"
 check "gh pr create: token de escritura" "$(ghw pr create --draft --title x)" "pr create escritura"
 check "gh pr ready: token de escritura" "$(ghw pr ready 3)" "pr ready escritura"
 check "gh -R o/r pr create: token de escritura" "$(ghw -R o/r pr create --draft)" "-R o/r escritura"
+check "gh pr edit: token de escritura" "$(ghw pr edit 3 --title x)" "pr edit escritura"
+check "gh pr comment: token de escritura" "$(ghw pr comment 3 --body x)" "pr comment escritura"
+check "gh workflow run: token de escritura" "$(ghw workflow run build.yml)" "workflow run escritura"
+check "gh run rerun: token de escritura" "$(ghw run rerun 7)" "run rerun escritura"
+check "gh run view: token de lectura" "$(ghw run view 7)" "run view lectura"
+check "gh workflow view: token de lectura" "$(ghw workflow view build.yml)" "workflow view lectura"
 h=0123456789abcdef0123456789abcdef01234567
 ghf() { env -i PATH="$PATH" GIT_TOKEN_FILE="$T/read" GIT_WRITE_TOKEN_FILE="$T/write" GIT_WRITE_REPO=org/repo "$T/gh/gh" "$@" | awk '{print $NF}'; }
 check "gh api statuses del repo del pod: token de escritura" "$(ghf api "repos/org/repo/statuses/$h" --method POST -f state=success)" escritura
@@ -295,7 +328,9 @@ check "gh api statuses con cola tras el sha: lectura" "$(ghf api "repos/org/repo
 check "gh api con la ruta solo como valor de un campo: lectura" "$(ghf api repos/org/otro/issues -f "body=repos/org/repo/statuses/$h")" lectura
 check "gh api con la ruta que no es el primer argumento: lectura" "$(ghf api -X POST "repos/org/repo/statuses/$h")" lectura
 check "gh otro api: lectura" "$(ghf api "repos/org/repo/commits/$h/status")" lectura
-check "gh pr merge: lectura" "$(ghf pr merge 3)" lectura
+check "gh pr merge en un pod de ticket: lectura" "$(ghf pr merge 3)" lectura
+check "gh pr merge en el pod de una persona: escritura" \
+  "$(env -i PATH="$PATH" GIT_TOKEN_FILE="$T/read" GIT_WRITE_TOKEN_FILE="$T/write" ORCA_PODS_SESION_PERSONA=1 "$T/gh/gh" pr merge 3 | awk '{print $NF}')" escritura
 check "gh api statuses sin GIT_WRITE_REPO: lectura" "$(env -i PATH="$PATH" GIT_TOKEN_FILE="$T/read" GIT_WRITE_TOKEN_FILE="$T/write" "$T/gh/gh" api "repos//statuses/$h" | awk '{print $NF}')" lectura
 check "gh sin tokens: falla" "$(env -i PATH="$PATH" "$T/gh/gh" auth status >/dev/null 2>&1 && echo acepta || echo rechaza)" rechaza
 check "gh sin lectura, pr checks cae al de escritura" "$(env -i PATH="$PATH" GIT_WRITE_TOKEN_FILE="$T/write" "$T/gh/gh" pr checks 7)" "pr checks escritura"

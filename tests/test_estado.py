@@ -416,6 +416,38 @@ def prueba_dos_escritores():
     assert open(os.path.join(m.HOME, "a1"), "rb").read() == b"mas nuevo"
 
 
+def prueba_disco_conservado():
+    """INFRA-1884: un disco conservado despierta sin restaurar y solo sube si la copia sigue siendo suya."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1")
+    prefijo = "pods/workspaces/conservado"
+    casa(m, "conservado-a", prefijo)
+    m.ESCRITOR = "pod-dormido"
+    m.restaurar()
+    escribir(m.HOME, "repo/a", b"x")
+    m.subir_una_vez()
+    # Despierta con el mismo disco: no restaura y sigue subiendo como el dueño que era.
+    m.ESCRITOR = "pod-despertado"
+    m.restaurar()
+    escribir(m.HOME, "repo/b", b"y")
+    m.subir_una_vez()
+    assert set(rutas(prefijo)) >= {"repo/a", "repo/b"}, rutas(prefijo)
+    # Otro disco restauró la copia y la firmó (el nodo de este no respondía): el conservado ya no publica.
+    casa(m, "conservado-b", prefijo)
+    m.ESCRITOR = "pod-nuevo"
+    m.restaurar()
+    firmada = leer(prefijo)
+    casa(m, "conservado-a", prefijo)
+    m.ESCRITOR = "pod-otra-vez"
+    m.restaurar()
+    escribir(m.HOME, "repo/c", b"tarde")
+    try:
+        m.subir_una_vez()
+        raise AssertionError("un disco conservado pisó la copia de otro escritor")
+    except SystemExit as e:
+        assert "es de otro escritor" in str(e), e
+    assert leer(prefijo) == firmada
+
+
 def disco_fijo(prefijo, copias=None):
     """INFRA-1915: un disco que ya restauró `prefijo`, con un cambio suyo posterior. Devuelve el módulo y el home."""
     m = cargar()
@@ -516,6 +548,50 @@ def prueba_lease_ajeno():
             assert objetos["/b/ajeno/ficheros.lock"] == suyo
         else:
             raise AssertionError("ha pisado el lease de otro: {}".format(lectura))
+
+
+def prueba_lease_sin_respuesta():
+    """INFRA-1884: una respuesta perdida tras escribir no tumba el `subir` de una vez; con el lease de otro no se reintenta."""
+    m = cargar()
+    casa(m, "perdida", "perdida")
+    m.LEASE_INTENTOS, m.LEASE_ESPERA = 3, 0
+    pedir, vistos = m._pedir, []
+
+    def pierde(url, args=()):
+        respuesta = pedir(url, args)
+        vistos.append("PUT" if "PUT" in args else "GET")
+        if vistos == ["GET", "PUT"]:
+            raise m.SinRespuesta("S3: respuesta perdida")
+        return respuesta
+
+    m._pedir = pierde
+    m.tomar_lease()
+    assert vistos == ["GET", "PUT", "GET", "PUT"]
+    assert json.loads(objetos["/b/perdida/ficheros.lock"][0])["escritor"] == m.ESCRITOR
+    objetos["/b/perdida/ficheros.lock"] = (json.dumps({"escritor": "otro", "caduca": time.time() + 60}).encode(), '"suyo"')
+    vistos.clear()
+    try:
+        m.tomar_lease()
+    except RuntimeError:
+        assert vistos == ["GET"]
+    else:
+        raise AssertionError("ha pisado el lease de otro")
+
+
+def prueba_lease_sin_soltar():
+    """INFRA-1884: con la copia ya subida, no poder soltar el lease no tumba el `subir`."""
+    m = cargar()
+    casa(m, "sinsoltar", "sinsoltar")
+    tomar = m.tomar_lease
+
+    def sin_soltar(ttl=None):
+        if ttl == 0:
+            raise m.SinRespuesta("S3: sin respuesta al soltar")
+        return tomar(ttl)
+
+    m.tomar_lease = sin_soltar
+    m.subir_una_vez()
+    assert leer("sinsoltar")["base"] is not None, "no publicó la copia"
 
 
 def prueba_anexado():
@@ -699,7 +775,7 @@ def prueba_copia_hostil():
         m.restaurar()
         tiene = arbol(m.HOME)
         # `salida` y `dir` eran enlaces: escribir bajo ellos los convierte en carpetas de verdad.
-        assert set(tiene) == {"bien", "carpeta", "dir", "dir/f", "salida"}, sorted(tiene)
+        assert set(tiene) == {"bien", "carpeta", "dir", "dir/f", "salida"} | ({"arriba"} if m.WORKSPACE else set()), sorted(tiene)
         assert open(m.LISTA_DB).read() == "bien.db\n", open(m.LISTA_DB).read()
         assert open(os.path.join(ajeno, "f"), "rb").read() == b"intacto"
         assert open(os.path.join(TMP, "vecino.txt"), "rb").read() == b"intacto"
@@ -1373,6 +1449,67 @@ def prueba_enlace_hostil():
     os.mkfifo(os.path.join(home, "tuberia"))
     m.empaquetar(tar, [(rel, "1:10:1:1", 0, 10, 10, None) for rel in ("a/environ", "tuberia")])
     assert not tarfile.open(tar).getnames()
+
+
+def prueba_enlaces_fuera():
+    """INFRA-1884: en un workspace, los enlaces que salen del home vuelven (un venv los lleva) y nada se escribe,
+    borra ni cambia de permisos a través de ellos; en un daemon se siguen ignorando."""
+    m = cargar(ESTADO_MODO_WORKSPACE="1")
+    fuera = os.path.join(TMP, "ajeno-enlaces")
+    escribir(fuera, "f", b"intacto")
+    os.chmod(fuera, 0o755)
+    casa(m, "enlaces", "enlaces")
+
+    def parte(*entradas):
+        b = io.BytesIO()
+        with tarfile.open(fileobj=b, mode="w:gz") as t:
+            for nombre, tipo, dato, modo in entradas:
+                info = tarfile.TarInfo(nombre)
+                info.type, info.mode = tipo, modo
+                if tipo == tarfile.REGTYPE:
+                    info.size = len(dato)
+                    t.addfile(info, io.BytesIO(dato))
+                else:
+                    info.linkname = dato
+                    t.addfile(info)
+        return b.getvalue()
+
+    F, D, S = tarfile.REGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE
+    base = parte(
+        ("x", S, fuera, 0o777), ("x/fichero", F, b"a traves", 0o600),
+        ("venv", D, "", 0o500), ("venv/python3", S, sys.executable, 0o777),
+        ("venv/python", S, "python3", 0o777), ("solo", S, fuera, 0o777),
+        ("modo", D, "", 0o500), ("borrado", S, fuera, 0o777),
+    )
+    delta = parte(
+        (".orca-pods-estado/borrados.json", F, json.dumps(["borrado", "solo/f"]).encode(), 0o600),
+        ("modo", S, fuera, 0o777), ("solo/otro", S, "/etc", 0o777),
+    )
+    for n, datos in (("b", base), ("d", delta)):
+        objetos["/b/enlaces/objetos/g/" + n] = (datos, '"x"')
+    objetos["/b/enlaces/manifiesto.json"] = (json.dumps({
+        "version": 1, "escritor": "otro", "base": [["objetos/g/b", 1]], "deltas": [["objetos/g/d", 1]],
+        "dbs": []}).encode(), '"y"')
+    m.restaurar()
+
+    home = m.HOME
+    assert os.listdir(fuera) == ["f"] and open(os.path.join(fuera, "f"), "rb").read() == b"intacto"
+    assert stat.S_IMODE(os.stat(fuera).st_mode) == 0o755
+    assert open(os.path.join(home, "x/fichero"), "rb").read() == b"a traves" and not os.path.islink(home + "/x")
+    assert not os.path.lexists(os.path.join(home, "borrado"))
+    assert os.readlink(os.path.join(home, "modo")) == fuera
+    # `solo` pasó a ser carpeta en el delta: su enlace pendiente no la pisa.
+    assert not os.path.islink(home + "/solo") and os.readlink(home + "/solo/otro") == "/etc"
+    assert subprocess.check_output([os.path.join(home, "venv/python"), "-c", "print(1)"]).strip() == b"1"
+    os.chmod(os.path.join(home, "venv"), 0o700)
+    shutil.rmtree(home)
+
+    daemon = cargar()
+    casa(daemon, "enlaces", "enlaces")
+    daemon.restaurar()
+    assert not os.path.lexists(os.path.join(daemon.HOME, "venv/python3"))
+    os.chmod(os.path.join(daemon.HOME, "venv"), 0o700)
+    shutil.rmtree(daemon.HOME)
 
 
 def prueba_fotos():

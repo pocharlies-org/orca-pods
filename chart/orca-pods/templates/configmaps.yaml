@@ -90,6 +90,10 @@ data:
     ORCA_PODS_WS_MEMORY={{ .Values.workspace.resources.requests.memory | quote }}
     ORCA_PODS_WS_MEMORY_LIMIT={{ .Values.workspace.resources.limits.memory | quote }}
     ORCA_PODS_WS_CPU_LIMIT={{ .Values.workspace.resources.limits.cpu | default "" | quote }}
+    ORCA_PODS_WS_MAX_CPU={{ .Values.workspace.maxResources.requests.cpu | quote }}
+    ORCA_PODS_WS_MAX_MEMORY={{ .Values.workspace.maxResources.requests.memory | quote }}
+    ORCA_PODS_WS_MAX_CPU_LIMIT={{ .Values.workspace.maxResources.limits.cpu | quote }}
+    ORCA_PODS_WS_MAX_MEMORY_LIMIT={{ .Values.workspace.maxResources.limits.memory | quote }}
     ORCA_PODS_PRIORITY_CLASS={{ .Values.workspace.priorityClassName | default "" | quote }}
     {{- /* INFRA-1871: nodos locales (workspace.localNodes) -> "nodo|clase" o "nodo|clase|taint" (el taint es opcional y sin default), separados por espacios; tope por nodo. */}}
     {{- $nodosLocales := list }}
@@ -142,6 +146,7 @@ data:
     ORCA_PODS_HINDSIGHT_SECRET_KEY={{ .Values.hindsight.secretKey | quote }}
     ORCA_PODS_HINDSIGHT_CA_CM={{ if .Values.hindsight.caBundle }}{{ .Release.Name }}-hindsight-ca{{ end }}
     ORCA_PODS_ACTIVADOR_URL={{ .Values.activador.url | quote }}
+    ORCA_PODS_SLEEP_AFTER_SECONDS={{ .Values.workspace.sleepAfterSeconds | int }}
     ORCA_PODS_PANEL_URL={{ .Values.panel.url | quote }}
     ORCA_PODS_PANEL_TOKEN_FILE={{ .Values.panel.tokenFile | quote }}
     ORCA_PODS_HARNESS_SETUP_REPO={{ .Values.harness.setup.repoUrl | quote }}

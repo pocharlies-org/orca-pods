@@ -26,6 +26,7 @@ case "$*" in
   *configmap*) printf '%s' "${FAKE_DESIRED:-}";;
   *"get node "*) printf True;;
   *"get pods"*) if [ -n "${FAKE_PODS:-}" ]; then printf '%s' "$FAKE_PODS"; else printf '{"items":[]}'; fi;;
+  *"get svc"*orca-pods/creando*) printf '%s' "${FAKE_CREANDO:-}";;
   *"get svc"*) printf '%s' "${FAKE_SVC:-}";;
   *"get pvc"*metadata.name*) if [ -n "${FAKE_PVC_CLASS:-}" ] || [ -n "${FAKE_PVC_NODE:-}" ] || [ -n "${FAKE_PVC_ROL:-}" ] || [ -n "${FAKE_PVC_CUENTA:-}" ]; then printf 'n1'; fi;;
   *"get pvc"*storageClassName*) [ -n "${FAKE_PVC_CLASS:-}" ] || exit 1; printf '%s' "$FAKE_PVC_CLASS";;
@@ -39,8 +40,10 @@ case "$*" in
   *"apply -f -"*) cat >> "$FAKE_LOG";;
   *recipe.json*) printf '{"pairingCode":"orca://pair?code=x","projectRoot":"/home/orca/repo"}\n';;
   *"wait "*PodScheduled*) [ -z "${FAKE_SIN_SITIO:-}" ] || exit 1 ;;
+  *"wait "*Initialized*) [ -z "${FAKE_NO_ARRANCA:-}" ] || exit 1 ;;
   *"wait "*|*"wait -n"*) ;;
   *"delete pod "*|*"logs "*) ;;
+  *"annotate service "*) [ "${FAKE_ANNOTATE_ERR:-}" != 1 ] || exit 1 ;;
 esac
 K
 chmod +x "$T/bin/kubectl"
@@ -311,6 +314,30 @@ check "sin sitio en una apertura nueva: retira pod, Service y PVC" "$(retirado)"
 FAKE_PVC_CLASS=local-path FAKE_PVC_NODE=sauvage FAKE_SVC="" crea; rc=$?
 check "sin sitio con un volumen que ya había: solo retira el pod" \
   "$([ $rc -ne 0 ] && echo rechaza) $(retirado)" "rechaza delete pod;"
+
+
+# INFRA-1884: un create cortado por el reinicio del daemon se retoma; si vuelve a fallar no deja restos.
+export FAKE_SIN_SITIO=''
+FAKE_SVC="" crea
+check "apertura nueva: el Service se marca y la marca se quita al terminar" \
+  "$(grep -c 'orca-pods/creando: "true"' "$FAKE_LOG") $(grep -c 'annotate service orca-k8s-n1 orca-pods/creando-' "$FAKE_LOG")" "1 1"
+ORCA_PODS_RETOMA=1 FAKE_NO_ARRANCA=1 FAKE_SVC="" crea; rc=$?
+check "retomar un create que falla: retira pod, Service y PVC" "$([ $rc -ne 0 ] && echo falla) $(retirado)" "falla delete pod;delete service,pvc;"
+MARCADO='{"metadata":{"annotations":{"orca-pods/jira-role":"","orca-pods/jira-cuenta":""}}}'
+ORCA_PODS_RETOMA=1 FAKE_NO_ARRANCA=1 FAKE_SVC="$MARCADO" FAKE_CREANDO=true crea; rc=$?
+check "retomar con el Service marcado: retira lo que creó el primer intento" "$([ $rc -ne 0 ] && echo falla) $(retirado)" "falla delete pod;delete service,pvc;"
+ORCA_PODS_RETOMA=1 FAKE_NO_ARRANCA=1 FAKE_SVC="$MARCADO" crea; rc=$?
+check "retomar sin marca: no destruye nada" "$([ $rc -ne 0 ] && echo falla) $(retirado)" "falla "
+FAKE_PVC_CLASS=local-path FAKE_PVC_NODE=sauvage ORCA_PODS_RETOMA=1 FAKE_NO_ARRANCA=1 FAKE_SVC="" crea; rc=$?
+check "retomar sobre un PVC que ya tenía datos: ni lo borra ni marca el Service" \
+  "$([ $rc -ne 0 ] && echo falla) $(retirado) $(grep -c 'orca-pods/creando: "true"' "$FAKE_LOG")" "falla  0"
+FAKE_NO_ARRANCA=1 FAKE_SVC="" crea; rc=$?
+check "un fallo sin retomar conserva lo creado para reintentar" "$([ $rc -ne 0 ] && echo falla) $(retirado)" "falla "
+FAKE_ANNOTATE_ERR=1 FAKE_SVC="" crea; rc=$?
+check "si falla quitar la marca al final: conserva lo creado" "$([ $rc -ne 0 ] && echo falla) $(retirado)" "falla "
+FAKE_SVC="$MARCADO" FAKE_CREANDO=true crea; rc=$?
+check "el reintento termina y quita la marca" \
+  "$rc $(grep -c 'annotate service orca-k8s-n1 orca-pods/creando-' "$FAKE_LOG")" "0 1"
 
 echo "failures: $bad"
 exit $((bad > 0))

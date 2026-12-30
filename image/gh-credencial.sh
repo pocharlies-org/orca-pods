@@ -3,7 +3,9 @@
 # el binario real en gh.real de la misma carpeta. Lee el token del fichero del Secret montado en cada
 # uso (nunca en env general del pod, argv, .git/config ni PVC) y se lo pasa solo al proceso hijo de gh.
 # Por defecto usa el token de lectura (GIT_TOKEN_FILE: auth status, pr checks, pr view, company-aprobar
-# estado); para crear o marcar lista la PR, el de escritura (GIT_WRITE_TOKEN_FILE), que no lee checks.
+# estado); para crear, editar, comentar o marcar lista la PR y para lanzar o repetir un workflow, el de
+# escritura (GIT_WRITE_TOKEN_FILE), que no lee checks. `pr merge`, solo en el pod del chat de una persona
+# (ORCA_PODS_SESION_PERSONA=1).
 # INFRA-1916: también el de escritura para poner un status (la firma de company-aprobar) en el repo del
 # pod, y solo con la forma exacta `gh api repos/$GIT_WRITE_REPO/statuses/<sha> …`.
 set -euo pipefail
@@ -20,7 +22,12 @@ done
 lectura="${GIT_TOKEN_FILE:-}"
 escritura="${GIT_WRITE_TOKEN_FILE:-}"
 sha="${2:-}"; sha="${sha##*/}"
-if [ "$cmd $sub" = "pr create" ] || [ "$cmd $sub" = "pr ready" ] || {
+escribe=0
+case "$cmd $sub" in
+  "pr create"|"pr ready"|"pr edit"|"pr comment"|"workflow run"|"run rerun") escribe=1 ;;
+  "pr merge") if [ "${ORCA_PODS_SESION_PERSONA:-}" = 1 ]; then escribe=1; fi ;;
+esac
+if [ "$escribe" = 1 ] || {
   [ "${1:-}" = api ] && [ -n "${GIT_WRITE_REPO:-}" ] && [[ "$sha" =~ ^[0-9a-fA-F]{40}$ ]] &&
     [ "${2:-}" = "repos/$GIT_WRITE_REPO/statuses/$sha" ]
 }; then
