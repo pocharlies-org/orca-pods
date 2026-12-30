@@ -13,7 +13,7 @@ Orca en Kubernetes por pods, instalable y portable (nace en INFRA-1748). Tres pa
    (`extraKnownMarketplaces`) y activa el plugin (`enabledPlugins`); Claude Code lo instala al
    arrancar la sesión. El plugin es otro repo (p. ej. Charlies harness). En producción el
    marketplace y `harness.setup.ref` van atados a la misma ref inmutable (commit o etiqueta) y
-   `autoUpdate` no está activo (INFRA-1868): la guarda solo cambia con un despliegue.
+   `autoUpdate` no está activo (INFRA-1868): el harness solo cambia con un despliegue.
 
 Nada del clúster queda fijo en las plantillas: clase de almacenamiento, nodeSelector, imágenes,
 marketplace, URL de LiteLLM y nombres de secretos entran por values. La CI lo comprueba.

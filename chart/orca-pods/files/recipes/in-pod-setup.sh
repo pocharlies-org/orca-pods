@@ -56,12 +56,13 @@ no_arranca() {
   exit 1
 }
 if [ -n "${ORCA_PODS_ROL:-}" ]; then
-  esperada="$(python3 -I - "$HOME/.claude/plugins/installed_plugins.json" "$ORCA_PODS_ROL" <<'PY'
+  esperada="$(python3 -I - "$HOME/.claude/plugins/known_marketplaces.json" "$ORCA_PODS_ROL" <<'PY'
 import json, sys
 
 with open(sys.argv[1]) as f:
-    plugin = json.load(f)["plugins"]["harness@charlies-harness"][0]["installPath"]
-sys.path.insert(0, plugin + "/bin")
+    clon = json.load(f)["charlies-harness"]["installLocation"]
+# SC-9052: el plugin no lleva programas, están en `bin/` de su repo; una ref anterior los tiene en `plugin/bin/`
+sys.path[:0] = [clon + "/bin", clon + "/plugin/bin"]
 import registro_roles
 
 print(registro_roles.cuentas().get(sys.argv[2], ""))
@@ -77,8 +78,8 @@ claude_json="$HOME/.claude.json"
 jq --arg d "$HOME/repo" '.hasCompletedOnboarding = true | .projects[$d].hasTrustDialogAccepted = true' \
   "$claude_json" >"$claude_json.tmp"
 mv "$claude_json.tmp" "$claude_json"
-# Los workers arrancan con --dangerously-skip-permissions y el aviso los pararía. Solo con harness (dictamen de
-# security, INFRA-1835): su guarda PreToolUse es el freno en ese modo y ya está instalada aquí arriba.
+# Los workers arrancan con --dangerously-skip-permissions y el aviso los pararía. Solo con harness (INFRA-1835). Desde
+# SC-9052 (Dani 30-12) el harness no lleva guarda: en ese modo nada juzga una llamada; el límite es lo que el pod monta.
 if [ -n "${HARNESS_SETUP_REPO:-}" ]; then
   settings="$HOME/.claude/settings.json"
   mkdir -p "$HOME/.claude"
