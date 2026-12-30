@@ -276,7 +276,7 @@ nada. Con rol, `in-pod-setup.sh` no arranca Orca si la cuenta no es la que `regi
 instalado en el pod da a ese rol, o si el registro no se puede leer (INFRA-1884). La excepción es `jira.extraAccounts` (INFRA-1916): el pod de una cuenta monta además las de su lista, cada
 una en su volumen y solo en el contenedor de la sesión. En la casa, `maker: [qa, architect]`, para que su sesión
 lance a qa y architect y cada uno suba su dictamen con su cuenta; la admisión del clúster no admite otra. El maker
-puede, saltándose la guarda, leer esos tokens (riesgo aceptado por security: son solo de Jira). Las anotaciones `orca-pods/jira-role` y `orca-pods/jira-cuenta` del Service (siempre, vacías si no
+puede leer esos tokens (riesgo aceptado por security: son solo de Jira). Las anotaciones `orca-pods/jira-role` y `orca-pods/jira-cuenta` del Service (siempre, vacías si no
 hay rol), del PVC y del pod fijan la pareja al crear: reutilizar un pod, PVC o Service con otro rol (o sin
 rol) falla; el Service es lo único que sobrevive al suspender un workspace local-path, así que
 `k8s-resume.sh` toma de él la pareja y falla si falta o no lleva las anotaciones, y `k8s-destroy.sh` borra el
