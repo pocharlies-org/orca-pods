@@ -79,12 +79,14 @@ un pod por workspace»).
     por defecto) y `ESTADO_RESTAURAR_HILOS` (`daemon.state.restoreThreads`, 1 por defecto). La receta pasa los
     mismos límites (`ESTADO_RESTAURAR_HILOS=1` y 512 Mi) al init `restaurar` de un workspace.
   - **Un solo escritor.** En el caso normal lo garantiza el StatefulSet de una réplica (el pod nuevo no se crea hasta
-    que el viejo termina). Para el `--force` sobre un nodo vivo: un lease por clave, el `lock.json` de Litestream
-    (0.5.14, TTL 30 s, `If-None-Match: *` para tomarlo, `If-Match` para renovarlo) para cada base y el mismo mecanismo
-    en `<prefijo>/ficheros.lock` para lo demás: `estado.py` no sube sin él, lo renueva cada 10 s mientras dura un PUT,
-    lo deja caducar si está ocioso y lo suelta tras la subida del SIGTERM. Además el manifiesto lleva el nombre de su
-    escritor y se cambia con `If-Match`: el pod nuevo lo firma antes de restaurar, y al viejo le falla la escritura
-    siguiente y sale con error. El prefijo (por defecto el nombre del release) es único por daemon.
+    que el viejo termina). Para el `--force` sobre un nodo vivo: el fence real es el del tar, `<prefijo>/ficheros.lock`
+    (TTL 30 s, `If-None-Match: *` para tomarlo, `If-Match` para renovarlo): `estado.py` no sube sin él, lo renueva
+    cada 10 s mientras dura un PUT, lo deja caducar si está ocioso y lo suelta tras la subida del SIGTERM. Además el
+    manifiesto lleva el nombre de su escritor y se cambia con `If-Match`: el pod nuevo lo firma antes de restaurar, y
+    al viejo le falla la escritura siguiente y sale con error. `litestream replicate` 0.5.14 no toma el `lock.json` que
+    suponía la spec (medido el 29-12-2026 en `orca-pods-test`: ni `lock.json` ni líneas de lease en 7.075 líneas de
+    log; INFRA-1774 A7); el fence de las SQLite es INFRA-2408. El prefijo (por defecto el nombre del release) es único
+    por daemon.
   - **Techo.** `daemon.state.s3.maxBytes` (obligatorio en modo s3, sin default) es el de la suma de las partes: una
     copia mayor no se publica y el vigilante sale con error.
   - **Retención.** Litestream guarda un snapshot diario y 14 días de historial; `estado.py`, solo la copia actual,
