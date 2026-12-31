@@ -79,12 +79,17 @@ un pod por workspace»).
     por defecto) y `ESTADO_RESTAURAR_HILOS` (`daemon.state.restoreThreads`, 1 por defecto). La receta pasa los
     mismos límites (`ESTADO_RESTAURAR_HILOS=1` y 512 Mi) al init `restaurar` de un workspace.
   - **Un solo escritor.** En el caso normal lo garantiza el StatefulSet de una réplica (el pod nuevo no se crea hasta
-    que el viejo termina). Para el `--force` sobre un nodo vivo: un lease por clave, el `lock.json` de Litestream
-    (0.5.14, TTL 30 s, `If-None-Match: *` para tomarlo, `If-Match` para renovarlo) para cada base y el mismo mecanismo
-    en `<prefijo>/ficheros.lock` para lo demás: `estado.py` no sube sin él, lo renueva cada 10 s mientras dura un PUT,
-    lo deja caducar si está ocioso y lo suelta tras la subida del SIGTERM. Además el manifiesto lleva el nombre de su
-    escritor y se cambia con `If-Match`: el pod nuevo lo firma antes de restaurar, y al viejo le falla la escritura
-    siguiente y sale con error. El prefijo (por defecto el nombre del release) es único por daemon.
+    que el viejo termina). Para el `--force` sobre un nodo vivo, el fence real es el lease `<prefijo>/ficheros.lock`
+    (TTL 30 s, `If-None-Match: *` para tomarlo, `If-Match` para renovarlo) y el manifiesto, que lleva el nombre de su
+    escritor y se cambia con `If-Match`; el pod nuevo lo firma antes de restaurar. El `lock.json` de cada base
+    (`litestream replicate` 0.5.14) no lo toma `estado.py`: el dueño de `ficheros.lock` y del manifiesto es también
+    el único dueño de los Litestream hijos. `vigilar` toma `ficheros.lock` y comprueba que el manifiesto es suyo
+    antes de arrancar Litestream (si el lease es de otro espera a que caduque o lo suelte); mientras Litestream vive
+    renueva el lease cada 10 s y comprueba el manifiesto, y si el lease falla o el manifiesto ya es de otro termina
+    `Replica` e `Intermedia` y sale con error, sin reintentar. Lo renueva también durante cada PUT, lo deja caducar
+    si no hay Litestream y está ocioso, y lo suelta tras la subida del SIGTERM. Al vigilante viejo le falla la
+    escritura siguiente (o la comprobación del fence) y sale con error. El prefijo (por defecto el nombre del
+    release) es único por daemon.
   - **Techo.** `daemon.state.s3.maxBytes` (obligatorio en modo s3, sin default) es el de la suma de las partes: una
     copia mayor no se publica y el vigilante sale con error.
   - **Retención.** Litestream guarda un snapshot diario y 14 días de historial; `estado.py`, solo la copia actual,

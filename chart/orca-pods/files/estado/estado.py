@@ -34,9 +34,13 @@ cuenta. Cuando los deltas pesan demasiado, un proceso aparte hace otra base sin 
 En modo workspace (INFRA-1903) no hay Litestream: cada SQLite va en las partes como una foto coherente (API de backup de
 SQLite), sin sus -wal, -shm y -journal.
 
-Un solo escritor: se publica con el lease `<prefijo>/ficheros.lock` (If-None-Match / If-Match, como el
-`lock.json` de Litestream), renovado mientras dura cada subida. El manifiesto se escribe además con If-Match, y
-`restaurar` lo firma antes de leerlo: un vigilante anterior que siga vivo ya no puede publicar y sale con error.
+Un solo escritor: el fence real es el lease `<prefijo>/ficheros.lock` (If-None-Match / If-Match; el `lock.json`
+de `litestream replicate` 0.5.14 no lo toma este script) y el manifiesto, que se escribe con If-Match y lleva el
+nombre de su escritor. El dueño del lease y del manifiesto es el único dueño de Litestream: `vigilar` toma el
+lease y comprueba que el manifiesto es suyo antes de arrancar Litestream (si el lease es de otro espera a que
+caduque o lo suelte), lo renueva y comprueba el manifiesto mientras Litestream vive, y si el lease falla o el
+manifiesto ya es de otro termina `Replica` e `Intermedia` y sale con error. `restaurar` firma el manifiesto antes
+de leerlo: un vigilante anterior que siga vivo ya no puede publicar y sale con error.
 Una copia mayor que ESTADO_MAX_BYTES no se publica y el vigilante sale con error.
 Con ESTADO_SOLO (INFRA-1923) la copia es una lista cerrada de rutas del home.
 
@@ -729,12 +733,16 @@ def _condicion(etag):
     return ["-H", "If-Match: " + etag if etag else "If-None-Match: *"]
 
 
+class EscritorPerdido(RuntimeError):
+    """Otro escritor tiene el lease o la copia: este vigilante ya no es el dueño (no se reintenta)."""
+
+
 _renovado = float("-inf")  # instante de la última renovación del lease
 
 
 def tomar_lease(ttl=None):
-    """Toma o renueva el lease de la copia para `ttl` segundos (LEASE_TTL; 0 lo suelta). RuntimeError si
-    otro escritor lo tiene vigente o lo cambia entre la lectura y la escritura."""
+    """Toma o renueva el lease de la copia para `ttl` segundos (LEASE_TTL; 0 lo suelta). EscritorPerdido si
+    otro escritor lo tiene vigente o lo cambia entre la lectura y la escritura; RuntimeError si S3 falla."""
     global _renovado
     ttl, instante = LEASE_TTL if ttl is None else ttl, time.monotonic()
     limite = ["--max-time", str(LEASE_PETICION)]
@@ -745,15 +753,19 @@ def tomar_lease(ttl=None):
         except ValueError:
             actual = {}  # ilegible = caducado: se pisa con If-Match
         if actual.get("escritor") != ESCRITOR and actual.get("caduca", 0) > time.time():
-            raise RuntimeError("lease de la copia en manos de {} (caduca en {:.0f} s): no subo".format(
+            if ttl == 0:
+                return  # ya no es nuestro: soltarlo no se lo quita a quien lo tiene
+            e = EscritorPerdido("lease de la copia en manos de {} (caduca en {:.0f} s): no subo".format(
                 actual.get("escritor"), actual["caduca"] - time.time()))
+            e.caduca = actual["caduca"]
+            raise e
     elif codigo != 404:
         raise RuntimeError("lease de la copia: lectura con HTTP {}".format(codigo))
     nuevo = json.dumps({"escritor": ESCRITOR, "caduca": time.time() + ttl})
     codigo, _, _ = _pedir(_url(LEASE), limite + ["-X", "PUT", "-H", "Content-Type: application/json",
                                                  "--data-binary", nuevo] + _condicion(codigo == 200 and etag))
     if codigo in (409, 412):
-        raise RuntimeError("lease de la copia: otro escritor lo tomó a la vez (HTTP {}): no subo".format(codigo))
+        raise EscritorPerdido("lease de la copia: otro escritor lo tomó a la vez (HTTP {}): no subo".format(codigo))
     if codigo != 200:
         raise RuntimeError("lease de la copia: escritura con HTTP {}".format(codigo))
     _renovado = instante
@@ -763,6 +775,51 @@ def mantener_lease():
     """Renueva el lease si le toca: para los bucles que esperan una subida larga."""
     if time.monotonic() - _renovado >= LEASE_TTL / 3:
         tomar_lease()
+
+
+def revisar_fence():
+    """EscritorPerdido si el manifiesto de S3 ya no es de ESCRITOR; RuntimeError si S3 no contesta."""
+    m, _ = leer_manifiesto()
+    if m and m["escritor"] != ESCRITOR:
+        raise EscritorPerdido("la copia de S3 ya es de otro escritor ({}): este home deja de subir".format(m["escritor"]))
+
+
+def tomar_fence(fin):
+    """Toma el lease de la copia y comprueba que el manifiesto es de ESCRITOR. Si el lease es de otro escritor
+    espera a que caduque (TTL) o lo suelte; False si llega el SIGTERM mientras espera, error si la copia es de otro."""
+    while True:
+        try:
+            m, _ = leer_manifiesto()
+            if m and m["escritor"] != ESCRITOR:
+                sys.exit("estado: la copia de S3 es de otro escritor ({}): este home no sube".format(m["escritor"]))
+            tomar_lease()
+            m, _ = leer_manifiesto()
+            if m and m["escritor"] != ESCRITOR:
+                sys.exit("estado: la copia de S3 es de otro escritor ({}): este home no sube".format(m["escritor"]))
+            return True
+        except EscritorPerdido as e:
+            try:
+                m, _ = leer_manifiesto()
+            except RuntimeError:
+                m = None
+            if m and m["escritor"] != ESCRITOR:
+                sys.exit("estado: la copia de S3 es de otro escritor ({}): este home no sube".format(m["escritor"]))
+            aviso("{}; espero a que caduque o lo suelte".format(e))
+            espera = max(0.0, min(getattr(e, "caduca", 0.0) - time.time(), 1.0)) or 0.5
+            if select.select([fin], [], [], espera)[0]:
+                return False
+        except RuntimeError as e:  # S3 caído: se reintenta
+            aviso(str(e))
+            if select.select([fin], [], [], ESPERA_RAFAGA)[0]:
+                return False
+
+
+def soltar_lease():
+    """Suelta el lease si es nuestro: el pod siguiente sube sin esperar al TTL."""
+    try:
+        tomar_lease(0)
+    except RuntimeError as e:
+        aviso(str(e))
 
 
 def subir(fichero, objeto, renovar=None):
@@ -1519,6 +1576,7 @@ class Copia:
             borrados = []  # la primera copia no tiene nada debajo
         copias = self.copias()
         if registros or borrados or self.base or not self.m or dbs != m["dbs"] or copias != (m.get("copias") or {}):
+            revisar_fence()
             tomar_lease()
             with tempfile.TemporaryDirectory() as tmp:
                 tar = os.path.join(tmp, "p.tar.gz")
@@ -1553,7 +1611,7 @@ class Copia:
             # O una escritura nuestra que sí llegó aunque su respuesta se perdiera, o la copia ya es de otro.
             actual, self.etag = leer_manifiesto()
             if not actual or actual["escritor"] != ESCRITOR:
-                sys.exit("estado: la copia de S3 ya es de otro escritor: este home deja de subir")
+                raise EscritorPerdido("la copia de S3 ya es de otro escritor: este home deja de subir")
 
     def renovar_base(self):
         """Empieza otra base si los deltas ya pesan demasiado."""
@@ -1645,6 +1703,10 @@ class Replica:
 
     def fds(self):
         return ([self.pidfd] if self.proc else []) + self.intermedia.fds()
+
+    def replicando(self):
+        """Hay Litestream (o bases que lo piden): mientras tanto se sostiene el lease y se mira el manifiesto."""
+        return bool(self.proc or self.dbs or self.intermedia.proc or self.intermedia.carpetas)
 
     def atender(self, listo):
         if self.proc and self.pidfd in listo:
@@ -1857,23 +1919,33 @@ def vigilar():
         if LITESTREAM and not UMBRAL_COPIA and (copia.m or {}).get("copias"):
             sys.exit("estado: el manifiesto lleva bases en copia intermedia y daemon.state.intermediate.thresholdBytes "
                      "es 0: no arranco (se abrirían en directo)")
-        replica.poner(sorted(copia.cambios.dbs), copia.copias())
-        atender(fin, copia, replica)
-        replica.terminar()  # a la vez que el último delta: el grace es uno para los dos
-        despedir(copia)
-        replica.esperar()
+        if not tomar_fence(fin):  # el dueño del lease y del manifiesto es el único dueño de Litestream
+            return
         try:
-            tomar_lease(0)  # soltarlo: el pod siguiente sube sin esperar al TTL
-        except RuntimeError as e:
-            aviso(str(e))
+            replica.poner(sorted(copia.cambios.dbs), copia.copias())
+            atender(fin, copia, replica)
+            replica.terminar()  # a la vez que el último delta: el grace es uno para los dos
+            try:
+                despedir(copia)
+            except EscritorPerdido as e:
+                replica.esperar()
+                soltar_lease()
+                sys.exit("estado: " + str(e))
+            replica.esperar()
+            soltar_lease()
+        except BaseException:
+            replica.terminar()
+            replica.esperar()
+            raise
     finally:
         if copia.hijo:
             copia.hijo.acabar()
 
 
 def atender(fin, copia, replica):
-    """Sube lo que cambia hasta que llega el SIGTERM."""
+    """Sube lo que cambia hasta que llega el SIGTERM. Si pierde el lease o el manifiesto, para sus hijos y sale."""
     cambios, pendiente = copia.cambios, None  # pendiente: instante del primer cambio aún sin subir
+    proximo = time.monotonic() + LEASE_TTL / 3  # próxima comprobación del fence mientras Litestream vive
     while True:
         espera = 0 if cambios.por_revisar else None
         if espera is None and pendiente is not None:
@@ -1884,36 +1956,57 @@ def atender(fin, copia, replica):
         pasada = replica.intermedia.espera()
         if pasada is not None:
             espera = pasada if espera is None else min(espera, pasada)
+        if replica.replicando():
+            resta = max(0.0, proximo - time.monotonic())
+            espera = resta if espera is None else min(espera, resta)
         fds = [fin, cambios.fd] + hijo + replica.fds()
         listo, _, _ = select.select(fds, [], [], espera)
         if fin in listo:
             return
-        replica.atender(listo)
-        if set(hijo) & set(listo):
-            copia.recoger()
-        if cambios.fd in listo:
-            cambios.leer()
-        calma = not listo and not cambios.por_revisar
-        cambios.revisar()
-        grandes = copia.copias()
-        if grandes != replica.intermedia.carpetas:  # sin esperar a publicar: la que crece se suelta ya
-            replica.poner(sorted(cambios.dbs), grandes)
-        copia.constar()
-        if pendiente is None and copia.pendiente():
-            pendiente = time.monotonic()
-        elif pendiente is not None and (calma or time.monotonic() - pendiente >= ESPERA_MAXIMA):
-            pendiente, inicio = None, time.time()
-            try:
-                copia.publicar()
-                copia.publicado(inicio)
-                copia.renovar_base()
-                copia.mirar_bases()
-                replica.poner(copia.m["dbs"], copia.m.get("copias"))
-                if copia.pendiente():  # sus eventos ya se han leído: nada más va a despertar al select
-                    pendiente = time.monotonic()
-            except RuntimeError as e:  # S3 caído o lease ajeno: reintenta tras ESPERA_RAFAGA
-                aviso(str(e))
+        try:
+            if replica.replicando() and time.monotonic() >= proximo:
+                try:
+                    mantener_lease()  # el lease que ata el Litestream hijo se renueva mientras vive
+                    revisar_fence()
+                except EscritorPerdido:
+                    raise
+                except RuntimeError as e:  # S3 caído: se reintenta en la comprobación siguiente
+                    aviso(str(e))
+                proximo = time.monotonic() + LEASE_TTL / 3
+            replica.atender(listo)
+            if set(hijo) & set(listo):
+                copia.recoger()
+            if cambios.fd in listo:
+                cambios.leer()
+            calma = not listo and not cambios.por_revisar
+            cambios.revisar()
+            grandes = copia.copias()
+            if grandes != replica.intermedia.carpetas:  # sin esperar a publicar: la que crece se suelta ya
+                replica.poner(sorted(cambios.dbs), grandes)
+            copia.constar()
+            if pendiente is None and copia.pendiente():
                 pendiente = time.monotonic()
+            elif pendiente is not None and (calma or time.monotonic() - pendiente >= ESPERA_MAXIMA):
+                pendiente, inicio = None, time.time()
+                try:
+                    copia.publicar()
+                    copia.publicado(inicio)
+                    copia.renovar_base()
+                    copia.mirar_bases()
+                    replica.poner(copia.m["dbs"], copia.m.get("copias"))
+                    if copia.pendiente():  # sus eventos ya se han leído: nada más va a despertar al select
+                        pendiente = time.monotonic()
+                except EscritorPerdido:
+                    raise
+                except RuntimeError as e:  # S3 caído: reintenta tras ESPERA_RAFAGA
+                    aviso(str(e))
+                    pendiente = time.monotonic()
+        except EscritorPerdido as e:  # ya no somos el dueño: el fence incluye los Litestream hijos
+            aviso(str(e))
+            replica.terminar()
+            replica.esperar()
+            soltar_lease()
+            sys.exit("estado: " + str(e))
 
 
 def poner_al_dia(copia):
@@ -1933,6 +2026,8 @@ def despedir(copia):
             copia.cambios.leer()
             copia.constar()
             return poner_al_dia(copia)
+        except EscritorPerdido:
+            raise
         except RuntimeError as e:
             aviso(str(e))
             time.sleep(1)

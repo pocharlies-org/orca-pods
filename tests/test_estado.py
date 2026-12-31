@@ -416,6 +416,63 @@ def prueba_dos_escritores():
     assert open(os.path.join(m.HOME, "a1"), "rb").read() == b"mas nuevo"
 
 
+def prueba_fence_litestream():
+    """A7: el dueño de ficheros.lock y del manifiesto es el único dueño de Litestream: el nuevo no arranca su
+    Litestream hasta que el viejo lo suelta, el Litestream viejo muere y solo el nuevo escribe LTX."""
+    falso = os.path.join(TMP, "litestream-fence")
+    escribir(TMP, "litestream-fence",
+             b"#!/bin/sh\n"
+             b"id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"dbs\"][0][\"replica\"][\"path\"])'"
+             b" \"$3\")\n"
+             b"echo \"start $$\" >> \"$REGISTRO\"\n"
+             b"trap 'echo \"fin $$\" >> \"$REGISTRO\"; exit 0' TERM\n"
+             b"curl -sS -X PUT --data-binary ltx \"http://$S3HOST/b/$id/0000/ltx-$$\" >/dev/null\n"
+             b"while :; do sleep 0.2; curl -sS -X PUT --data-binary ltx \"http://$S3HOST/b/$id/0000/ltx-$$\" >/dev/null;"
+             b" done\n")
+    os.chmod(falso, 0o755)
+    registro = os.environ["REGISTRO"] = os.path.join(TMP, "fence-litestream.log")
+    os.environ["S3HOST"] = open(ENDPOINT).read()
+    if os.path.exists(registro):
+        os.unlink(registro)
+    m = cargar(ESTADO_BASES="*.db", ESTADO_LITESTREAM=falso)
+    m.LEASE_TTL = 3
+    prefijo = "fence"
+    home = casa(m, "fence-a", prefijo)
+    sqlite(home, "a.db")
+
+    def lineas():
+        return open(registro).read().splitlines() if os.path.exists(registro) else []
+
+    a = lanzar(m)
+    esperar(lambda: len([l for l in lineas() if l.startswith("start ")]) == 1 and leer(prefijo),
+            "A con su Litestream y la copia")
+    viejo = lineas()[0].split()[1]
+
+    # Pod nuevo con el viejo vivo: restaura y firma la copia. El viejo pierde el manifiesto en su comprobación
+    # del fence, para su Litestream, suelta el lease y sale con error. El nuevo espera al lease y arranca después.
+    casa(m, "fence-b", prefijo)
+    b_rest = lanzar(m, "restaurar")
+    b_rest.join(20)
+    assert b_rest.exitcode == 0
+    sqlite(m.HOME, "a.db")  # lo que deja el init de Litestream al restaurar la SQLite
+    dueno = leer(prefijo)["escritor"]
+    b = lanzar(m)
+    esperar(lambda: len([l for l in lineas() if l.startswith("start ")]) == 2 and leer(prefijo)["escritor"] == dueno,
+            "B con su Litestream")
+    a.join(20)
+    assert a.exitcode == 1, "el vigilante viejo sigue vivo: {}".format(a.exitcode)
+    assert lineas()[:3] == ["start " + viejo, "fin " + viejo, lineas()[2]], lineas()
+    assert lineas()[2].startswith("start ") and lineas()[2].split()[1] != viejo, lineas()
+    nuevo = lineas()[2].split()[1]
+
+    # Solo escribe LTX el Litestream nuevo: el viejo murió antes de que el nuevo arrancara.
+    antes = len(puts)
+    time.sleep(1.2)
+    ltx = [ruta for ruta, _ in puts[antes:] if "/0000/ltx-" in ruta]
+    assert ltx and all(ruta.endswith("ltx-" + nuevo) for ruta in ltx), ltx
+    parar(b)
+
+
 def disco_fijo(prefijo, copias=None):
     """INFRA-1915: un disco que ya restauró `prefijo`, con un cambio suyo posterior. Devuelve el módulo y el home."""
     m = cargar()
